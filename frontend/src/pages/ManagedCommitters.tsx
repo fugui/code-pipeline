@@ -9,6 +9,7 @@ import {
   DepartmentTreeSelect,
   getDepartmentDisplayPath,
   getShortDepartmentPath,
+  resolveRepoWebUrl,
   type Department as CommonDepartment,
 } from '@code/common'
 import {
@@ -687,24 +688,29 @@ const deriveAccount = (name: string, employeeId: string): string => {
                     </thead>
                     <tbody>
                       {gateLogs.map(log => {
-                        const mrUrl = log.repo_url ? `${log.repo_url.replace(/\.git$/, '')}/-/merge_requests/${log.mr_iid}` : ''
+                        const repoWebUrl = resolveRepoWebUrl(log.repo_url)
+                        const mrUrl = repoWebUrl ? `${repoWebUrl.replace(/\.git$/, '')}/-/merge_requests/${log.mr_iid}` : ''
                         return (
                         <tr key={log.id}>
                           <td style={{ color: 'var(--text-secondary)', fontSize: 12 }}>{formatTime(log.created_at)}</td>
                           <td style={{ fontSize: 13 }}>
                             {log.repo_name ? (
-                              <a
-                                href={log.repo_url || '#'}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                style={{ color: 'var(--text-main)', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 4, transition: 'color 0.15s ease' }}
-                                onMouseEnter={e => (e.currentTarget.style.color = '#6366f1')}
-                                onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-main)')}
-                                title={log.repo_url || ''}
-                              >
+                              repoWebUrl ? (
+                                <a
+                                  href={repoWebUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  style={{ color: 'var(--text-main)', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 4, transition: 'color 0.15s ease' }}
+                                  onMouseEnter={e => (e.currentTarget.style.color = '#6366f1')}
+                                  onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-main)')}
+                                  title={repoWebUrl}
+                                >
+                                  <span>{log.repo_name}</span>
+                                  <ExternalLink size={12} style={{ opacity: 0.6 }} />
+                                </a>
+                              ) : (
                                 <span>{log.repo_name}</span>
-                                <ExternalLink size={12} style={{ opacity: 0.6 }} />
-                              </a>
+                              )
                             ) : (
                               <span style={{ color: 'var(--text-secondary)' }}>{log.project_id}</span>
                             )}

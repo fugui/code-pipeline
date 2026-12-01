@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react'
 import { Loader2, RefreshCw, CheckCircle, XCircle, Terminal, Square, ExternalLink, ShieldCheck, Hammer, AlertTriangle, Search, Clock } from 'lucide-react'
-import { EmptyState } from '@code/common'
+import { EmptyState, resolveRepoWebUrl } from '@code/common'
 import { DashboardStats, ExecutionLog, CodeCheckDetails } from '../types'
 
 
@@ -65,15 +65,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
   }
 
   const getRepoWebUrl = (url?: string) => {
-    if (!url) return null
-    let cleanUrl = url.trim()
-    if (cleanUrl.endsWith('.git')) {
-      cleanUrl = cleanUrl.slice(0, -4)
-    }
-    if (cleanUrl.startsWith('git@')) {
-      cleanUrl = cleanUrl.replace(/^git@([^:]+):/, 'http://$1/')
-    }
-    return cleanUrl
+    const webUrl = resolveRepoWebUrl(url)
+    if (!webUrl) return null
+    return webUrl.replace(/\.git$/i, '')
   }
 
   const parseCodeCheckDetails = (details: any): CodeCheckDetails | null => {
