@@ -9,6 +9,7 @@ import (
 )
 
 type User = commonModels.User
+type Department = commonModels.Department
 type SysAuditLog = commonModels.SysAuditLog
 type AuditLevel = commonModels.AuditLevel
 
@@ -17,14 +18,6 @@ const (
 	AuditLevelP1 = commonModels.AuditLevelP1
 	AuditLevelP2 = commonModels.AuditLevelP2
 )
-
-// Department 系统部门表
-type Department struct {
-	ID        uint      `gorm:"primaryKey" json:"id"`
-	Name      string    `gorm:"size:100;uniqueIndex;not null;default:''" json:"name"`
-	Code      string    `gorm:"size:50;default:''" json:"code"`
-	CreatedAt time.Time `json:"created_at"`
-}
 
 // Subsystem 归属子系统 (关联映射 code-bench 中的四级架构元素表 architecture_elements)
 type Subsystem struct {
@@ -62,7 +55,7 @@ func (s *Subsystem) AfterFind(tx *gorm.DB) (err error) {
 
 type Repository struct {
 	ID                  uint              `gorm:"primaryKey" json:"id"`
-	DepartmentID        uint              `json:"department_id"`
+	DepartmentID        *uint             `gorm:"index" json:"department_id"`
 	Name                string            `gorm:"uniqueIndex;not null;default:''" json:"name"`
 	ProjectID           string            `gorm:"default:''" json:"project_id"`
 	URL                 string            `gorm:"default:''" json:"url"`

@@ -104,7 +104,7 @@ func TestCreateExecutionScheme_RoutingPriorityAndNoFallback(t *testing.T) {
 
 	repo := models.Repository{
 		ID:           9988,
-		DepartmentID: deptID,
+		DepartmentID: &deptID,
 		OwnerID:      ownerID,
 		Name:         "test-handler-repo",
 	}

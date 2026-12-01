@@ -822,7 +822,7 @@ func TestSyncDeleteExecutionScheme_LastSchemeDeletesCheckerTask(t *testing.T) {
 
 	repo := models.Repository{
 		ID:                  9991,
-		DepartmentID:        deptID,
+		DepartmentID:        &deptID,
 		OwnerID:             ownerID,
 		Name:                "test-repo-delete-checker",
 		CodeCheckerTaskID:   "checker-task-9991",
@@ -1005,7 +1005,7 @@ func TestSyncCreateExecutionSchemeRemote_ReuseFromExistingScheme(t *testing.T) {
 
 	repo := models.Repository{
 		ID:                  9992,
-		DepartmentID:        deptID,
+		DepartmentID:        &deptID,
 		OwnerID:             ownerID,
 		Name:                "test-repo-reuse",
 		HTTPURL:             "https://github.com/org/test-repo-reuse.git",

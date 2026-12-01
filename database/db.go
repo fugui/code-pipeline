@@ -14,22 +14,9 @@ import (
 
 var DB *gorm.DB
 
-func InitDB() {
-	var err error
-
-	DB, err = gormdb.Connect(models.AppConfig.Database, gormdb.Options{
-		ServiceName:   "Pipeline-DB",
-		SlowThreshold: 200 * time.Millisecond,
-	})
-	if err != nil {
-		log.Fatalf("[Database] Failed to connect database: %v", err)
-	}
-
-	log.Println("[Database] AutoMigrating database schema...")
-	err = DB.AutoMigrate(
-		&models.User{},
-		&models.Department{},
-		&models.Repository{},
+// OwnModels 返回 code-pipeline 自有业务模型（严禁在生产启动时迁移 User/Department/Repository/SysAuditLog 等共享表）。
+func OwnModels() []interface{} {
+	return []interface{}{
 		&models.PipelineGroup{},
 		&models.Pipeline{},
 		&models.ExecutionScheme{},
@@ -46,8 +33,22 @@ func InitDB() {
 		&models.RepoComplianceReport{},
 		&models.ManagedCommitter{},
 		&models.MergeGateLog{},
-		&models.SysAuditLog{},
-	)
+	}
+}
+
+func InitDB() {
+	var err error
+
+	DB, err = gormdb.Connect(models.AppConfig.Database, gormdb.Options{
+		ServiceName:   "Pipeline-DB",
+		SlowThreshold: 200 * time.Millisecond,
+	})
+	if err != nil {
+		log.Fatalf("[Database] Failed to connect database: %v", err)
+	}
+
+	log.Println("[Database] AutoMigrating database schema...")
+	err = DB.AutoMigrate(OwnModels()...)
 	if err != nil {
 		log.Fatalf("[Database] Migration failed: %v", err)
 	}
@@ -55,41 +56,25 @@ func InitDB() {
 	// 自动迁移并初始化默认流水线组
 	migratePipelineGroups(DB)
 
-	// Seed admin user
-	var count int64
-	DB.Model(&models.User{}).Count(&count)
-	if count == 0 {
-		hashed, _ := bcrypt.GenerateFromPassword([]byte("admin123"), bcrypt.DefaultCost)
-		admin := models.User{
-			Email:    "admin@code-shield.com",
-			Name:     "管理员",
-			Password: string(hashed),
-			Roles:    datatypes.JSON([]byte("[\"super_admin\"]")),
-			IsActive: true,
+	// Seed admin user (仅在共享 users 表已由 code-bench 初始化时检查)
+	if DB.Migrator().HasTable(&models.User{}) {
+		var count int64
+		DB.Model(&models.User{}).Count(&count)
+		if count == 0 {
+			hashed, _ := bcrypt.GenerateFromPassword([]byte("admin123"), bcrypt.DefaultCost)
+			admin := models.User{
+				Email:    "admin@code-shield.com",
+				Name:     "管理员",
+				Password: string(hashed),
+				Roles:    datatypes.JSON([]byte("[\"super_admin\"]")),
+				IsActive: true,
+			}
+			if err := DB.Create(&admin).Error; err != nil {
+				log.Printf("[Database] Failed to seed default admin: %v", err)
+			} else {
+				log.Println("[Database] Seeded default admin user (email: admin@code-shield.com, password: admin123)")
+			}
 		}
-		if err := DB.Create(&admin).Error; err != nil {
-			log.Printf("[Database] Failed to seed default admin: %v", err)
-		} else {
-			log.Println("[Database] Seeded default admin user (email: admin@code-shield.com, password: admin123)")
-		}
-	}
-
-	// Seed default departments if empty
-	var deptCount int64
-	DB.Model(&models.Department{}).Count(&deptCount)
-	if deptCount == 0 {
-		defaultDepts := []string{
-			"基础架构部",
-			"软件研发一部",
-			"软件研发二部",
-			"系统测试部",
-			"运维与云原生部",
-			"网络与信息安全部",
-		}
-		for _, name := range defaultDepts {
-			_ = DB.Create(&models.Department{Name: name, CreatedAt: time.Now()})
-		}
-		log.Println("[Database] Seeded default system departments successfully")
 	}
 }
 
