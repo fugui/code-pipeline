@@ -33,3 +33,7 @@ frontend/vite.config.d.ts
 
 # Local config file
 /config.yaml
+
+# Lock files (banned by workspace AGENTS.md)
+package-lock.json
+frontend/package-lock.json

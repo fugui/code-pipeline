@@ -22,6 +22,8 @@ func GetRepos(c *gin.Context) {
 	pageStr := c.DefaultQuery("page", "1")
 	pageSizeStr := c.DefaultQuery("page_size", "20")
 	search := c.Query("search")
+	productIDStr := strings.TrimSpace(c.Query("product_id"))
+	subsystemIDStr := strings.TrimSpace(c.Query("subsystem_id"))
 	serviceGroup := c.Query("service_group")
 	ownerName := c.Query("owner_name")
 	hasScheme := c.Query("has_scheme") // "all"(默认) | "yes" | "no"
@@ -41,7 +43,42 @@ func GetRepos(c *gin.Context) {
 		like := "%" + search + "%"
 		query = query.Where("name LIKE ? OR service_group LIKE ? OR owner_name LIKE ?", like, like, like)
 	}
-	if serviceGroup != "" {
+	if subsystemIDStr != "" {
+		if subID, pErr := strconv.ParseUint(subsystemIDStr, 10, 64); pErr == nil && subID > 0 {
+			if database.DB.Migrator().HasTable(&models.Subsystem{}) {
+				var subElem models.Subsystem
+				if err := database.DB.Where("id = ? AND type = ?", uint(subID), "subsystem").First(&subElem).Error; err == nil {
+					keys := collectSubsystemFilterKeys(subElem)
+					if len(keys) > 0 {
+						query = query.Where("(subsystem_id = ? OR (subsystem_id IS NULL AND LOWER(service_group) IN ?))", uint(subID), keys)
+					} else {
+						query = query.Where("subsystem_id = ?", uint(subID))
+					}
+				} else {
+					query = query.Where("subsystem_id = ?", uint(subID))
+				}
+			} else {
+				query = query.Where("subsystem_id = ?", uint(subID))
+			}
+		}
+	} else if productIDStr != "" {
+		if prodID, pErr := strconv.ParseUint(productIDStr, 10, 64); pErr == nil && prodID > 0 {
+			if database.DB.Migrator().HasTable(&models.Subsystem{}) {
+				var subs []models.Subsystem
+				if err := database.DB.Where("type = ? AND parent_id = ?", "subsystem", uint(prodID)).Find(&subs).Error; err == nil && len(subs) > 0 {
+					subIDs := make([]uint, 0, len(subs))
+					for _, s := range subs {
+						subIDs = append(subIDs, s.ID)
+					}
+					query = query.Where("subsystem_id IN ?", subIDs)
+				} else {
+					query = query.Where("1 = 0")
+				}
+			} else {
+				query = query.Where("1 = 0")
+			}
+		}
+	} else if serviceGroup != "" {
 		query = query.Where("service_group = ?", serviceGroup)
 	}
 	if ownerName != "" {
@@ -62,7 +99,11 @@ func GetRepos(c *gin.Context) {
 
 	var repos []models.Repository
 	offset := (page - 1) * pageSize
-	if err := query.Preload("Schemes").Preload("Schemes.PipelineInfo").Order("name ASC").Offset(offset).Limit(pageSize).Find(&repos).Error; err != nil {
+	preloadQuery := query.Preload("Schemes").Preload("Schemes.PipelineInfo")
+	if database.DB.Migrator().HasTable(&models.Subsystem{}) {
+		preloadQuery = preloadQuery.Preload("Subsystem").Preload("Subsystem.Parent")
+	}
+	if err := preloadQuery.Order("name ASC").Offset(offset).Limit(pageSize).Find(&repos).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch repositories"})
 		return
 	}
@@ -157,10 +198,90 @@ func GetRepoFilterOptions(c *gin.Context) {
 	}
 	sort.Strings(ownerNames)
 
+	type ProductFilterOpt struct {
+		ID         uint   `json:"id"`
+		Identifier string `json:"identifier"`
+		Name       string `json:"name"`
+	}
+	type SubsystemFilterOpt struct {
+		ID          uint   `json:"id"`
+		ParentID    *uint  `json:"parent_id"`
+		Identifier  string `json:"identifier"`
+		Name        string `json:"name"`
+		ProductName string `json:"product_name"`
+	}
+	prodOpts := make([]ProductFilterOpt, 0)
+	subOpts := make([]SubsystemFilterOpt, 0)
+	if database.DB.Migrator().HasTable(&models.Subsystem{}) {
+		var products []models.Subsystem
+		if err := database.DB.Where("type = ?", "product").Order("id ASC").Find(&products).Error; err == nil {
+			prodNameMap := make(map[uint]string, len(products))
+			for _, p := range products {
+				displayName := p.NameCn
+				if displayName == "" {
+					displayName = p.NameEn
+				}
+				if displayName == "" {
+					displayName = p.Identifier
+				}
+				prodNameMap[p.ID] = displayName
+				if displayName != "" {
+					prodOpts = append(prodOpts, ProductFilterOpt{
+						ID:         p.ID,
+						Identifier: p.Identifier,
+						Name:       displayName,
+					})
+				}
+			}
+			var subsystems []models.Subsystem
+			if err := database.DB.Where("type = ?", "subsystem").Order("parent_id ASC, name_cn ASC, identifier ASC").Find(&subsystems).Error; err == nil {
+				for _, s := range subsystems {
+					displayName := s.NameCn
+					if displayName == "" {
+						displayName = s.NameEn
+					}
+					if displayName == "" {
+						displayName = s.Identifier
+					}
+					prodName := ""
+					if s.ParentID != nil {
+						prodName = prodNameMap[*s.ParentID]
+					}
+					if displayName != "" {
+						subOpts = append(subOpts, SubsystemFilterOpt{
+							ID:          s.ID,
+							ParentID:    s.ParentID,
+							Identifier:  s.Identifier,
+							Name:        displayName,
+							ProductName: prodName,
+						})
+					}
+				}
+			}
+		}
+	}
+
 	c.JSON(http.StatusOK, gin.H{
 		"service_groups": serviceGroups,
 		"owner_names":    ownerNames,
+		"products":       prodOpts,
+		"subsystems":     subOpts,
 	})
+}
+
+func collectSubsystemFilterKeys(el models.Subsystem) []string {
+	seen := make(map[string]struct{}, 3)
+	out := make([]string, 0, 3)
+	for _, raw := range []string{el.Identifier, el.NameCn, el.NameEn} {
+		k := strings.ToLower(strings.TrimSpace(raw))
+		if k != "" {
+			if _, ok := seen[k]; !ok {
+				seen[k] = struct{}{}
+				out = append(out, k)
+			}
+		}
+	}
+	return out
 }
 
 func GetRepoDetails(c *gin.Context) {

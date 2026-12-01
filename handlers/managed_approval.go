@@ -44,7 +44,7 @@ func GetManagedApprovals(c *gin.Context) {
 	}
 
 	var approvals []models.ManagedRepoApproval
-	if err := query.Preload("Applicant").Preload("Approver").Preload("Group").Preload("Repo").Preload("Owner").Preload("Department").Preload("Subsystem").Order("created_at DESC").Find(&approvals).Error; err != nil {
+	if err := query.Preload("Applicant").Preload("Approver").Preload("Group").Preload("Repo").Preload("Owner").Preload("Department").Preload("Subsystem").Preload("Subsystem.Parent").Order("created_at DESC").Find(&approvals).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch approval requests"})
 		return
 	}
@@ -129,7 +129,7 @@ func CreateManagedApproval(c *gin.Context) {
 		return
 	}
 
-	database.DB.Preload("Applicant").Preload("Group").Preload("Repo").Preload("Owner").Preload("Department").Preload("Subsystem").First(&approval, approval.ID)
+	database.DB.Preload("Applicant").Preload("Group").Preload("Repo").Preload("Owner").Preload("Department").Preload("Subsystem").Preload("Subsystem.Parent").First(&approval, approval.ID)
 	c.JSON(http.StatusCreated, approval)
 }
 

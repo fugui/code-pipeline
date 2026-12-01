@@ -73,27 +73,88 @@ func GetSystemOptions(c *gin.Context) {
 		}
 	}
 
-	// 3. 获取 code-bench 架构元素中的第一层级 (Subsystems)
-	var subsystems []models.Subsystem
-	_ = database.DB.Where("parent_id IS NULL OR type = ?", "subsystem").Order("name_cn ASC, identifier ASC").Find(&subsystems)
+	// 3. 获取 code-bench 架构元素中的产品/系统与子系统两级字典（严格区分 type='product' 与 type='subsystem'）
+	type ProductOption struct {
+		ID         uint   `json:"id"`
+		Identifier string `json:"identifier"`
+		Name       string `json:"name"`
+		NameCn     string `json:"name_cn"`
+		NameEn     string `json:"name_en"`
+	}
+	type SubsystemOption struct {
+		ID          uint   `json:"id"`
+		ParentID    *uint  `json:"parent_id"`
+		Identifier  string `json:"identifier"`
+		Name        string `json:"name"`
+		NameCn      string `json:"name_cn"`
+		NameEn      string `json:"name_en"`
+		ProductName string `json:"product_name"`
+	}
 
-	subList := make([]OptionItem, 0)
-	for _, s := range subsystems {
-		displayName := s.NameCn
-		if displayName == "" {
-			displayName = s.NameEn
+	prodList := make([]ProductOption, 0)
+	subList := make([]SubsystemOption, 0)
+	if database.DB.Migrator().HasTable(&models.Subsystem{}) {
+		var products []models.Subsystem
+		if err := database.DB.Where("type = ?", "product").Order("id ASC").Find(&products).Error; err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "获取产品列表失败"})
+			return
 		}
-		if displayName == "" {
-			displayName = s.Identifier
+		prodNameMap := make(map[uint]string, len(products))
+		for _, p := range products {
+			displayName := p.NameCn
+			if displayName == "" {
+				displayName = p.NameEn
+			}
+			if displayName == "" {
+				displayName = p.Identifier
+			}
+			prodNameMap[p.ID] = displayName
+			if displayName != "" {
+				prodList = append(prodList, ProductOption{
+					ID:         p.ID,
+					Identifier: p.Identifier,
+					Name:       displayName,
+					NameCn:     p.NameCn,
+					NameEn:     p.NameEn,
+				})
+			}
 		}
-		if displayName != "" {
-			subList = append(subList, OptionItem{ID: s.ID, Name: displayName})
+
+		var subsystems []models.Subsystem
+		if err := database.DB.Where("type = ?", "subsystem").Order("parent_id ASC, name_cn ASC, identifier ASC").Find(&subsystems).Error; err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "获取子系统列表失败"})
+			return
+		}
+		for _, s := range subsystems {
+			displayName := s.NameCn
+			if displayName == "" {
+				displayName = s.NameEn
+			}
+			if displayName == "" {
+				displayName = s.Identifier
+			}
+			prodName := ""
+			if s.ParentID != nil {
+				prodName = prodNameMap[*s.ParentID]
+			}
+			if displayName != "" {
+				subList = append(subList, SubsystemOption{
+					ID:          s.ID,
+					ParentID:    s.ParentID,
+					Identifier:  s.Identifier,
+					Name:        displayName,
+					NameCn:      s.NameCn,
+					NameEn:      s.NameEn,
+					ProductName: prodName,
+				})
+			}
 		}
 	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"users":       userList,
 		"departments": deptList,
+		"products":    prodList,
 		"subsystems":  subList,
 	})
 }

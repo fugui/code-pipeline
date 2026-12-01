@@ -26,19 +26,23 @@ type Department struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// Subsystem 归属子系统 (关联映射 code-bench 中的第一层级架构元素 architecture_elements)
+// Subsystem 归属子系统 (关联映射 code-bench 中的四级架构元素表 architecture_elements)
 type Subsystem struct {
-	ID           uint      `gorm:"primaryKey" json:"id"`
-	Identifier   string    `gorm:"not null;default:''" json:"identifier"`
-	NameCn       string    `gorm:"not null;default:''" json:"name_cn"`
-	NameEn       string    `gorm:"not null;default:''" json:"name_en"`
-	Name         string    `gorm:"-" json:"name"`                            // 兼容显示字段
-	Type         string    `gorm:"not null;default:'subsystem'" json:"type"` // "subsystem" | "group" | "module"
-	ParentID     *uint     `json:"parent_id"`
-	Subdirectory string    `gorm:"default:''" json:"subdirectory"`
-	Description  string    `gorm:"default:''" json:"description"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	ID           uint       `gorm:"primaryKey" json:"id"`
+	Identifier   string     `gorm:"not null;default:''" json:"identifier"`
+	NameCn       string     `gorm:"not null;default:''" json:"name_cn"`
+	NameEn       string     `gorm:"not null;default:''" json:"name_en"`
+	Name         string     `gorm:"-" json:"name"`                            // 兼容显示字段
+	Type         string     `gorm:"not null;default:'subsystem'" json:"type"` // "product" | "subsystem" | "group" | "module"
+	ParentID     *uint      `gorm:"index" json:"parent_id"`
+	Parent       *Subsystem `gorm:"foreignKey:ParentID" json:"parent,omitempty"`
+	Subdirectory string     `gorm:"default:''" json:"subdirectory"`
+	BuildDir     string     `gorm:"size:255;default:''" json:"build_dir"`
+	Artifacts    string     `gorm:"type:text;default:''" json:"artifacts"`
+	FDCode       string     `gorm:"column:fd_code;size:10;default:''" json:"fd_code"`
+	Description  string     `gorm:"default:''" json:"description"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
 }
 
 func (Subsystem) TableName() string {
@@ -66,6 +70,8 @@ type Repository struct {
 	OwnerID             uint              `json:"owner_id"`
 	OwnerName           string            `gorm:"index;default:''" json:"owner_name"`
 	Branch              string            `gorm:"default:master" json:"branch"`
+	SubsystemID         *uint             `gorm:"index" json:"subsystem_id"`
+	Subsystem           *Subsystem        `gorm:"foreignKey:SubsystemID" json:"subsystem,omitempty"`
 	ServiceGroup        string            `gorm:"index;default:''" json:"service_group"`
 	IsActive            bool              `gorm:"index;default:true" json:"is_active"`
 	WebhookRegistered   bool              `gorm:"default:false" json:"webhook_registered"`

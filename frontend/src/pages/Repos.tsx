@@ -6,7 +6,7 @@ import {
   GitBranch, AlertCircle, CheckCircle2, Loader2, RefreshCw,
   ExternalLink, Eye, Play, Zap
 } from 'lucide-react'
-import { ExecutionScheme } from '../types'
+import { ExecutionScheme, Subsystem } from '../types'
 import { useToast } from '../components/Toast'
 
 interface ReposProps {
@@ -22,6 +22,8 @@ interface ReposProps {
 interface Repo {
   id: number
   name: string
+  subsystem_id?: number
+  subsystem?: Subsystem
   service_group: string
   owner_name: string
   is_active: boolean
@@ -37,9 +39,25 @@ interface PagedResult {
   page_size: number
 }
 
+interface ProductFilterOption {
+  id: number
+  identifier: string
+  name: string
+}
+
+interface SubsystemFilterOption {
+  id: number
+  parent_id?: number | null
+  identifier: string
+  name: string
+  product_name?: string
+}
+
 interface FilterOptions {
   service_groups: string[]
   owner_names: string[]
+  products?: ProductFilterOption[]
+  subsystems?: SubsystemFilterOption[]
 }
 
 const PAGE_SIZE = 20
@@ -58,6 +76,8 @@ export const Repos: React.FC<ReposProps> = ({
 
   const [search, setSearch] = useState(() => searchParams.get('search') || '')
 
+  const productId = searchParams.get('product_id') || ''
+  const subsystemId = searchParams.get('subsystem_id') || ''
   const serviceGroup = searchParams.get('service_group') || ''
   const ownerName = searchParams.get('owner_name') || ''
   const hasScheme = searchParams.get('has_scheme') || 'all'
@@ -83,7 +103,7 @@ export const Repos: React.FC<ReposProps> = ({
 
   const [result, setResult] = useState<PagedResult | null>(null)
   const [loading, setLoading] = useState(false)
-  const [filterOpts, setFilterOpts] = useState<FilterOptions>({ service_groups: [], owner_names: [] })
+  const [filterOpts, setFilterOpts] = useState<FilterOptions>({ service_groups: [], owner_names: [], products: [], subsystems: [] })
 
   const [expandedIds, setExpandedIds] = useState<Set<number>>(new Set())
   const [repoSchemes, setRepoSchemes] = useState<Record<number, ExecutionScheme[]>>({})
@@ -125,10 +145,12 @@ export const Repos: React.FC<ReposProps> = ({
     })
       .then(r => r.ok ? r.json() : null)
       .then(data => {
-        if (data && (Array.isArray(data.service_groups) || Array.isArray(data.owner_names))) {
+        if (data && (Array.isArray(data.service_groups) || Array.isArray(data.owner_names) || Array.isArray(data.products) || Array.isArray(data.subsystems))) {
           setFilterOpts({
             service_groups: Array.isArray(data.service_groups) ? data.service_groups : [],
-            owner_names: Array.isArray(data.owner_names) ? data.owner_names : []
+            owner_names: Array.isArray(data.owner_names) ? data.owner_names : [],
+            products: Array.isArray(data.products) ? data.products : [],
+            subsystems: Array.isArray(data.subsystems) ? data.subsystems : [],
           })
         }
       })
@@ -144,7 +166,9 @@ export const Repos: React.FC<ReposProps> = ({
       page_size: String(pageSize),
       pageSize: String(pageSize),
       search: finalSearch,
-      service_group: serviceGroup,
+      product_id: productId,
+      subsystem_id: subsystemId,
+      service_group: subsystemId ? '' : serviceGroup,
       owner_name: ownerName,
       has_scheme: hasScheme,
     })
@@ -164,7 +188,7 @@ export const Repos: React.FC<ReposProps> = ({
         setResult({ items: [], total: 0, page: 1, page_size: PAGE_SIZE })
       })
       .finally(() => setLoading(false))
-  }, [token, apiBase, page, searchParams, serviceGroup, ownerName, hasScheme])
+  }, [token, apiBase, page, pageSize, searchParams, productId, subsystemId, serviceGroup, ownerName, hasScheme])
 
   useEffect(() => {
     fetchRepos()
@@ -227,15 +251,45 @@ export const Repos: React.FC<ReposProps> = ({
       <div className="glass-card" style={{ padding: '14px 20px', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
         <div style={{ position: 'relative' }}>
           <select
-            value={serviceGroup}
-            onChange={e => resetAndFilter('service_group')(e.target.value)}
+            value={productId}
+            onChange={e => updateQueryParams({ product_id: e.target.value, subsystem_id: '', service_group: '', page: 1 })}
             style={selectStyle}
           >
-            <option value="">全部子系统</option>
-            {(filterOpts?.service_groups || []).map(g => (
-              <option key={g} value={g}>{g}</option>
+            <option value="">全部产品/系统</option>
+            {(filterOpts?.products || []).map(p => (
+              <option key={p.id} value={String(p.id)}>{p.name}</option>
             ))}
           </select>
+        </div>
+        <div style={{ position: 'relative' }}>
+          {(filterOpts?.subsystems && filterOpts.subsystems.length > 0) ? (
+            <select
+              value={subsystemId}
+              onChange={e => updateQueryParams({ subsystem_id: e.target.value, service_group: '', page: 1 })}
+              style={selectStyle}
+            >
+              <option value="">全部子系统</option>
+              {filterOpts.subsystems
+                .filter(s => !productId || String(s.parent_id ?? '') === productId)
+                .map(s => {
+                  const display = (!productId && (filterOpts.products?.length ?? 0) > 1 && s.product_name)
+                    ? `[${s.product_name}] ${s.name}`
+                    : s.name
+                  return <option key={s.id} value={String(s.id)}>{display}</option>
+                })}
+            </select>
+          ) : (
+            <select
+              value={serviceGroup}
+              onChange={e => resetAndFilter('service_group')(e.target.value)}
+              style={selectStyle}
+            >
+              <option value="">全部子系统</option>
+              {(filterOpts?.service_groups || []).map(g => (
+                <option key={g} value={g}>{g}</option>
+              ))}
+            </select>
+          )}
         </div>
         <div>
           <select
@@ -324,6 +378,7 @@ export const Repos: React.FC<ReposProps> = ({
                   onDeleteScheme={onDeleteScheme}
                   onRunScheme={handleRunScheme}
                   runningSchemes={runningSchemes}
+                  hasMultipleProducts={(filterOpts?.products?.length ?? 0) > 1}
                   token={token}
                   apiBase={apiBase}
                 />
@@ -354,6 +409,7 @@ interface RepoRowProps {
   onDeleteScheme: (id: number) => void
   onRunScheme: (id: number) => void
   runningSchemes: Record<number, boolean>
+  hasMultipleProducts?: boolean
   token: string | null
   apiBase: string
 }
@@ -362,7 +418,7 @@ const RepoRow: React.FC<RepoRowProps> = ({
   isAdmin = true,
   repo, isExpanded, schemes, schemesLoading,
   onToggle, onAddScheme, onEditScheme, onDeleteScheme,
-  onRunScheme, runningSchemes, token, apiBase
+  onRunScheme, runningSchemes, hasMultipleProducts = false, token, apiBase
 }) => {
   const { showToast } = useToast()
   const [webhookStatus, setWebhookStatus] = useState<'idle' | 'checking' | 'registering'>('idle')
@@ -485,7 +541,15 @@ const RepoRow: React.FC<RepoRowProps> = ({
         </td>
 
         <td style={{ padding: '12px 8px', color: 'var(--text-secondary)', fontSize: 13 }}>
-          {repo.service_group || <span style={{ color: 'var(--text-muted)' }}>-</span>}
+          {repo.subsystem ? (
+            <span title={repo.subsystem.parent ? `${repo.subsystem.parent.name} / ${repo.subsystem.name}` : repo.subsystem.name}>
+              {repo.subsystem.parent && hasMultipleProducts
+                ? `${repo.subsystem.parent.name} / ${repo.subsystem.name}`
+                : repo.subsystem.name}
+            </span>
+          ) : (
+            repo.service_group || <span style={{ color: 'var(--text-muted)' }}>-</span>
+          )}
         </td>
 
         <td style={{ padding: '12px 8px', color: 'var(--text-secondary)', fontSize: 13 }}>

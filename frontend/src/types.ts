@@ -9,6 +9,8 @@ export interface Repository {
   owner_id: number
   is_active: boolean
   created_at: string
+  subsystem_id?: number
+  subsystem?: Subsystem
   service_group?: string
   owner_name?: string
   code_checker_task_id?: string
@@ -167,8 +169,19 @@ export interface Subsystem {
   name_cn?: string
   name_en?: string
   type?: string
+  parent_id?: number | null
+  parent?: Subsystem
+  product_name?: string
   description?: string
   created_at?: string
+}
+
+export interface ProductOption {
+  id: number
+  name: string
+  identifier?: string
+  name_cn?: string
+  name_en?: string
 }
 
 export interface ManagedRepository {

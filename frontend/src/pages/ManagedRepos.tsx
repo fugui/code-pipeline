@@ -30,7 +30,7 @@ interface ManagedRepository {
   department_id?: number
   department?: { id: number; name: string }
   subsystem_id?: number
-  subsystem?: { id: number; name: string }
+  subsystem?: { id: number; name: string; parent_id?: number | null; parent?: { id: number; name: string } }
   language?: string
   machine_type?: string
   tags?: string
@@ -148,8 +148,10 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
   const [aclTargetType, setAclTargetType] = useState<'group' | 'repository'>('repository')
   const [aclTargetID, setAclTargetID] = useState<number>(0)
   
-  // Search
+  // Search & 架构两级筛选
   const [repoSearchQuery, setRepoSearchQuery] = useState('')
+  const [filterProductID, setFilterProductID] = useState<string>('')
+  const [filterSubsystemID, setFilterSubsystemID] = useState<string>('')
   const [groupSearchQuery, setGroupSearchQuery] = useState('')
   const [showHidden, setShowHidden] = useState(false)
 
@@ -225,6 +227,7 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
   const [ownerSearchQuery, setOwnerSearchQuery] = useState('')
   const [showOwnerDropdown, setShowOwnerDropdown] = useState(false)
   const [newRepoSubsystemID, setNewRepoSubsystemID] = useState<number | ''>('')
+  const [newRepoProductID, setNewRepoProductID] = useState<number | ''>('')
   const [newRepoDepartmentID, setNewRepoDepartmentID] = useState<number | ''>('')
   const [newRepoLanguage, setNewRepoLanguage] = useState('C')
   const [newRepoMachineTypes, setNewRepoMachineTypes] = useState<string[]>(['SCH'])
@@ -232,7 +235,7 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
   const [newRepoDescription, setNewRepoDescription] = useState('')
   const [newRepoDefaultBranch, setNewRepoDefaultBranch] = useState('master')
 
-  // System linked options (Users, Departments, Subsystems)
+  // System linked options (Users, Departments, Products, Subsystems)
   interface SystemUserOption {
     id: number
     name: string
@@ -245,9 +248,13 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
   interface SystemNamedOption {
     id: number
     name: string
+    identifier?: string
+    parent_id?: number | null
+    product_name?: string
   }
   const [systemUsers, setSystemUsers] = useState<SystemUserOption[]>([])
   const [systemDepartments, setSystemDepartments] = useState<SystemNamedOption[]>([])
+  const [systemProducts, setSystemProducts] = useState<SystemNamedOption[]>([])
   const [systemSubsystems, setSystemSubsystems] = useState<SystemNamedOption[]>([])
 
   // 当选择“责任人”后，若“所属部门”当前没有值，默认填上责任人所在的部门
@@ -292,6 +299,12 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
     .then(data => {
       if (data.users && Array.isArray(data.users)) setSystemUsers(data.users)
       if (data.departments && Array.isArray(data.departments)) setSystemDepartments(data.departments)
+      if (data.products && Array.isArray(data.products)) {
+        setSystemProducts(data.products)
+        if (data.products.length === 1) {
+          setNewRepoProductID(prev => (prev === '' ? data.products[0].id : prev))
+        }
+      }
       if (data.subsystems && Array.isArray(data.subsystems)) setSystemSubsystems(data.subsystems)
     })
     .catch(err => console.error('Failed to fetch system options:', err))
@@ -304,6 +317,7 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
     setNewRepoOwnerID('')
     setOwnerSearchQuery('')
     setShowOwnerDropdown(false)
+    setNewRepoProductID(systemProducts.length === 1 ? systemProducts[0].id : '')
     setNewRepoSubsystemID('')
     setNewRepoDepartmentID('')
     setNewRepoLanguage('C')
@@ -772,11 +786,21 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
     )
   )
 
-  // Filters repos list based on search
-  const filteredRepos = repos.filter(r => 
-    r.name.toLowerCase().includes(repoSearchQuery.toLowerCase()) ||
-    r.ssh_url.toLowerCase().includes(repoSearchQuery.toLowerCase())
-  )
+  // Filters repos list based on search and Product -> Subsystem cascading filters
+  const filteredRepos = repos.filter(r => {
+    if (filterSubsystemID) {
+      if (String(r.subsystem_id || '') !== filterSubsystemID) return false
+    } else if (filterProductID) {
+      const subObj = systemSubsystems.find(s => s.id === r.subsystem_id)
+      const parentId = r.subsystem?.parent_id ?? subObj?.parent_id
+      if (String(parentId || '') !== filterProductID) return false
+    }
+    if (repoSearchQuery) {
+      const q = repoSearchQuery.toLowerCase()
+      return r.name.toLowerCase().includes(q) || r.ssh_url.toLowerCase().includes(q)
+    }
+    return true
+  })
 
   // Sort repos based on sortField
   const sortedRepos = [...filteredRepos].sort((a, b) => {
@@ -998,9 +1022,45 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
 
         {/* Repository Table */}
         <div className="code-card flex-1 flex-col overflow-hidden" style={{ padding: 24 }}>
-          <div className="flex-between" style={{ marginBottom: 20 }}>
+          <div className="flex-between" style={{ marginBottom: 20, gap: 12, flexWrap: 'wrap' }}>
             <h3 className="text-primary" style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>被管仓明细</h3>
-            <div className="flex-center gap-md">
+            <div className="flex-center gap-md" style={{ flexWrap: 'wrap' }}>
+              <select
+                value={filterProductID}
+                onChange={(e) => {
+                  setFilterProductID(e.target.value)
+                  setFilterSubsystemID('')
+                  setCurrentPage(1)
+                }}
+                className="code-input"
+                style={{ fontSize: 13, minWidth: 150 }}
+                aria-label="按产品筛选"
+              >
+                <option value="">全部产品/系统</option>
+                {systemProducts.map(p => (
+                  <option key={p.id} value={String(p.id)}>{p.name}</option>
+                ))}
+              </select>
+              <select
+                value={filterSubsystemID}
+                onChange={(e) => {
+                  setFilterSubsystemID(e.target.value)
+                  setCurrentPage(1)
+                }}
+                className="code-input"
+                style={{ fontSize: 13, minWidth: 160 }}
+                aria-label="按子系统筛选"
+              >
+                <option value="">全部子系统</option>
+                {systemSubsystems
+                  .filter(s => !filterProductID || String(s.parent_id ?? '') === filterProductID)
+                  .map(s => {
+                    const display = (!filterProductID && systemProducts.length > 1 && s.product_name)
+                      ? `[${s.product_name}] ${s.name}`
+                      : s.name
+                    return <option key={s.id} value={String(s.id)}>{display}</option>
+                  })}
+              </select>
               <label className="flex-center cursor-pointer text-secondary" style={{ gap: 6, fontSize: 13, userSelect: 'none' }}>
                 <input 
                   type="checkbox" 
@@ -1119,7 +1179,11 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
                           {(r.owner || r.subsystem || r.department) && (
                             <div style={{ fontSize: 11, color: 'var(--text-secondary)', display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
                               {r.owner && <span>责任人: {r.owner.name || r.owner.username}</span>}
-                              {r.subsystem && <span>子系统: {r.subsystem.name}</span>}
+                              {r.subsystem && (
+                                <span>
+                                  子系统: {r.subsystem.parent?.name ? `${r.subsystem.parent.name} / ${r.subsystem.name}` : r.subsystem.name}
+                                </span>
+                              )}
                               {r.department && <span>部门: {r.department.name}</span>}
                             </div>
                           )}
@@ -1953,19 +2017,58 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
                   </div>
                 </div>
 
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  <label style={{ fontSize: 12, fontWeight: 600 }}>归属子系统 <span style={{ color: '#ef4444' }}>*</span></label>
-                  <select 
-                    required
-                    value={newRepoSubsystemID} 
-                    onChange={(e) => setNewRepoSubsystemID(e.target.value ? Number(e.target.value) : '')}
-                    style={{ padding: '8px 12px', background: 'var(--bg-primary)', border: '1px solid var(--border-color)', borderRadius: 6, color: 'var(--text-main)' }}
-                  >
-                    <option value="">请选择归属子系统...</option>
-                    {systemSubsystems.map(s => (
-                      <option key={s.id} value={s.id}>{s.name}</option>
-                    ))}
-                  </select>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <label style={{ fontSize: 12, fontWeight: 600 }}>归属产品 / 系统</label>
+                    <select
+                      value={newRepoProductID}
+                      onChange={(e) => {
+                        const nextProd = e.target.value ? Number(e.target.value) : ''
+                        setNewRepoProductID(nextProd)
+                        if (nextProd !== '' && newRepoSubsystemID !== '') {
+                          const curSub = systemSubsystems.find(s => s.id === Number(newRepoSubsystemID))
+                          if (curSub && curSub.parent_id !== nextProd) {
+                            setNewRepoSubsystemID('')
+                          }
+                        }
+                      }}
+                      style={{ padding: '8px 12px', background: 'var(--bg-primary)', border: '1px solid var(--border-color)', borderRadius: 6, color: 'var(--text-main)' }}
+                    >
+                      <option value="">全部产品/系统</option>
+                      {systemProducts.map(p => (
+                        <option key={p.id} value={p.id}>{p.name}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <label style={{ fontSize: 12, fontWeight: 600 }}>归属子系统 <span style={{ color: 'var(--color-danger)' }}>*</span></label>
+                    <select 
+                      required
+                      value={newRepoSubsystemID} 
+                      onChange={(e) => {
+                        const nextSubId = e.target.value ? Number(e.target.value) : ''
+                        setNewRepoSubsystemID(nextSubId)
+                        if (nextSubId !== '') {
+                          const subObj = systemSubsystems.find(s => s.id === nextSubId)
+                          if (subObj?.parent_id && newRepoProductID === '') {
+                            setNewRepoProductID(subObj.parent_id)
+                          }
+                        }
+                      }}
+                      style={{ padding: '8px 12px', background: 'var(--bg-primary)', border: '1px solid var(--border-color)', borderRadius: 6, color: 'var(--text-main)' }}
+                    >
+                      <option value="">请选择归属子系统...</option>
+                      {systemSubsystems
+                        .filter(s => !newRepoProductID || s.parent_id === newRepoProductID)
+                        .map(s => {
+                          const display = (!newRepoProductID && systemProducts.length > 1 && s.product_name)
+                            ? `[${s.product_name}] ${s.name}`
+                            : s.name
+                          return <option key={s.id} value={s.id}>{display}</option>
+                        })}
+                    </select>
+                  </div>
                 </div>
 
                 {/* 3. 技术规格与分类 */}

@@ -171,6 +171,8 @@ func CreateManagedRepo(c *gin.Context) {
 // GetManagedRepos 获取被管代码仓列表 (默认排除归档和隐藏的仓库)
 func GetManagedRepos(c *gin.Context) {
 	groupIDStr := c.Query("group_id")
+	productIDStr := strings.TrimSpace(c.Query("product_id"))
+	subsystemIDStr := strings.TrimSpace(c.Query("subsystem_id"))
 	includeArchived := c.Query("include_archived") == "true"
 	includeHidden := c.Query("include_hidden") == "true"
 
@@ -183,6 +185,27 @@ func GetManagedRepos(c *gin.Context) {
 		}
 	}
 
+	if subsystemIDStr != "" {
+		if subID, err := strconv.ParseUint(subsystemIDStr, 10, 64); err == nil && subID > 0 {
+			query = query.Where("subsystem_id = ?", uint(subID))
+		}
+	} else if productIDStr != "" {
+		if prodID, err := strconv.ParseUint(productIDStr, 10, 64); err == nil && prodID > 0 {
+			if database.DB.Migrator().HasTable(&models.Subsystem{}) {
+				var subIDs []uint
+				if err := database.DB.Model(&models.Subsystem{}).
+					Where("type = ? AND parent_id = ?", "subsystem", uint(prodID)).
+					Pluck("id", &subIDs).Error; err == nil && len(subIDs) > 0 {
+					query = query.Where("subsystem_id IN ?", subIDs)
+				} else {
+					query = query.Where("1 = 0")
+				}
+			} else {
+				query = query.Where("1 = 0")
+			}
+		}
+	}
+
 	if !includeArchived {
 		query = query.Where("is_archived = ?", false)
 	}
@@ -192,7 +215,7 @@ func GetManagedRepos(c *gin.Context) {
 	}
 
 	var repos []models.ManagedRepository
-	if err := query.Preload("ManagedGroup").Preload("Owner").Preload("Department").Preload("Subsystem").Find(&repos).Error; err != nil {
+	if err := query.Preload("ManagedGroup").Preload("Owner").Preload("Department").Preload("Subsystem").Preload("Subsystem.Parent").Find(&repos).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch repositories"})
 		return
 	}
