@@ -158,6 +158,11 @@ export interface ManagedGroup {
 export interface Department {
   id: number
   name: string
+  dept_code?: string
+  parent_id?: number | null
+  level?: number
+  id_path?: string
+  dept_path?: string
   code?: string
   created_at?: string
 }

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react'
-import { Pagination, usePagination, Drawer } from '@code/common'
+import { Pagination, usePagination, Drawer, getDepartmentDisplayPath } from '@code/common'
 import { FileText, CheckCircle2, XCircle, Clock, RefreshCw, Server, GitBranch, Eye } from 'lucide-react'
 import { ManagedRepoApproval } from '../types'
 import { useToast } from '../components/Toast'
@@ -402,7 +402,7 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ isAdmin = tr
                   {selectedApproval.department && (
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
                       <span style={{ color: 'var(--text-secondary)' }}>归属部门:</span>
-                      <span>{selectedApproval.department.name}</span>
+                      <span>{getDepartmentDisplayPath(selectedApproval.department)}</span>
                     </div>
                   )}
 

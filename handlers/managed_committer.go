@@ -9,6 +9,7 @@ import (
 	"time"
 
 	commonAuth "code-common/backend/auth"
+	depttree "code-common/backend/depttree"
 	"code-pipeline/database"
 	"code-pipeline/models"
 	"code-pipeline/services"
@@ -19,9 +20,9 @@ import (
 
 // changeLogEntry 记录单次任免操作，存入 ManagedCommitter.ChangeLog JSON 数组
 type changeLogEntry struct {
-	Action     string `json:"action"`               // appoint / dismiss
-	Source     string `json:"source"`               // manual / star_sync
-	OperatedAt string `json:"operated_at"`          // 操作时间 (RFC3339)
+	Action     string `json:"action"`                // appoint / dismiss
+	Source     string `json:"source"`                // manual / star_sync
+	OperatedAt string `json:"operated_at"`           // 操作时间 (RFC3339)
 	OperatorID *uint  `json:"operator_id,omitempty"` // 操作人用户 ID
 	Note       string `json:"note,omitempty"`        // 备注
 }
@@ -48,6 +49,7 @@ func requireSuperAdmin(c *gin.Context) bool {
 	c.JSON(http.StatusForbidden, gin.H{"error": "仅超级管理员可执行此操作"})
 	return false
 }
+
 // GetCommitters 分页查询 Committer 列表
 func GetCommitters(c *gin.Context) {
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
@@ -79,10 +81,17 @@ func GetCommitters(c *gin.Context) {
 	needUsersJoin := false
 	needDeptsJoin := false
 
-	if deptIDStr := c.Query("department_id"); deptIDStr != "" {
-		if deptID, err := strconv.Atoi(deptIDStr); err == nil && deptID > 0 {
+	if deptIDStr := strings.TrimSpace(c.Query("department_id")); deptIDStr != "" {
+		if deptIDStr == "0" || strings.EqualFold(deptIDStr, "unassigned") {
 			needUsersJoin = true
-			query = query.Where("users.department_id = ?", deptID)
+			query = query.Where("users.department_id IS NULL")
+		} else if deptID, err := strconv.Atoi(deptIDStr); err == nil && deptID > 0 {
+			needUsersJoin = true
+			if subtreeIDs, err := depttree.ResolveSubtreeIDs(database.DB, uint(deptID)); err == nil && len(subtreeIDs) > 0 {
+				query = query.Where("users.department_id IN ?", subtreeIDs)
+			} else {
+				query = query.Where("users.department_id = ?", deptID)
+			}
 		}
 	}
 
@@ -101,7 +110,7 @@ func GetCommitters(c *gin.Context) {
 	case "department":
 		needUsersJoin = true
 		needDeptsJoin = true
-		sortColumn = "departments.name"
+		sortColumn = "COALESCE(NULLIF(departments.dept_path, ''), departments.name)"
 	default:
 		sortColumn = "managed_committers.appointed_at"
 	}
@@ -148,17 +157,19 @@ func GetCommitterFilterOptions(c *gin.Context) {
 		Order("position_type ASC").
 		Pluck("position_type", &positionTypes).Error
 
-	// 关联部门 (有 committer 的部门)
+	// 关联部门树（返回完整树层级便于前端树形选择器完整展示层级）
 	type DeptOption struct {
-		ID   uint   `json:"id"`
-		Name string `json:"name"`
+		ID       uint   `json:"id"`
+		Name     string `json:"name"`
+		ParentID *uint  `json:"parent_id,omitempty"`
+		Level    int    `json:"level"`
+		IDPath   string `json:"id_path,omitempty"`
+		DeptPath string `json:"dept_path,omitempty"`
 	}
 	var departments []DeptOption
 	_ = database.DB.Table("departments").
-		Select("DISTINCT departments.id, departments.name").
-		Joins("INNER JOIN users ON users.department_id = departments.id").
-		Joins("INNER JOIN managed_committers ON managed_committers.user_id = users.id").
-		Order("departments.name ASC").
+		Select("id, name, parent_id, level, id_path, dept_path").
+		Order("level ASC, id ASC").
 		Scan(&departments).Error
 
 	c.JSON(http.StatusOK, gin.H{
@@ -261,7 +272,7 @@ func UpdateCommitter(c *gin.Context) {
 	}
 
 	var req struct {
-		UserID       *uint  `json:"user_id"`
+		UserID       *uint   `json:"user_id"`
 		Role         *string `json:"role"`
 		PositionType *string `json:"position_type"`
 	}
@@ -476,9 +487,9 @@ func GetMergeGateLogs(c *gin.Context) {
 		usernames = append(usernames, u)
 	}
 	type committerWithUser struct {
-		Account   string
-		UserID    *uint
-		UserName  string
+		Account    string
+		UserID     *uint
+		UserName   string
 		EmployeeID string
 	}
 	committerMap := make(map[string]committerWithUser)
@@ -521,9 +532,9 @@ func GetMergeGateLogs(c *gin.Context) {
 	// 组装富化响应
 	type GateLogItem struct {
 		models.MergeGateLog
-		RepoName  string `json:"repo_name,omitempty"`
-		RepoURL   string `json:"repo_url,omitempty"`
-		UserName  string `json:"user_name,omitempty"`
+		RepoName   string `json:"repo_name,omitempty"`
+		RepoURL    string `json:"repo_url,omitempty"`
+		UserName   string `json:"user_name,omitempty"`
 		EmployeeID string `json:"employee_id,omitempty"`
 	}
 	items := make([]GateLogItem, 0, len(logs))

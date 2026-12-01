@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	depttree "code-common/backend/depttree"
 	"code-pipeline/database"
 	"code-pipeline/models"
 
@@ -17,12 +18,16 @@ func GetSystemOptions(c *gin.Context) {
 	var users []models.User
 	_ = database.DB.Select("id, name, username, email, employee_id, department_id").Order("name ASC, username ASC").Find(&users)
 
-	// 构建部门 ID -> 名称映射
+	// 构建部门 ID -> 完整路径映射
 	var departments []models.Department
-	_ = database.DB.Select("id, name").Find(&departments)
-	deptMap := make(map[uint]string)
+	_ = database.DB.Select("id, name, parent_id, level, id_path, dept_path").Order("level ASC, id ASC").Find(&departments)
+	deptMap := make(map[uint]string, len(departments))
 	for _, d := range departments {
-		deptMap[d.ID] = d.Name
+		if d.DeptPath != "" {
+			deptMap[d.ID] = d.DeptPath
+		} else {
+			deptMap[d.ID] = d.Name
+		}
 	}
 
 	type UserOption struct {
@@ -62,14 +67,25 @@ func GetSystemOptions(c *gin.Context) {
 	// 2. 构建部门下拉选项（复用前面已查询的 departments）
 
 	type OptionItem struct {
-		ID   uint   `json:"id"`
-		Name string `json:"name"`
+		ID       uint   `json:"id"`
+		Name     string `json:"name"`
+		ParentID *uint  `json:"parent_id,omitempty"`
+		Level    int    `json:"level"`
+		IDPath   string `json:"id_path,omitempty"`
+		DeptPath string `json:"dept_path,omitempty"`
 	}
 
-	deptList := make([]OptionItem, 0)
+	deptList := make([]OptionItem, 0, len(departments))
 	for _, d := range departments {
 		if d.Name != "" {
-			deptList = append(deptList, OptionItem{ID: d.ID, Name: d.Name})
+			deptList = append(deptList, OptionItem{
+				ID:       d.ID,
+				Name:     d.Name,
+				ParentID: d.ParentID,
+				Level:    d.Level,
+				IDPath:   d.IDPath,
+				DeptPath: d.DeptPath,
+			})
 		}
 	}
 
@@ -183,10 +199,16 @@ func GetUsers(c *gin.Context) {
 			searchPattern, searchPattern, searchPattern, searchPattern)
 	}
 
-	deptIDStr := c.Query("department_id")
+	deptIDStr := strings.TrimSpace(c.Query("department_id"))
 	if deptIDStr != "" {
-		if deptID, err := strconv.Atoi(deptIDStr); err == nil && deptID > 0 {
-			query = query.Where("department_id = ?", deptID)
+		if deptIDStr == "0" || strings.EqualFold(deptIDStr, "unassigned") {
+			query = query.Where("department_id IS NULL")
+		} else if deptID, err := strconv.Atoi(deptIDStr); err == nil && deptID > 0 {
+			if subtreeIDs, err := depttree.ResolveSubtreeIDs(database.DB, uint(deptID)); err == nil && len(subtreeIDs) > 0 {
+				query = query.Where("department_id IN ?", subtreeIDs)
+			} else {
+				query = query.Where("department_id = ?", deptID)
+			}
 		}
 	}
 

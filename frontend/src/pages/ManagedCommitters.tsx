@@ -1,5 +1,16 @@
 import React, { useState, useEffect, useCallback } from 'react'
-import { Pagination, usePagination, Drawer, StatusTag, MemberSearchSelect, Modal } from '@code/common'
+import {
+  Pagination,
+  usePagination,
+  Drawer,
+  StatusTag,
+  MemberSearchSelect,
+  Modal,
+  DepartmentTreeSelect,
+  getDepartmentDisplayPath,
+  getShortDepartmentPath,
+  type Department as CommonDepartment,
+} from '@code/common'
 import {
   Users, Plus, Search, Edit3, Trash2, Eye, RefreshCw,
   CheckCircle2, XCircle, Clock, History, ExternalLink,
@@ -56,10 +67,10 @@ export const ManagedCommitters: React.FC<ManagedCommittersProps> = ({
  const [searchQuery, setSearchQuery] = useState('')
  const [statusFilter, setStatusFilter] = useState('active')
  const [positionTypeFilter, setPositionTypeFilter] = useState('all')
- const [departmentFilter, setDepartmentFilter] = useState('all')
+ const [departmentFilter, setDepartmentFilter] = useState<number | null>(null)
  const [sortField, setSortField] = useState('appointed_at')
  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc')
- const [filterOptions, setFilterOptions] = useState<{ position_types: string[]; departments: { id: number; name: string }[] }>({ position_types: [], departments: [] })
+ const [filterOptions, setFilterOptions] = useState<{ position_types: string[]; departments: CommonDepartment[] }>({ position_types: [], departments: [] })
  const { page: currentPage, pageSize, setPage: setCurrentPage } = usePagination({ defaultPageSize: 25 })
 
  // ── Drawer state ──
@@ -101,7 +112,7 @@ export const ManagedCommitters: React.FC<ManagedCommittersProps> = ({
      if (searchQuery) params.append('q', searchQuery)
      if (statusFilter !== 'all') params.append('status', statusFilter)
      if (positionTypeFilter !== 'all') params.append('position_type', positionTypeFilter)
-     if (departmentFilter !== 'all') params.append('department_id', departmentFilter)
+     if (departmentFilter !== null) params.append('department_id', String(departmentFilter))
      params.append('sort', sortField)
      params.append('order', sortOrder)
 
@@ -320,11 +331,11 @@ const deriveAccount = (name: string, employeeId: string): string => {
     try { return new Date(ts).toLocaleDateString('zh-CN') } catch { return ts }
   }
 
-  const getDeptName = (cm: ManagedCommitter) => {
+  const getDeptFullPath = (cm: ManagedCommitter) => {
     const dept = cm.user?.department
-    if (!dept) return '-'
+    if (!dept) return ''
     if (typeof dept === 'string') return dept
-    return dept.name || '-'
+    return getDepartmentDisplayPath(dept)
   }
 
  const renderChangeLog = (log: ChangeLogEntry[] | undefined) => {
@@ -487,17 +498,15 @@ const deriveAccount = (name: string, employeeId: string): string => {
                   <option key={pt} value={pt}>{pt}</option>
                 ))}
               </select>
-              <select
-                className="input"
+              <DepartmentTreeSelect
+                departments={filterOptions.departments}
                 value={departmentFilter}
-                onChange={e => { setDepartmentFilter(e.target.value); setCurrentPage(1) }}
-                style={{ width: 160 }}
-              >
-                <option value="all">全部部门</option>
-                {filterOptions.departments.map(d => (
-                  <option key={d.id} value={String(d.id)}>{d.name}</option>
-                ))}
-              </select>
+                onChange={val => { setDepartmentFilter(val); setCurrentPage(1) }}
+                includeUnassigned
+                unassignedLabel="未分配部门"
+                placeholder="全部部门"
+                style={{ minWidth: 200 }}
+              />
             </div>
 
             {/* Table */}
@@ -532,7 +541,12 @@ const deriveAccount = (name: string, employeeId: string): string => {
                        <tr key={cm.id}>
                          <td style={{ fontFamily: 'var(--font-mono)', fontSize: 13 }}>{cm.account}</td>
                          <td>{cm.user?.name || '-'}</td>
-                          <td>{getDeptName(cm)}</td>
+                         <td title={getDeptFullPath(cm) || undefined}>
+                           {(() => {
+                             const fullPath = getDeptFullPath(cm)
+                             return fullPath ? getShortDepartmentPath(fullPath, 2) : '-'
+                           })()}
+                         </td>
                          <td>{cm.role || '-'}</td>
                          <td>{cm.position_type || '-'}</td>
                           <td>
@@ -780,7 +794,7 @@ const deriveAccount = (name: string, employeeId: string): string => {
              </div>
               <div>
                 <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>部门</label>
-                <div>{getDeptName(detailCommitter)}</div>
+                <div>{getDeptFullPath(detailCommitter) || '-'}</div>
               </div>
            </div>
            <div style={{ display: 'flex', gap: 24 }}>

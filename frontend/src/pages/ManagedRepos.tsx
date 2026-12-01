@@ -1,6 +1,17 @@
 import React, { useState, useEffect, useCallback } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Pagination, usePagination, Drawer, Modal, useToast, EmptyState } from '@code/common'
+import {
+  Pagination,
+  usePagination,
+  Drawer,
+  Modal,
+  useToast,
+  EmptyState,
+  DepartmentTreeSelect,
+  getDepartmentDisplayPath,
+  getShortDepartmentPath,
+  type Department,
+} from '@code/common'
 
 import { 
   GitBranch, Folder, Plus, FolderPlus, Info, Search, Users, AlertCircle, RefreshCw, Send, ChevronRight, ChevronDown, Eye, EyeOff, Trash2, Zap, X, Archive, ExternalLink
@@ -28,7 +39,7 @@ interface ManagedRepository {
   owner_id: number
   owner?: { id: number; name?: string; username?: string; email?: string }
   department_id?: number
-  department?: { id: number; name: string }
+  department?: Department
   subsystem_id?: number
   subsystem?: { id: number; name: string; parent_id?: number | null; parent?: { id: number; name: string } }
   language?: string
@@ -253,7 +264,7 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
     product_name?: string
   }
   const [systemUsers, setSystemUsers] = useState<SystemUserOption[]>([])
-  const [systemDepartments, setSystemDepartments] = useState<SystemNamedOption[]>([])
+  const [systemDepartments, setSystemDepartments] = useState<Department[]>([])
   const [systemProducts, setSystemProducts] = useState<SystemNamedOption[]>([])
   const [systemSubsystems, setSystemSubsystems] = useState<SystemNamedOption[]>([])
 
@@ -1184,7 +1195,10 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
                                   子系统: {r.subsystem.parent?.name ? `${r.subsystem.parent.name} / ${r.subsystem.name}` : r.subsystem.name}
                                 </span>
                               )}
-                              {r.department && <span>部门: {r.department.name}</span>}
+                              {r.department && (() => {
+                                const fullPath = getDepartmentDisplayPath(r.department)
+                                return <span title={fullPath}>部门: {getShortDepartmentPath(fullPath, 2)}</span>
+                              })()}
                             </div>
                           )}
                         </div>
@@ -1978,7 +1992,9 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
                                   <span style={{ color: '#94a3b8', marginLeft: 6, fontSize: 12 }}>({u.employee_id || u.username || u.id})</span>
                                 </span>
                                 {u.department_name && (
-                                  <span style={{ color: '#94a3b8', fontSize: 12 }}>{u.department_name}</span>
+                                  <span style={{ color: '#94a3b8', fontSize: 12 }} title={u.department_name}>
+                                    {getShortDepartmentPath(u.department_name, 2)}
+                                  </span>
                                 )}
                               </div>
                             ))}
@@ -2003,17 +2019,13 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                     <label style={{ fontSize: 12, fontWeight: 600 }}>所属部门 <span style={{ color: '#ef4444' }}>*</span></label>
-                    <select 
-                      required
-                      value={newRepoDepartmentID} 
-                      onChange={(e) => setNewRepoDepartmentID(e.target.value ? Number(e.target.value) : '')}
-                      style={{ padding: '8px 12px', background: 'var(--bg-primary)', border: '1px solid var(--border-color)', borderRadius: 6, color: 'var(--text-main)' }}
-                    >
-                      <option value="">请选择所属部门...</option>
-                      {systemDepartments.map(d => (
-                        <option key={d.id} value={d.id}>{d.name}</option>
-                      ))}
-                    </select>
+                    <DepartmentTreeSelect
+                      departments={systemDepartments}
+                      value={newRepoDepartmentID === '' ? null : newRepoDepartmentID}
+                      onChange={(val) => setNewRepoDepartmentID(val ?? '')}
+                      placeholder="请选择所属部门..."
+                      allowClear
+                    />
                   </div>
                 </div>
 
