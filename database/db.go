@@ -44,7 +44,8 @@ func InitDB() {
 		&models.ManagedProtectedBranchRule{},
 		&models.ComplianceBaseline{},
 		&models.RepoComplianceReport{},
-		&models.ManagedCommitterGroup{},
+		&models.ManagedCommitter{},
+		&models.MergeGateLog{},
 		&models.SysAuditLog{},
 	)
 	if err != nil {

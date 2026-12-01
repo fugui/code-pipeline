@@ -394,20 +394,32 @@ type ComplianceCheckResult struct {
 	ExpectedValue string `json:"expected_value"` // 期望值，如 "≤ 5"
 }
 
-// ManagedCommitterGroup Committer 组管理模型
-type ManagedCommitterGroup struct {
-	ID              uint        `gorm:"primaryKey" json:"id"`
-	Name            string      `gorm:"size:150;uniqueIndex;not null;default:''" json:"name"`                    // Committer Group 名称
-	Level           string      `gorm:"size:50;not null;default:'L1'" json:"level"`                              // 所属层级 (如 "L0-集团级", "L1-公司级", "L2-一层部门级", "L3-项目组级")
-	DepartmentID    *uint       `gorm:"index" json:"department_id,omitempty"`                                    // 归属部门 ID
-	Department      *Department `gorm:"foreignKey:DepartmentID" json:"department,omitempty"`                     // 部门对象
-	AdminID         *uint       `gorm:"index" json:"admin_id,omitempty"`                                         // 管理员用户 ID
-	Admin           *User       `gorm:"foreignKey:AdminID" json:"admin,omitempty"`                               // 管理员对象
-	IRightGroupName string      `gorm:"column:iright_group_name;size:150;default:''" json:"iright_group_name"`   // iRight 群组管理系统名称
-	IRightGroupID   string      `gorm:"column:iright_group_id;size:128;index;default:''" json:"iright_group_id"` // iRight 群组管理系统 UUID 标识
-	MemberCount     int         `gorm:"default:0" json:"member_count"`                                           // 成员数量
-	Description     string      `gorm:"type:text" json:"description"`                                            // 备注/描述说明
-	IsActive        bool        `gorm:"default:true;index" json:"is_active"`                                     // 是否启用
-	CreatedAt       time.Time   `json:"created_at"`
-	UpdatedAt       time.Time   `json:"updated_at"`
+// ManagedCommitter Committer 个体管理模型
+type ManagedCommitter struct {
+	ID           uint           `gorm:"primaryKey" json:"id"`
+	UserID       *uint          `gorm:"index" json:"user_id,omitempty"`          // 关联用户 ID
+	User         *User          `gorm:"foreignKey:UserID" json:"user,omitempty"` // 关联用户对象
+	Account      string         `gorm:"size:50;index;not null;default:''" json:"account"` // Star smartSheet 账号 (如 f00025639)
+	ExternalID   *int           `gorm:"index" json:"external_id,omitempty"`      // Star smartSheet 侧记录主键
+	AppointedAt  time.Time      `gorm:"not null" json:"appointed_at"`            // 任命时间 (当前最近一次任命)
+	Status       string         `gorm:"size:20;not null;index;default:'active'" json:"status"` // active / deactive
+	DismissedAt  *time.Time     `json:"dismissed_at,omitempty"`                  // 免职时间 (Active 时为 NULL)
+	Role         string         `gorm:"size:50;default:''" json:"role"`          // 角色 (如 Committer)
+	PositionType string         `gorm:"size:50;default:''" json:"position_type"` // 岗位类型 (如 软件开发)
+	ChangeLog    datatypes.JSON `gorm:"type:text" json:"change_log"`             // 日志信息 (JSON, 记录多次任免情况)
+	CreatedAt    time.Time      `json:"created_at"`
+	UpdatedAt    time.Time      `json:"updated_at"`
+}
+
+// MergeGateLog Merge Gate 门禁拦截日志
+type MergeGateLog struct {
+	ID          uint      `gorm:"primaryKey" json:"id"`
+	ProjectID   int       `gorm:"index" json:"project_id"`             // CodeHub 项目 ID
+	MRIid       int       `gorm:"index" json:"mr_iid"`                 // MR 序号
+	Username    string    `gorm:"size:50;index" json:"username"`       // 合并操作人账号
+	CommitterID *uint     `gorm:"index" json:"committer_id,omitempty"` // 命中的 Committer ID (通过时关联)
+	Passed      bool      `gorm:"not null" json:"passed"`              // 是否通过门禁
+	Interceptor string    `gorm:"size:100" json:"interceptor"`         // 拦截器名称
+	Message     string    `gorm:"size:500" json:"message"`             // 拦截/通过消息
+	CreatedAt   time.Time `gorm:"index" json:"created_at"`             // 拦截时间
 }

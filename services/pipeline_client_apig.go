@@ -302,3 +302,83 @@ func SyncDeleteMRBindingAPIG(ctx context.Context, pipelineBusinessID string, mrB
 	log.Printf("[APIG] Successfully deleted MR binding: %s", mrBindingID)
 	return nil
 }
+
+// UpdateCheckerTaskAPIG 在 APIG 模式下更新代码检查任务的规则集
+func UpdateCheckerTaskAPIG(ctx context.Context, taskID string, languages string) error {
+	log.Printf("[APIG] Enter UpdateCheckerTaskAPIG: taskID=%s", taskID)
+
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return fmt.Errorf("checker task ID is empty")
+	}
+
+	apiURLStr := models.AppConfig.PipelineSystem.APIG.CheckerTaskURL
+	if apiURLStr == "" {
+		return fmt.Errorf("apig.checker_task_url not configured")
+	}
+
+	headers, err := GetAPIGHeaders(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to get APIG headers: %w", err)
+	}
+	for key, value := range models.AppConfig.PipelineSystem.APIG.CheckerTaskHeaders {
+		headers[key] = value
+	}
+
+	var langs []string
+	for _, lang := range strings.Split(languages, ",") {
+		if lang = strings.TrimSpace(lang); lang != "" {
+			langs = append(langs, lang)
+		}
+	}
+
+	type ruleSetParam struct {
+		Language  string `json:"language"`
+		RuleSetID string `json:"ruleSetId"`
+	}
+	ruleSets := make([]ruleSetParam, 0, len(langs))
+	for _, lang := range langs {
+		langUpper := strings.ToUpper(lang)
+		ruleSetID, ok := models.AppConfig.PipelineSystem.RuleSets[langUpper]
+		if !ok {
+			log.Printf("[APIG] Warning: no rule set configured for checker language %q", lang)
+			continue
+		}
+		ruleSets = append(ruleSets, ruleSetParam{
+			Language:  langUpper,
+			RuleSetID: ruleSetID,
+		})
+	}
+
+	apiURLStr = strings.TrimSuffix(apiURLStr, "/") + "/" + taskID
+	log.Printf("[APIG] Updating Checker Task via APIG. URL: %s", apiURLStr)
+	body, err := utils.SendHTTPRequest(ctx, "PUT", apiURLStr, map[string]interface{}{
+		"ruleSets": ruleSets,
+	}, utils.HTTPOptions{
+		Headers: headers,
+	}, []int{http.StatusOK, http.StatusNoContent}, "APIGUpdateCheckerTask")
+	if err != nil {
+		log.Printf("[APIG] Update Checker Task failed: %v", err)
+		return fmt.Errorf("failed to update checker task via APIG: %w", err)
+	}
+
+	if len(body) > 0 {
+		var statusResp struct {
+			Status  string `json:"status"`
+			Message string `json:"message"`
+		}
+		if err := json.Unmarshal(body, &statusResp); err == nil &&
+			statusResp.Status != "" &&
+			!strings.EqualFold(statusResp.Status, "success") &&
+			!strings.EqualFold(statusResp.Status, "ok") {
+			log.Printf("[APIG] Update Checker Task failed: status=%s, message=%s", statusResp.Status, statusResp.Message)
+			if statusResp.Message != "" {
+				return fmt.Errorf("failed to update checker task: %s", statusResp.Message)
+			}
+			return fmt.Errorf("failed to update checker task: status %s", statusResp.Status)
+		}
+	}
+
+	log.Printf("[APIG] Successfully updated Checker Task: %s", taskID)
+	return nil
+}

@@ -51,6 +51,10 @@ pipeline_system:
     token_headers:
       x-apig-appcode: "APIG_APPCODE_SECRET_KEY"
     mr_binding_url: "http://192.168.56.18:9080/api/v1/apig/mr-bindings"
+    checker_task_url: "https://api-codeartsx.example.com/codecheck-portalservice-fusion/rest/v2/pipelineTask"
+    checker_task_headers:
+      x-apig-appcode: "CODE_CHECK_APIG_APPCODE"
+      host: "codecheck01-internal.example.com"
     service_headers:
       X-Custom-Client-Id: "CodePipelineService"
   get_pipeline_url: "http://192.168.56.18:8080/api/external/pipeline"
@@ -101,6 +105,10 @@ pipeline_system:
       "workspace_id": "{WORKSPACE_ID}"
     }
   get_execution_plan_url: "http://192.168.56.18:8080/api/external/daily-builds"
+  # rule_sets: 编程语言 -> 静态代码检查规则集 ID 的映射
+  # 注意：此配置的 key（语言名，不区分大小写）即前端“支持的编程语言(多选)”的候选项来源，
+  # 同时也是同步至三方代码检查任务的 ruleSets 映射。新增一门语言只需在此追加一行，
+  # 前端多选列表会自动同步，无需修改前端代码。未在此配置的语言不会下发到前端。
   rule_sets:
     GO: "rule_id_go_1"
     PYTHON: "rule_id_py_1"
@@ -157,9 +165,9 @@ codehub:
       "access_level": {ACCESS_LEVEL}
     }
 
-iright:
-  get_group_url: ""                                                    # 查询 iRight 群组详情 API (如 https://host/path/{GROUP_ID})，支持 {GROUP_ID} 或 {ID} 占位符
-  headers:
-    Accept: "application/json"
-
-
+star_smart_sheet:
+  query_url: "https://star.sicarrier.com/smartSheet/services/api/dynamic/businessapi/querybusinesslist/{PAGE_SIZE}/{PAGE_NUMBER}"  # Star smartSheet 查询 API，支持 {PAGE_SIZE}/{PAGE_NUMBER} 占位符
+  application_id: "247135f9-0942-4e87-bc97-067c51707e0d"              # Star smartSheet 应用 ID
+  business_id: "2013567"                                               # 业务 ID
+  table_define_id: "71c04187-2b1e-4086-93ff-c9b9e078195a"             # 表单定义 ID
+  page_size: 50                                                        # 每页条数

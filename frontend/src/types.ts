@@ -339,49 +339,56 @@ export interface ManagedDashboardStats {
   compliance_bottom5: Array<{ repo_id: number; repo_name: string; score: number; grade: string }>
 }
 
-// Committer 组模型
-export interface ManagedCommitterGroup {
+// Committer 个体管理模型
+export interface ManagedCommitter {
   id: number
-  name: string
-  level: string
-  department_id?: number
-  department?: Department
-  admin_id?: number
-  admin?: User
-  iright_group_name?: string
-  iright_group_id?: string
-  member_count?: number
-  description?: string
-  is_active: boolean
+  user_id?: number
+  user?: User
+  account: string
+  external_id?: number
+  appointed_at: string
+  status: 'active' | 'deactive'
+  dismissed_at?: string
+  role: string
+  position_type: string
+  change_log: ChangeLogEntry[]
   created_at: string
   updated_at: string
 }
 
-// iRight 远程系统群组数据模型
-export interface IRightGroupData {
-  groupID: string
-  groupNameCn: string
-  groupNameEn?: string
-  groupType?: number
-  groupOwner?: string
-  groupAdmin?: string
-  effectDate?: string
-  invalidDate?: string
-  status?: number
-  creator?: string
-  createDate?: string
-  lastUpdateBy?: string
-  lastUpdateDate?: string
-  deptProdID?: string
-  remark?: string
-  fullEnglishName?: string
-  fullDeptProdCode?: string
-  memberCount: number
-  fullName?: string
-  subGroupMemberCount?: number
-  lastCheckTime?: string
-  [key: string]: any
+// Committer 变更日志条目
+export interface ChangeLogEntry {
+  action: 'appoint' | 'dismiss'
+  source: 'manual' | 'star_sync'
+  operated_at: string
+  operator_id?: number
+  note?: string
 }
 
+// Merge Gate 门禁拦截日志
+export interface MergeGateLog {
+  id: number
+  project_id: number
+  mr_iid: number
+  username: string
+  committer_id?: number
+  passed: boolean
+  interceptor: string
+  message: string
+  created_at: string
+  repo_name?: string
+  repo_url?: string
+  user_name?: string
+  employee_id?: string
+}
+
+// Star smartSheet 同步结果
+export interface SyncResult {
+  new: number
+  updated: number
+  dismissed: number
+  auto_created_users: number
+  total_synced: number
+}
 
 

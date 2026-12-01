@@ -86,6 +86,9 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
   const [localError, setLocalError] = React.useState<string | null>(null);
   const [isManualBranchMode, setIsManualBranchMode] = React.useState(false);
   const [manualBranchText, setManualBranchText] = React.useState('');
+  const [supportedLangs, setSupportedLangs] = React.useState<string[]>([]);
+  // 基线语言（打开弹窗时已存在/继承的语言），锁定不可移除；新增语言可随时取消
+  const [baselineLangs, setBaselineLangs] = React.useState<string[]>([]);
 
   const [mrTrigger, setMrTrigger] = React.useState(true);
 
@@ -128,6 +131,8 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
   const [searchedRepos, setSearchedRepos] = React.useState<any[]>(repos);
   // 打开弹窗时记录的原始编程语言，用于区分"清空已有语言"与"旧方案原本就没有语言"
   const originalLanguagesRef = React.useRef('');
+  // 记录 baseline 已初始化的方案标识，避免编辑构建参数触发 effect 重跑时把新增语言误锁
+  const baselineInitKeyRef = React.useRef<string>('');
 
   // 进阶体验保障：记录初始表单数据快照与用户主动操作标记
   const initialSnapshotRef = React.useRef<string>('');
@@ -174,8 +179,30 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
       initialSnapshotRef.current = '';
       userInteractedRef.current = false;
       setShowDiscardConfirm(false);
+      baselineInitKeyRef.current = '';
+      setBaselineLangs([]);
     }
   }, [visible, repos]);
+
+  // 从后端下发可用编程语言候选集（来源为配置 pipeline_system.rule_sets）
+  React.useEffect(() => {
+    if (!visible) return;
+    const token = localStorage.getItem(AUTH_TOKEN_KEY);
+    fetch(`${apiBase}/execution-schemes/supported-languages`, {
+      headers: {
+        ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+      }
+    })
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (data && Array.isArray(data.langs)) {
+          setSupportedLangs(data.langs);
+        }
+      })
+      .catch(err => {
+        console.error('Failed to fetch supported languages', err);
+      });
+  }, [visible, apiBase]);
 
   React.useEffect(() => {
     if (visible && activeScheme) {
@@ -190,7 +217,14 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
         }
       }
 
-      originalLanguagesRef.current = activeScheme.languages || '';
+      // 基线语言仅在打开时初始化一次：编辑模式下锁定打开时已有的语言；
+      // 通过 schemeId 守卫，避免用户改动构建参数触发本 effect 重跑时把新增语言误锁。
+      const baselineKey = activeScheme.id ? `id:${activeScheme.id}` : `new:${activeScheme.repository_id}`;
+      if (baselineInitKeyRef.current !== baselineKey) {
+        baselineInitKeyRef.current = baselineKey;
+        originalLanguagesRef.current = activeScheme.languages || '';
+        setBaselineLangs((activeScheme.languages || '').split(',').map((s: string) => s.trim()).filter(Boolean));
+      }
       const currentBranchStr = activeScheme.branchs || '';
       setManualBranchText(currentBranchStr);
       // 如果现有生效分支字符串包含 * 或 ? 通配符，自动切至手动录入模式
@@ -270,6 +304,9 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
         if (inheritLangs) {
           updatedScheme.languages = inheritLangs;
           needsUpdate = true;
+          // 继承来的语言同样视为基线（不可移除），与“共享仓库扫描基线”语义保持一致
+          originalLanguagesRef.current = inheritLangs;
+          setBaselineLangs(inheritLangs.split(',').map((s: string) => s.trim()).filter(Boolean));
         }
       }
 
@@ -363,6 +400,9 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
                 languages: inheritLangs
               };
               onChange(updated);
+              // 继承来的语言视为基线（不可移除）
+              originalLanguagesRef.current = inheritLangs;
+              setBaselineLangs(inheritLangs.split(',').map((s: string) => s.trim()).filter(Boolean));
               if (!userInteractedRef.current) {
                 initialSnapshotRef.current = getFormSnapshot(
                   updated,
@@ -598,10 +638,15 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
       return;
     }
 
-    // 2.5 校验编程语言：禁止清空原本已有的语言（与后端一致）；
-    // 语言为空的旧方案（历史上未配置语言）允许保存其他修改
-    const originalLangs = originalLanguagesRef.current || '';
-    if (originalLangs.trim() && !(activeScheme.languages || '').trim()) {
+    // 2.5 校验编程语言：已选中的语言不允许被移除（只增不减，与后端一致）；
+    // 语言为空的旧方案（历史上未配置语言）允许自由选择后保存
+    const currentLangs = (activeScheme.languages || '').split(',').map((s: string) => s.trim().toUpperCase()).filter(Boolean);
+    const removedLangs = baselineLangs.filter(l => !currentLangs.includes(l.toUpperCase()));
+    if (removedLangs.length > 0) {
+      setLocalError(`保存失败：已选中的编程语言不可移除，请保留: ${removedLangs.join(', ')}`);
+      return;
+    }
+    if (baselineLangs.length > 0 && currentLangs.length === 0) {
       setLocalError('保存失败：请至少选择一种编程语言');
       return;
     }
@@ -1249,7 +1294,10 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
                         <Lock size={10} /> 已继承代码仓配置 <HelpCircle size={11} style={{ opacity: 0.8 }} />
                       </span>
                     ) : (
-                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>(多选)</span>
+                      <span style={{ fontSize: 11, color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                        (可新增，已选不可移除)
+                        <HelpCircle size={11} style={{ opacity: 0.7 }} />
+                      </span>
                     )}
                   </label>
                 </div>
@@ -1257,7 +1305,9 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
                   border: isInheritedMode ? '1px dashed rgba(56, 189, 248, 0.35)' : '1px solid var(--border-color)', 
                   borderRadius: 6, 
                   padding: '10px 12px', 
-                  height: 168, 
+                  minHeight: 168, 
+                  maxHeight: 220,
+                  overflowY: 'auto',
                   background: isInheritedMode ? 'rgba(56, 189, 248, 0.02)' : 'rgba(255,255,255,0.01)',
                   display: 'flex',
                   flexDirection: 'column',
@@ -1265,43 +1315,70 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
                   justifyContent: 'center',
                   position: 'relative'
                 }}>
-                  {['C', 'C++', 'Python', 'Java', 'JavaScript'].map((lang) => {
-                    const activeLangs = (activeScheme.languages || (isInheritedMode ? (existingSchemeWithLangs?.languages || '') : '')).split(',').filter(Boolean);
-                    const checked = activeLangs.includes(lang);
-                    return (
-                      <label 
-                        key={lang} 
-                        style={{ 
-                          display: 'flex', 
-                          alignItems: 'center', 
-                          gap: 8, 
-                          cursor: isInheritedMode || !isAdmin ? 'not-allowed' : 'pointer', 
-                          fontSize: 13, 
-                          color: checked ? 'var(--text-main)' : 'var(--text-muted)', 
-                          opacity: isInheritedMode && !checked ? 0.4 : 1,
-                          userSelect: 'none' 
-                        }}
-                      >
-                        <input 
-                          type="checkbox" 
-                          checked={checked}
-                          disabled={isInheritedMode || !isAdmin}
-                          style={{ width: 'auto', margin: 0, cursor: isInheritedMode || !isAdmin ? 'not-allowed' : 'pointer' }}
-                          onChange={(e) => {
-                            if (isInheritedMode) return;
-                            let current = activeScheme.languages ? activeScheme.languages.split(',') : [];
-                            if (e.target.checked) {
-                              if (!current.includes(lang)) current.push(lang);
-                            } else {
-                              current = current.filter((x: string) => x !== lang);
-                            }
-                            onChange({ ...activeScheme, languages: current.filter(Boolean).join(',') });
+                  {(() => {
+                    const effectiveLangStr = isInheritedMode
+                      ? (existingSchemeWithLangs?.languages || activeScheme.languages || '')
+                      : (activeScheme.languages || '');
+                    const activeLangs = effectiveLangStr.split(',').map((s: string) => s.trim()).filter(Boolean);
+                    // 候选项 = 后端下发语言 ∪ 已选语言 ∪ 基线语言，避免历史/配置变更导致已选语言“消失”
+                    const options = Array.from(new Set([...supportedLangs, ...activeLangs, ...baselineLangs]));
+                    const baselineUpper = new Set(baselineLangs.map((l: string) => l.toUpperCase()));
+                    if (options.length === 0) {
+                      return <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>暂无可选语言（未配置 rule_sets）</div>;
+                    }
+                    return options.map((lang) => {
+                      const checked = activeLangs.some((l: string) => l.toUpperCase() === lang.toUpperCase());
+                      // 基线语言（打开时已选/继承）锁定不可移除；未选中的语言允许新增（勾选）；
+                      // 已选中的基线语言不可取消；继承模式/非管理员对未选中项同样禁止操作（防止脚本化修改）
+                      const isBaseline = baselineUpper.has(lang.toUpperCase());
+                      const isChecked = checked;
+                      // 可勾选：所有未选中的非基线语言（管理员）——允许新增
+                      // 可取消：仅非基线的已选语言（管理员）——允许回退新增
+                      const canToggle = !!isAdmin && (
+                        (!isChecked && !isInheritedMode)
+                        || (isChecked && !isBaseline && !isInheritedMode)
+                      );
+                      return (
+                        <label 
+                          key={lang} 
+                          title={isBaseline && isChecked && !isInheritedMode ? '已选中的编程语言不可移除' : undefined}
+                          style={{ 
+                            display: 'flex', 
+                            alignItems: 'center', 
+                            gap: 8, 
+                            cursor: canToggle ? 'pointer' : 'not-allowed', 
+                            fontSize: 13, 
+                            color: checked ? 'var(--text-main)' : 'var(--text-muted)', 
+                            opacity: (isInheritedMode && !checked) ? 0.4 : 1,
+                            userSelect: 'none' 
                           }}
-                        />
-                        {lang}
-                      </label>
-                    );
-                  })}
+                        >
+                          <input 
+                            type="checkbox" 
+                            checked={checked}
+                            disabled={!canToggle}
+                            style={{ width: 'auto', margin: 0, cursor: canToggle ? 'pointer' : 'not-allowed' }}
+                            onChange={(e) => {
+                              if (isInheritedMode) return;
+                              let current: string[] = activeScheme.languages ? activeScheme.languages.split(',').map((s: string) => s.trim()).filter(Boolean) : [];
+                              if (e.target.checked) {
+                                if (!current.some((x: string) => x.toUpperCase() === lang.toUpperCase())) current.push(lang);
+                              } else {
+                                // 基线语言禁止移除（双重保险：即使 disabled 被绕过也拦截）
+                                if (baselineUpper.has(lang.toUpperCase())) return;
+                                current = current.filter((x: string) => x.toUpperCase() !== lang.toUpperCase());
+                              }
+                              onChange({ ...activeScheme, languages: current.filter(Boolean).join(',') });
+                            }}
+                          />
+                          {lang}
+                          {baselineUpper.has(lang.toUpperCase()) && !isInheritedMode && checked && (
+                            <Lock size={10} style={{ opacity: 0.6 }} />
+                          )}
+                        </label>
+                      );
+                    });
+                  })()}
                 </div>
               </div>
             </div>

@@ -317,6 +317,31 @@ func CreateExecutionScheme(c *gin.Context) {
 		return
 	}
 
+	// 编程语言校验：新建需至少选择一种（与前端一致）
+	langs := strings.Split(req.Languages, ",")
+	var nonEmptyLangs []string
+	for _, l := range langs {
+		if t := strings.TrimSpace(l); t != "" {
+			nonEmptyLangs = append(nonEmptyLangs, t)
+		}
+	}
+	if len(nonEmptyLangs) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请至少选择一种编程语言"})
+		return
+	}
+	// 若存在未在 rule_sets 配置中的语言，仅记录告警（保留历史/跨环境兼容），不阻断创建
+	if supported, err := services.GetSupportedLanguages(); err == nil {
+		allowed := make(map[string]struct{}, len(supported.Langs))
+		for _, l := range supported.Langs {
+			allowed[strings.ToUpper(l)] = struct{}{}
+		}
+		for _, l := range nonEmptyLangs {
+			if _, ok := allowed[strings.ToUpper(l)]; !ok {
+				log.Printf("[CreateExecutionScheme] Language %q is not configured in rule_sets, no rule set will be applied for it", l)
+			}
+		}
+	}
+
 	scheme := models.ExecutionScheme{
 		LocalPipelineID:  pipeline.ID,
 		RepositoryID:     *req.RepositoryID,
@@ -409,10 +434,26 @@ func UpdateExecutionScheme(c *gin.Context) {
 	oldExecutionPlanID := scheme.ExecutionPlanID
 
 	nameChanged := req.Name != "" && strings.TrimSpace(req.Name) != oldName
-	languagesChanged := req.Languages != "" && req.Languages != oldLanguages
+	// 语言是否发生“实质变更”：忽略顺序与大小写差异，避免仅调换顺序触发不必要的三方同步
+	languagesChanged := req.Languages != "" && services.CanonicalLanguages(req.Languages) != services.CanonicalLanguages(oldLanguages)
 
-	if req.Languages == "" && oldLanguages != "" {
+	// 禁止显式清空已有语言（原有语言非空时，请求不得置空）
+	if strings.TrimSpace(req.Languages) == "" && strings.TrimSpace(oldLanguages) != "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "至少需要选择一种编程语言，不能清空语言"})
+		return
+	}
+
+	// 编程语言约束：只增不减（已选中的语言不允许移除）。
+	// 该约束为硬性校验，任何调用方（含绕过前端直接调用 API）均无法缩容，
+	// 从而避免缩减语言导致三方代码检查任务规则集被销毁。
+	effectiveLanguages := oldLanguages
+	if req.Languages != "" {
+		effectiveLanguages = req.Languages
+	}
+	if removed := services.ValidateLanguageSubset(oldLanguages, effectiveLanguages); len(removed) > 0 {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": fmt.Sprintf("已选中的编程语言不支持移除，请保留以下语言: %s", strings.Join(removed, ", ")),
+		})
 		return
 	}
 
@@ -440,13 +481,7 @@ func UpdateExecutionScheme(c *gin.Context) {
 		updates["daily_build_time"] = req.DailyBuildTime
 	}
 
-	if err := database.DB.Model(&scheme).Updates(updates).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update execution scheme in local DB"})
-		return
-	}
-
-	database.DB.Preload("Repository").Preload("PipelineInfo").First(&scheme, scheme.ID)
-
+	// 解析仓库地址（用于三方同步）
 	repoURL := ""
 	if scheme.Repository != nil {
 		repoURL = scheme.Repository.HTTPURL
@@ -469,35 +504,66 @@ func UpdateExecutionScheme(c *gin.Context) {
 
 	headers := prepareRequestHeaders(c)
 
-	// 1. 若修改了方案名称、构建参数或编程语言，同步修改三方 ExecutionScheme
-	customAttrsChanged := req.CustomAttributes != oldCustomAttrs
-	if (nameChanged || customAttrsChanged || languagesChanged) && repoURL != "" {
-		if err := services.SyncUpdateExecutionSchemeRemote(c.Request.Context(), &scheme, repoURL, headers); err != nil {
-			log.Printf("[UpdateExecutionScheme] Warning: failed to sync remote ExecutionScheme for scheme %d: %v\n", scheme.ID, err)
-		}
-	}
-
-	// 1.5 若修改了编程语言，同步修改三方代码检查任务 (CheckerTask)
+	// 编程语言变更采用“整体失败”语义：先完成三方检查任务与执行方案的同步，
+	// 任一失败则直接返回错误且不落库（本地保持原状），避免本地与三方规则集漂移。
+	languagesPreSynced := false
 	if languagesChanged && repoURL != "" {
-		targetCheckerName := scheme.CodeCheckerTaskName
+		pendingScheme := scheme
+		pendingScheme.Languages = effectiveLanguages
+		if req.Name != "" {
+			pendingScheme.Name = strings.TrimSpace(req.Name)
+		}
+		if req.Branchs != "" {
+			pendingScheme.Branch = req.Branchs
+		}
+		pendingScheme.CustomAttributes = req.CustomAttributes
+
+		targetCheckerName := pendingScheme.CodeCheckerTaskName
 		if targetCheckerName == "" {
 			targetCheckerName = oldName
 		}
 		if targetCheckerName == "" {
-			targetCheckerName = scheme.Name
+			targetCheckerName = pendingScheme.Name
 		}
-		usedTaskID, err := services.SyncUpdateCheckerTaskRemote(c.Request.Context(), scheme.CodeCheckerTaskID, targetCheckerName, repoURL, scheme.Branch, scheme.Languages, headers)
+
+		// 1. 先同步三方代码检查任务（规则集）
+		usedTaskID, err := services.SyncUpdateCheckerTaskRemote(c.Request.Context(), pendingScheme.CodeCheckerTaskID, targetCheckerName, repoURL, pendingScheme.Branch, effectiveLanguages, headers)
 		if err != nil {
-			log.Printf("[UpdateExecutionScheme] Warning: failed to sync remote CheckerTask for scheme %d: %v\n", scheme.ID, err)
-		} else if usedTaskID != "" && usedTaskID != scheme.CodeCheckerTaskID {
-			// 远程任务被删除重建（或回退新建）后 ID 已变化，回写本地 DB 自愈缓存 ID
-			checkerUpdates := map[string]interface{}{"code_checker_task_id": usedTaskID}
-			if scheme.CodeCheckerTaskName == "" {
-				checkerUpdates["code_checker_task_name"] = targetCheckerName
+			log.Printf("[UpdateExecutionScheme] Failed to sync remote CheckerTask for scheme %d: %v\n", scheme.ID, err)
+			c.JSON(http.StatusBadGateway, gin.H{"error": fmt.Sprintf("同步三方代码检查任务失败，本次修改已取消: %v", err)})
+			return
+		}
+		if usedTaskID != "" && usedTaskID != pendingScheme.CodeCheckerTaskID {
+			// 远程任务被删除重建（或回退新建）后 ID 已变化，一并回写本地 DB 自愈缓存 ID
+			pendingScheme.CodeCheckerTaskID = usedTaskID
+			updates["code_checker_task_id"] = usedTaskID
+			if pendingScheme.CodeCheckerTaskName == "" {
+				updates["code_checker_task_name"] = targetCheckerName
 			}
-			if err := database.DB.Model(&scheme).Updates(checkerUpdates).Error; err != nil {
-				log.Printf("[UpdateExecutionScheme] Warning: failed to update local CodeCheckerTaskID for scheme %d: %v\n", scheme.ID, err)
-			}
+		}
+
+		// 2. 再同步三方执行方案（构建参数 + 语言）
+		if err := services.SyncUpdateExecutionSchemeRemote(c.Request.Context(), &pendingScheme, repoURL, headers); err != nil {
+			log.Printf("[UpdateExecutionScheme] Failed to sync remote ExecutionScheme for scheme %d: %v\n", scheme.ID, err)
+			c.JSON(http.StatusBadGateway, gin.H{"error": fmt.Sprintf("同步三方执行方案失败，本次修改已取消: %v", err)})
+			return
+		}
+		languagesPreSynced = true
+	}
+
+	if err := database.DB.Model(&scheme).Updates(updates).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update execution scheme in local DB"})
+		return
+	}
+
+	database.DB.Preload("Repository").Preload("PipelineInfo").First(&scheme, scheme.ID)
+
+	// 1. 若修改了方案名称、构建参数或编程语言，同步修改三方 ExecutionScheme
+	// 语言变更已在预期阶段完成同步（整体失败语义），此处跳过避免重复调用。
+	customAttrsChanged := req.CustomAttributes != oldCustomAttrs
+	if !languagesPreSynced && (nameChanged || customAttrsChanged) && repoURL != "" {
+		if err := services.SyncUpdateExecutionSchemeRemote(c.Request.Context(), &scheme, repoURL, headers); err != nil {
+			log.Printf("[UpdateExecutionScheme] Warning: failed to sync remote ExecutionScheme for scheme %d: %v\n", scheme.ID, err)
 		}
 	}
 

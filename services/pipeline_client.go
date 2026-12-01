@@ -353,6 +353,14 @@ func createCheckerTaskStep(ctx context.Context, repoURL string, branch string, l
 // SyncUpdateCheckerTaskRemote 在三方系统中修改/更新代码检查任务（PUT 方法）。
 // 返回本次实际使用（或回退新建）的远程任务 ID，供调用方回写本地 DB，自愈失配的缓存 ID。
 func SyncUpdateCheckerTaskRemote(ctx context.Context, taskID string, taskName string, repoURL string, branch string, languages string, headers map[string]string) (string, error) {
+	if models.AppConfig.PipelineSystem.EnableAPIGAuth {
+		log.Println("[SyncUpdateCheckerTask] Using APIG Token Authentication for SyncUpdateCheckerTaskRemote")
+		if err := UpdateCheckerTaskAPIG(ctx, taskID, languages); err != nil {
+			return "", err
+		}
+		return taskID, nil
+	}
+
 	apiURL := models.AppConfig.PipelineSystem.CreateCheckerTaskURL
 	if apiURL == "" {
 		return "", fmt.Errorf("create_checker_task_url not configured")

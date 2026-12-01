@@ -1,1072 +1,1023 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react'
-import { Pagination, usePagination, Drawer, MemberSearchSelect, StatusTag, EmptyState } from '@code/common'
+import React, { useState, useEffect, useCallback } from 'react'
+import { Pagination, usePagination, Drawer, StatusTag, MemberSearchSelect, Modal } from '@code/common'
 import {
-  Users,
-  UserCheck,
-  Plus,
-  Search,
-  Edit3,
-  Trash2,
-  Eye,
-  RefreshCw,
-  Layers,
-  Building2,
-  Link,
-  Copy,
-  Check,
-  CheckCircle2,
-  AlertCircle,
-  FileText,
-  ShieldCheck,
-  Lock
+  Users, Plus, Search, Edit3, Trash2, Eye, RefreshCw,
+  CheckCircle2, XCircle, Clock, History, ExternalLink,
+  ChevronUp, ChevronDown
 } from 'lucide-react'
-import { ManagedCommitterGroup, Department, IRightGroupData } from '../types'
+import { ManagedCommitter, MergeGateLog, ChangeLogEntry, SyncResult } from '../types'
+import { useSearchParams } from 'react-router-dom'
 import { useToast } from '../components/Toast'
 
 interface ManagedCommittersProps {
-  isAdmin?: boolean
+  isSuperAdmin?: boolean
   apiBase: string
   token: string
 }
 
-export const ManagedCommitters: React.FC<ManagedCommittersProps> = ({ isAdmin = true, apiBase, token }) => {
+type TabType = 'committers' | 'gate-logs'
+
+export const ManagedCommitters: React.FC<ManagedCommittersProps> = ({
+  isSuperAdmin = false,
+  apiBase,
+  token
+}) => {
   const { showToast } = useToast()
-
-  const [committerGroups, setCommitterGroups] = useState<ManagedCommitterGroup[]>([])
-  const [totalCount, setTotalCount] = useState<number>(0)
-  const [loading, setLoading] = useState<boolean>(false)
-
-  // Filters
-  const [searchQuery, setSearchQuery] = useState<string>('')
-  const [levelFilter, setLevelFilter] = useState<string>('all')
-  const [deptFilter, setDeptFilter] = useState<string>('all')
-
-  // System Dropdown Options (Departments)
-  const [departments, setDepartments] = useState<Department[]>([])
-
-  // Pagination standard
-  const { page: currentPage, pageSize, setPage: setCurrentPage } = usePagination({ defaultPageSize: 25 })
-
-  // Drawer States
-  const [viewGroup, setViewGroup] = useState<ManagedCommitterGroup | null>(null)
-  const [isFormDrawerOpen, setIsFormDrawerOpen] = useState<boolean>(false)
-  const [editingGroup, setEditingGroup] = useState<ManagedCommitterGroup | null>(null)
-  const [isSubmitting, setIsSubmitting] = useState<boolean>(false)
-  const [copiedUUID, setCopiedUUID] = useState<string | null>(null)
-
-  // iRight Live Query & Verification State
-  const [queryingIRight, setQueryingIRight] = useState<boolean>(false)
-  const [iRightVerifiedData, setIRightVerifiedData] = useState<IRightGroupData | null>(null)
-  const [iRightError, setIRightError] = useState<string | null>(null)
-
-  // Detail Drawer Live iRight lookup
-  const [detailIRightData, setDetailIRightData] = useState<IRightGroupData | null>(null)
-  const [detailQueryingIRight, setDetailQueryingIRight] = useState<boolean>(false)
-
-  // Form State
-  const [formData, setFormData] = useState({
-    name: '',
-    level: 'L1-公司级',
-    department_id: undefined as number | undefined,
-    admin_id: undefined as number | undefined,
-    iright_group_name: '',
-    iright_group_id: '',
-    member_count: 0,
-    is_active: true,
-    description: ''
+  const [searchParams, setSearchParams] = useSearchParams()
+  const [activeTab, setActiveTab] = useState<TabType>(() => {
+    const tab = searchParams.get('tab')
+    return tab === 'gate-logs' ? 'gate-logs' : 'committers'
   })
 
-  // Authenticated fetchFn for MemberSearchSelect
-  const memberSearchFetchFn = useCallback(
-    (url: string, options?: RequestInit) => {
-      return fetch(url, {
-        ...options,
-        headers: {
-          ...(options?.headers || {}),
-          Authorization: `Bearer ${token}`
-        }
-      })
-    },
-    [token]
-  )
-
-  // Fetch System Options (Departments)
-  const fetchSystemOptions = async () => {
-    try {
-      const res = await fetch(`${apiBase}/system-options`, {
-        headers: { Authorization: `Bearer ${token}` }
-      })
-      if (res.ok) {
-        const data = await res.json()
-        setDepartments(data.departments || [])
-      }
-    } catch (e) {
-      console.error('Failed to fetch system options:', e)
+  // Sync activeTab from URL (browser back/forward)
+  useEffect(() => {
+    const tab = searchParams.get('tab')
+    const newTab: TabType = tab === 'gate-logs' ? 'gate-logs' : 'committers'
+    if (newTab !== activeTab) {
+      setActiveTab(newTab)
     }
+  }, [searchParams])
+
+  const handleTabChange = (tab: TabType) => {
+    setActiveTab(tab)
+    const newParams = new URLSearchParams(searchParams)
+    if (tab === 'committers') {
+      newParams.delete('tab')
+    } else {
+      newParams.set('tab', tab)
+    }
+    setSearchParams(newParams)
   }
 
-  // Fetch Committer Groups list with pagination & filters
-  const fetchCommitterGroups = useCallback(async () => {
-    setLoading(true)
+  // ── Committer list state ──
+  const [committers, setCommitters] = useState<ManagedCommitter[]>([])
+  const [total, setTotal] = useState(0)
+  const [loading, setLoading] = useState(false)
+ const [searchQuery, setSearchQuery] = useState('')
+ const [statusFilter, setStatusFilter] = useState('active')
+ const [positionTypeFilter, setPositionTypeFilter] = useState('all')
+ const [departmentFilter, setDepartmentFilter] = useState('all')
+ const [sortField, setSortField] = useState('appointed_at')
+ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc')
+ const [filterOptions, setFilterOptions] = useState<{ position_types: string[]; departments: { id: number; name: string }[] }>({ position_types: [], departments: [] })
+ const { page: currentPage, pageSize, setPage: setCurrentPage } = usePagination({ defaultPageSize: 25 })
+
+ // ── Drawer state ──
+ const [detailCommitter, setDetailCommitter] = useState<ManagedCommitter | null>(null)
+ const [editingCommitter, setEditingCommitter] = useState<ManagedCommitter | null>(null)
+ const [createFormOpen, setCreateFormOpen] = useState(false)
+
+ // ── Sync state ──
+ const [syncing, setSyncing] = useState(false)
+
+ // ── Gate logs state ──
+ const [gateLogs, setGateLogs] = useState<MergeGateLog[]>([])
+ const [gateLogTotal, setGateLogTotal] = useState(0)
+ const [gateLogLoading, setGateLogLoading] = useState(false)
+ const [gateLogFilter, setGateLogFilter] = useState({ username: '', passed: 'all', project_id: '' })
+ const { page: logPage, pageSize: logPageSize, setPage: setLogPage } = usePagination({ defaultPageSize: 25 })
+
+ // ── Clean gate logs state ──
+ const [cleanDays, setCleanDays] = useState(30)
+ const [cleaning, setCleaning] = useState(false)
+ const [cleanModalOpen, setCleanModalOpen] = useState(false)
+
+ // ── Create/Edit form state ──
+  const [formData, setFormData] = useState<{ account: string; role: string; position_type: string; user_id: number | '' }>({ account: '', role: '', position_type: '', user_id: '' })
+
+  const authHeaders = { 'Authorization': `Bearer ${token}` }
+
+  const authFetch = useCallback((url: string, options: RequestInit = {}) => {
+    return fetch(url, { ...options, headers: { ...options.headers, 'Authorization': `Bearer ${token}` } })
+  }, [token])
+
+// ═══ Fetch committers ═══
+ const fetchCommitters = useCallback(async () => {
+   setLoading(true)
+   try {
+     const params = new URLSearchParams()
+     params.append('page', String(currentPage))
+     params.append('page_size', String(pageSize))
+     if (searchQuery) params.append('q', searchQuery)
+     if (statusFilter !== 'all') params.append('status', statusFilter)
+     if (positionTypeFilter !== 'all') params.append('position_type', positionTypeFilter)
+     if (departmentFilter !== 'all') params.append('department_id', departmentFilter)
+     params.append('sort', sortField)
+     params.append('order', sortOrder)
+
+     const res = await fetch(`${apiBase}/managed-repos/committers?${params.toString()}`, { headers: authHeaders })
+     if (res.ok) {
+       const data = await res.json()
+       setCommitters(data.items || [])
+       setTotal(data.total || 0)
+     }
+   } catch (err) {
+     console.error('Failed to fetch committers:', err)
+   } finally {
+     setLoading(false)
+   }
+ }, [apiBase, token, currentPage, pageSize, searchQuery, statusFilter, positionTypeFilter, departmentFilter, sortField, sortOrder])
+
+ // ═══ Fetch filter options (position types + departments) ═══
+ useEffect(() => {
+   fetch(`${apiBase}/managed-repos/committers/filter-options`, { headers: authHeaders })
+     .then(res => res.json())
+     .then(data => setFilterOptions({ position_types: data.position_types || [], departments: data.departments || [] }))
+     .catch(err => console.error('Failed to fetch filter options:', err))
+   // eslint-disable-next-line react-hooks/exhaustive-deps
+ }, [apiBase, token])
+
+ // ═══ Fetch gate logs ═══
+  const fetchGateLogs = useCallback(async () => {
+    setGateLogLoading(true)
     try {
       const params = new URLSearchParams()
-      params.set('page', String(currentPage))
-      params.set('pageSize', String(pageSize))
-      if (searchQuery.trim()) params.set('search', searchQuery.trim())
-      if (levelFilter !== 'all') params.set('level', levelFilter)
-      if (deptFilter !== 'all') params.set('department_id', deptFilter)
+      params.append('page', String(logPage))
+      params.append('page_size', String(logPageSize))
+      if (gateLogFilter.username) params.append('username', gateLogFilter.username)
+      if (gateLogFilter.passed !== 'all') params.append('passed', gateLogFilter.passed)
+      if (gateLogFilter.project_id) params.append('project_id', gateLogFilter.project_id)
 
-      const res = await fetch(`${apiBase}/managed-repos/committer-groups?${params.toString()}`, {
-        headers: { Authorization: `Bearer ${token}` }
-      })
+      const res = await fetch(`${apiBase}/managed-repos/merge-gate-logs?${params.toString()}`, { headers: authHeaders })
       if (res.ok) {
         const data = await res.json()
-        setCommitterGroups(data.data || data.items || [])
-        setTotalCount(data.total || 0)
-      } else {
-        showToast('获取 Committer 组列表失败', 'error')
+        setGateLogs(data.items || [])
+        setGateLogTotal(data.total || 0)
       }
-    } catch (e) {
-      console.error('Failed to fetch committer groups:', e)
-      showToast('网络错误，无法连接服务器', 'error')
+    } catch (err) {
+      console.error('Failed to fetch gate logs:', err)
     } finally {
-      setLoading(false)
+      setGateLogLoading(false)
     }
-  }, [apiBase, token, currentPage, pageSize, searchQuery, levelFilter, deptFilter, showToast])
+  }, [apiBase, token, logPage, logPageSize, gateLogFilter])
 
   useEffect(() => {
-    fetchSystemOptions()
-  }, [])
+    if (activeTab === 'committers') fetchCommitters()
+  }, [fetchCommitters, activeTab])
 
-  useEffect(() => {
-    fetchCommitterGroups()
-  }, [fetchCommitterGroups])
-
-  const handleSearchSubmit = (e: React.FormEvent) => {
-    e.preventDefault()
+  const handleSort = (field: string) => {
+    if (sortField === field) {
+      setSortOrder(prev => prev === 'asc' ? 'desc' : 'asc')
+    } else {
+      setSortField(field)
+      setSortOrder('asc')
+    }
     setCurrentPage(1)
-    fetchCommitterGroups()
   }
 
-  // Open Create Drawer
-  const handleOpenCreateDrawer = () => {
-    setEditingGroup(null)
-    setFormData({
-      name: '',
-      level: 'L1-公司级',
-      department_id: undefined,
-      admin_id: undefined,
-      iright_group_name: '',
-      iright_group_id: '',
-      member_count: 0,
-      is_active: true,
-      description: ''
-    })
-    setIRightVerifiedData(null)
-    setIRightError(null)
-    setIsFormDrawerOpen(true)
+  const renderSortIcon = (field: string) => {
+    if (sortField !== field) return <ChevronDown size={13} style={{ opacity: 0.25 }} />
+    return sortOrder === 'asc' ? <ChevronUp size={13} /> : <ChevronDown size={13} />
   }
 
-  // Open Edit Drawer
-  const handleOpenEditDrawer = (group: ManagedCommitterGroup) => {
-    setEditingGroup(group)
-    setFormData({
-      name: group.name,
-      level: group.level || 'L1-公司级',
-      department_id: group.department_id,
-      admin_id: group.admin_id,
-      iright_group_name: group.iright_group_name || '',
-      iright_group_id: group.iright_group_id || '',
-      member_count: group.member_count || 0,
-      is_active: group.is_active ?? true,
-      description: group.description || ''
-    })
-    setIRightVerifiedData(null)
-    setIRightError(null)
-    setIsFormDrawerOpen(true)
-  }
+  useEffect(() => {
+    if (activeTab === 'gate-logs') fetchGateLogs()
+  }, [fetchGateLogs, activeTab])
 
-  // Open View Detail Drawer
-  const handleOpenDetailDrawer = (group: ManagedCommitterGroup) => {
-    setViewGroup(group)
-    setDetailIRightData(null)
-    if (group.iright_group_id) {
-      handleFetchDetailIRight(group.iright_group_id)
-    }
-  }
-
-  // Live Query / Verify iRight Group by UUID
-  const handleVerifyIRightGroup = async (groupIdToVerify?: string) => {
-    const targetId = (groupIdToVerify || formData.iright_group_id).trim()
-    if (!targetId) {
-      setIRightError('请输入需要核验的 iRight 群组 ID (UUID)')
-      return
-    }
-
-    setQueryingIRight(true)
-    setIRightError(null)
+  // ═══ Sync ═══
+  const handleSync = async () => {
+    setSyncing(true)
     try {
-      const res = await fetch(`${apiBase}/managed-repos/iright/groups/${encodeURIComponent(targetId)}`, {
-        headers: { Authorization: `Bearer ${token}` }
+      const res = await fetch(`${apiBase}/managed-repos/committers/sync`, {
+        method: 'POST',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' }
       })
-      const data = await res.json()
-      if (res.ok && data.data) {
-        const item: IRightGroupData = data.data
-        setIRightVerifiedData(item)
-        setFormData(prev => ({
-          ...prev,
-          name: item.groupNameCn || item.groupNameEn || prev.name,
-          iright_group_name: item.groupNameCn || item.groupNameEn || '',
-          member_count: item.memberCount || 0
-        }))
-        showToast(`已成功匹配 iRight 真实群组: ${item.groupNameCn} (${item.memberCount || 0}人)`, 'success')
-      } else {
-        setIRightVerifiedData(null)
-        setIRightError(data.error || '未在 iRight 系统中查询到该群组 ID，请检查 UUID 是否准确有效')
-      }
-    } catch (e) {
-      console.error('Failed to query iRight group:', e)
-      setIRightError('iRight 远程查询校验服务请求失败，请稍后重试')
-    } finally {
-      setQueryingIRight(false)
-    }
-  }
-
-  // Fetch detail iRight data for View Drawer
-  const handleFetchDetailIRight = async (groupId: string) => {
-    if (!groupId) return
-    setDetailQueryingIRight(true)
-    try {
-      const res = await fetch(`${apiBase}/managed-repos/iright/groups/${encodeURIComponent(groupId)}`, {
-        headers: { Authorization: `Bearer ${token}` }
-      })
-      const data = await res.json()
-      if (res.ok && data.data) {
-        setDetailIRightData(data.data)
-      } else {
-        setDetailIRightData(null)
-      }
-    } catch {
-      setDetailIRightData(null)
-    } finally {
-      setDetailQueryingIRight(false)
-    }
-  }
-
-  // Handle Form Submit (Create or Update)
-  const handleFormSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!formData.name.trim()) {
-      showToast('Committer Group 名称不能为空（可输入 iRight ID 后自动校验导入）', 'error')
-      return
-    }
-
-    setIsSubmitting(true)
-    try {
-      const url = editingGroup ? `${apiBase}/managed-repos/committer-groups/${editingGroup.id}` : `${apiBase}/managed-repos/committer-groups`
-      const method = editingGroup ? 'PUT' : 'POST'
-
-      const res = await fetch(url, {
-        method,
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
-        },
-        body: JSON.stringify(formData)
-      })
-
-      const data = await res.json()
       if (res.ok) {
-        showToast(editingGroup ? 'Committer 组已成功更新' : 'Committer 组创建成功', 'success')
-        setIsFormDrawerOpen(false)
-        fetchCommitterGroups()
+        const result: SyncResult = await res.json()
+        showToast(`同步完成: 新增 ${result.new}, 更新 ${result.updated}, 免职 ${result.dismissed}, 自动建用户 ${result.auto_created_users}`, 'success')
+        fetchCommitters()
+      } else if (res.status === 401) {
+        showToast('SSO 会话已过期，请重新登录', 'error')
+      } else if (res.status === 403) {
+        showToast('仅超级管理员可执行同步操作', 'error')
       } else {
-        showToast(data.error || '保存失败，请检查输入项', 'error')
+        const err = await res.json().catch(() => ({ error: '同步失败' }))
+        showToast(`同步失败: ${err.error}`, 'error')
       }
-    } catch (e) {
-      console.error('Failed to submit form:', e)
-      showToast('网络提交异常，请稍后重试', 'error')
+    } catch (err) {
+      showToast('同步请求失败', 'error')
     } finally {
-      setIsSubmitting(false)
+      setSyncing(false)
     }
   }
 
-  // Delete Group
-  const handleDeleteGroup = async (group: ManagedCommitterGroup | null) => {
-    if (!group) return
-    if (!window.confirm(`确定要彻底删除 Committer 组 "${group.name}" 吗？此操作不可逆！`)) {
+  // ═══ Create ═══
+  const handleCreate = async () => {
+    if (!formData.account.trim()) {
+      showToast('账号 ID 不能为空', 'error')
       return
     }
-
     try {
-      const res = await fetch(`${apiBase}/managed-repos/committer-groups/${group.id}`, {
+      const body: Record<string, unknown> = {
+        account: formData.account.trim(),
+        role: formData.role,
+        position_type: formData.position_type
+      }
+      if (formData.user_id) body.user_id = formData.user_id
+
+      const res = await fetch(`${apiBase}/managed-repos/committers`, {
+        method: 'POST',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      })
+      if (res.ok) {
+        showToast('任命成功', 'success')
+        setCreateFormOpen(false)
+        setFormData({ account: '', role: '', position_type: '', user_id: '' })
+        fetchCommitters()
+      } else {
+        const err = await res.json().catch(() => ({ error: '任命失败' }))
+        showToast(`任命失败: ${err.error}`, 'error')
+      }
+    } catch (err) {
+      showToast('请求失败', 'error')
+    }
+  }
+
+  // ═══ Update ═══
+  const handleUpdate = async () => {
+    if (!editingCommitter) return
+    try {
+      const body: Record<string, unknown> = {
+        role: editingCommitter.role,
+        position_type: editingCommitter.position_type,
+        account: editingCommitter.account
+      }
+      if (editingCommitter.user_id) body.user_id = editingCommitter.user_id
+
+      const res = await fetch(`${apiBase}/managed-repos/committers/${editingCommitter.id}`, {
+        method: 'PUT',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      })
+      if (res.ok) {
+        showToast('更新成功', 'success')
+        setEditingCommitter(null)
+        fetchCommitters()
+      } else {
+        const err = await res.json().catch(() => ({ error: '更新失败' }))
+        showToast(`更新失败: ${err.error}`, 'error')
+      }
+    } catch (err) {
+      showToast('请求失败', 'error')
+    }
+  }
+
+  // ═══ Dismiss / Reactivate ═══
+  const handleToggleStatus = async (committer: ManagedCommitter) => {
+    const action = committer.status === 'active' ? 'dismiss' : 'reactivate'
+    const label = action === 'dismiss' ? '免职' : '复任'
+    try {
+      const res = await fetch(`${apiBase}/managed-repos/committers/${committer.id}/${action}`, {
+        method: 'POST',
+        headers: authHeaders
+      })
+      if (res.ok) {
+        showToast(`${label}成功`, 'success')
+        fetchCommitters()
+      } else {
+        const err = await res.json().catch(() => ({ error: `${label}失败` }))
+        showToast(`${label}失败: ${err.error}`, 'error')
+      }
+    } catch (err) {
+      showToast('请求失败', 'error')
+    }
+  }
+
+  // ═══ Delete ═══
+  const handleDelete = async (committer: ManagedCommitter) => {
+    if (!confirm(`确认删除 Committer ${committer.account}？此操作不可恢复。`)) return
+    try {
+      const res = await fetch(`${apiBase}/managed-repos/committers/${committer.id}`, {
         method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` }
+        headers: authHeaders
       })
       if (res.ok) {
-        showToast('Committer 组已删除', 'success')
-        if (viewGroup?.id === group.id) setViewGroup(null)
-        fetchCommitterGroups()
+        showToast('删除成功', 'success')
+        fetchCommitters()
       } else {
-        const data = await res.json()
-        showToast(data.error || '删除失败', 'error')
+        const err = await res.json().catch(() => ({ error: '删除失败' }))
+        showToast(`删除失败: ${err.error}`, 'error')
       }
-    } catch (e) {
-      console.error('Failed to delete group:', e)
-      showToast('网络错误，删除操作失败', 'error')
+    } catch (err) {
+      showToast('请求失败', 'error')
     }
   }
 
-  // Copy UUID
-  const handleCopyUUID = (uuid: string) => {
-    if (!uuid) return
-    navigator.clipboard.writeText(uuid)
-    setCopiedUUID(uuid)
-    showToast('已复制 iRight UUID 至剪贴板', 'success')
-    setTimeout(() => setCopiedUUID(null), 2000)
+ // ═══ Render helpers ═══
+const formatTime = (ts: string) => {
+  if (!ts) return '-'
+  try { return new Date(ts).toLocaleString('zh-CN') } catch { return ts }
+}
+
+const deriveAccount = (name: string, employeeId: string): string => {
+  const firstLetter = (name.match(/[a-zA-Z]/) || [''])[0].toLowerCase()
+  return firstLetter + employeeId
+}
+
+  const formatDate = (ts: string) => {
+    if (!ts) return '-'
+    try { return new Date(ts).toLocaleDateString('zh-CN') } catch { return ts }
   }
 
-  // Compute Summary Statistics
-  const stats = useMemo(() => {
-    const total = totalCount
-    const active = committerGroups.filter(g => g.is_active).length
-    const boundIRight = committerGroups.filter(g => !!g.iright_group_id).length
-    const l0Count = committerGroups.filter(g => g.level?.startsWith('L0')).length
-    const l1Count = committerGroups.filter(g => g.level?.startsWith('L1')).length
-    const l2Count = committerGroups.filter(g => g.level?.startsWith('L2')).length
-    const l3Count = committerGroups.filter(g => g.level?.startsWith('L3')).length
-
-    return { total, active, boundIRight, l0Count, l1Count, l2Count, l3Count }
-  }, [totalCount, committerGroups])
-
-  const getLevelBadgeClass = (level?: string) => {
-    if (level?.startsWith('L0')) return 'code-badge--danger'
-    if (level?.startsWith('L1')) return 'code-badge--warning'
-    if (level?.startsWith('L2')) return 'code-badge--primary'
-    if (level?.startsWith('L3')) return 'code-badge--success'
-    return 'code-badge--muted'
+  const getDeptName = (cm: ManagedCommitter) => {
+    const dept = cm.user?.department
+    if (!dept) return '-'
+    if (typeof dept === 'string') return dept
+    return dept.name || '-'
   }
 
-  return (
-    <div className="flex-col gap-lg" style={{ padding: '24px 32px' }}>
-      {/* 1. Header */}
-      <div className="flex-between">
-        <div>
-          <div className="flex-center" style={{ justifyContent: 'flex-start', gap: 12 }}>
-            <h1 className="flex-center text-primary" style={{ fontSize: 24, fontWeight: 700, margin: 0, gap: 10 }}>
-              <div className="code-stat-icon" style={{ width: 38, height: 38, background: 'var(--color-primary-subtle)', color: 'var(--color-primary)' }}>
-                <Users size={22} />
-              </div>
-              Committer 管理
-            </h1>
-            <span className="code-badge code-badge--primary" style={{ borderRadius: 20, padding: '3px 10px' }}>
-              权限与治理
-            </span>
+ const renderChangeLog = (log: ChangeLogEntry[] | undefined) => {
+    if (!log || log.length === 0) return <span style={{ color: 'var(--text-secondary)' }}>无变更记录</span>
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        {log.map((entry, i) => (
+          <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, padding: '6px 10px', borderRadius: 6, background: 'var(--bg-secondary)' }}>
+            {entry.action === 'appoint'
+              ? <CheckCircle2 size={14} style={{ color: 'var(--color-success)' }} />
+              : <XCircle size={14} style={{ color: 'var(--color-danger)' }} />}
+            <span style={{ fontWeight: 600 }}>{entry.action === 'appoint' ? '任命' : '免职'}</span>
+            <span style={{ color: 'var(--text-secondary)' }}>·</span>
+            <span style={{ color: 'var(--text-secondary)' }}>{entry.source === 'star_sync' ? 'Star同步' : '手动'}</span>
+            <span style={{ color: 'var(--text-secondary)' }}>·</span>
+            <span style={{ color: 'var(--text-secondary)' }}>{formatTime(entry.operated_at)}</span>
+            {entry.note && <span style={{ color: 'var(--text-secondary)' }}>· {entry.note}</span>}
           </div>
-          <p className="text-secondary" style={{ marginTop: 6, marginBottom: 0, fontSize: 13 }}>
-            集中维护各层级受控 Committer Group、关联组织部门、管理负责人及 iRight 群组管理系统鉴权标识，保障代码仓合并审批合法合规。
-          </p>
-        </div>
+        ))}
+      </div>
+    )
+  }
 
-        <div className="flex-center gap-sm">
+ // ═══ Clean gate logs ═══
+ const handleExecuteClean = async () => {
+   if (cleanDays <= 0) {
+     showToast('保留天数必须大于 0', 'warning')
+     return
+   }
+   setCleaning(true)
+   try {
+     const res = await fetch(`${apiBase}/managed-repos/merge-gate-logs?days=${cleanDays}`, {
+       method: 'DELETE',
+       headers: { 'Authorization': `Bearer ${token}` }
+     })
+     if (res.ok) {
+       const data = await res.json()
+       showToast(data.message || '门禁日志已成功清理', 'success')
+       setCleanModalOpen(false)
+       setLogPage(1)
+       fetchGateLogs()
+     } else {
+       const errData = await res.json().catch(() => ({}))
+       showToast(errData.error || '清理日志失败', 'error')
+     }
+   } catch {
+     showToast('网络请求失败', 'error')
+   } finally {
+     setCleaning(false)
+   }
+ }
+
+ // ═══ Render ═══
+
+ // ═══ Render ═══
+ return (
+   <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
+      {/* Content Card */}
+      <div className="glass-card" style={{ padding: 24 }}>
+        {/* Tabs */}
+        <div style={{ display: 'flex', gap: '2rem', borderBottom: '1px solid var(--border-color)', marginBottom: 20 }}>
           <button
-            type="button"
-            onClick={() => fetchCommitterGroups()}
-            className="btn btn-secondary"
-            disabled={loading}
-            title="刷新数据"
+            onClick={() => handleTabChange('committers')}
+            style={{
+              background: 'transparent',
+              border: 'none',
+              padding: '0.75rem 0',
+              fontWeight: 600,
+              fontSize: '1rem',
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              color: activeTab === 'committers' ? 'var(--primary-color, #6366f1)' : 'var(--text-secondary)',
+              borderBottom: activeTab === 'committers' ? '2px solid var(--primary-color, #6366f1)' : '2px solid transparent',
+              marginBottom: '-1px',
+            }}
           >
-            <RefreshCw size={15} className={loading ? 'spin' : ''} />
-            刷新
+            <Users size={14} />
+            Committer 名单
           </button>
-          {isAdmin && (
-            <button
-              type="button"
-              onClick={handleOpenCreateDrawer}
-              className="btn btn-primary"
-            >
-              <Plus size={16} />
-              新增 Committer Group
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* 2. Stats Cards Grid */}
-      <div className="grid-cols-4 gap-md">
-        <div className="code-stat-card">
-          <div className="code-stat-icon" style={{ background: 'var(--color-primary-subtle)', color: 'var(--color-primary)' }}>
-            <Users size={22} />
-          </div>
-          <div>
-            <div className="code-stat-label">Committer 组总数</div>
-            <div className="code-stat-value">{stats.total}</div>
-          </div>
-        </div>
-
-        <div className="code-stat-card">
-          <div className="code-stat-icon" style={{ background: 'var(--color-purple-subtle)', color: 'var(--color-purple)' }}>
-            <Layers size={22} />
-          </div>
-          <div>
-            <div className="code-stat-label">层级分布 (L0 / L1 / L2 / L3)</div>
-            <div className="code-stat-value" style={{ fontSize: 17 }}>
-              <span style={{ color: 'var(--color-danger)' }} title="L0-集团级">{stats.l0Count}</span>
-              <span className="text-muted" style={{ margin: '0 3px' }}>/</span>
-              <span style={{ color: 'var(--color-purple)' }} title="L1-公司级">{stats.l1Count}</span>
-              <span className="text-muted" style={{ margin: '0 3px' }}>/</span>
-              <span style={{ color: 'var(--color-primary)' }} title="L2-一层部门级">{stats.l2Count}</span>
-              <span className="text-muted" style={{ margin: '0 3px' }}>/</span>
-              <span style={{ color: 'var(--color-success)' }} title="L3-项目组级">{stats.l3Count}</span>
-            </div>
-          </div>
-        </div>
-
-        <div className="code-stat-card">
-          <div className="code-stat-icon" style={{ background: 'var(--color-success-subtle)', color: 'var(--color-success)' }}>
-            <CheckCircle2 size={22} />
-          </div>
-          <div>
-            <div className="code-stat-label">正常启用状态</div>
-            <div className="code-stat-value" style={{ color: 'var(--color-success)' }}>
-              {stats.active} <span className="code-stat-label">/ {stats.total}</span>
-            </div>
-          </div>
-        </div>
-
-        <div className="code-stat-card">
-          <div className="code-stat-icon" style={{ background: 'var(--color-warning-subtle)', color: 'var(--color-warning)' }}>
-            <Link size={22} />
-          </div>
-          <div>
-            <div className="code-stat-label">关联 iRight 绑定</div>
-            <div className="code-stat-value" style={{ color: 'var(--color-warning)' }}>
-              {stats.boundIRight}{' '}
-              <span className="code-stat-label">
-                ({stats.total > 0 ? Math.round((stats.boundIRight / stats.total) * 100) : 0}%)
-              </span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* 3. Toolbar */}
-      <div className="code-card flex-between gap-md" style={{ padding: '14px 18px' }}>
-        <form onSubmit={handleSearchSubmit} className="flex-center flex-1 gap-sm" style={{ maxWidth: 420 }}>
-          <div className="flex-1" style={{ position: 'relative' }}>
-            <Search size={16} className="text-secondary" style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }} />
-            <input
-              type="text"
-              placeholder="搜索组名、iRight 名称或 UUID..."
-              value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-              className="code-input w-full"
-              style={{ paddingLeft: 36 }}
-            />
-          </div>
-          <button type="submit" className="btn btn-secondary">
-            搜索
+          <button
+            onClick={() => handleTabChange('gate-logs')}
+            style={{
+              background: 'transparent',
+              border: 'none',
+              padding: '0.75rem 0',
+              fontWeight: 600,
+              fontSize: '1rem',
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              color: activeTab === 'gate-logs' ? 'var(--primary-color, #6366f1)' : 'var(--text-secondary)',
+              borderBottom: activeTab === 'gate-logs' ? '2px solid var(--primary-color, #6366f1)' : '2px solid transparent',
+              marginBottom: '-1px',
+            }}
+          >
+            <History size={14} />
+            门禁拦截日志
           </button>
-        </form>
-
-        <div className="flex-center gap-md flex-wrap">
-          <div className="flex-center gap-xs">
-            <span className="text-secondary" style={{ fontSize: 13 }}>所属层级:</span>
-            <select
-              value={levelFilter}
-              onChange={e => {
-                setLevelFilter(e.target.value)
-                setCurrentPage(1)
-              }}
-              className="code-select"
-            >
-              <option value="all">全部层级</option>
-              <option value="L0-集团级">L0-集团级</option>
-              <option value="L1-公司级">L1-公司级</option>
-              <option value="L2-一层部门级">L2-一层部门级</option>
-              <option value="L3-项目组级">L3-项目组级</option>
-            </select>
-          </div>
-
-          <div className="flex-center gap-xs">
-            <span className="text-secondary" style={{ fontSize: 13 }}>归属部门:</span>
-            <select
-              value={deptFilter}
-              onChange={e => {
-                setDeptFilter(e.target.value)
-                setCurrentPage(1)
-              }}
-              className="code-select"
-              style={{ maxWidth: 160 }}
-            >
-              <option value="all">全部部门</option>
-              {departments.map(d => (
-                <option key={d.id} value={d.id}>
-                  {d.name}
-                </option>
-              ))}
-            </select>
-          </div>
         </div>
-      </div>
 
-      {/* 4. Table */}
-      <div className="code-card overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="code-table">
-            <thead>
-              <tr>
-                <th style={{ width: 60 }}>#</th>
-                <th>Committer Group 名称</th>
-                <th>所属层级</th>
-                <th>归属部门</th>
-                <th>管理员</th>
-                <th>iRight 关联群组</th>
-                <th>状态 / 规模</th>
-                <th>创建时间</th>
-                <th style={{ textAlign: 'right' }}>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {loading ? (
-                <tr>
-                  <td colSpan={9} style={{ padding: 48, textAlign: 'center' }}>
-                    <RefreshCw size={24} className="spin text-secondary" style={{ margin: '0 auto 10px' }} />
-                    <div className="text-secondary">正在加载 Committer Group 列表...</div>
-                  </td>
-                </tr>
-              ) : committerGroups.length === 0 ? (
-                <EmptyState
-                  inTable
-                  colSpan={9}
-                  icon={<Users size={36} />}
-                  title="未找到匹配的 Committer Group"
-                  description="可调整筛选项或点击右上角新增 Committer 组"
-                />
-              ) : (
-                committerGroups.map((group, idx) => (
-                  <tr
-                    key={group.id}
-                    className="cursor-pointer"
-                    onClick={() => handleOpenDetailDrawer(group)}
-                  >
-                    <td className="text-secondary" style={{ fontSize: 12 }}>
-                      {(currentPage - 1) * pageSize + idx + 1}
-                    </td>
-                    <td>
-                      <div className="flex-center" style={{ justifyContent: 'flex-start', gap: 8, fontWeight: 600 }}>
-                        <span className="text-primary">{group.name}</span>
-                        <StatusTag
-                          status={group.is_active ? 'success' : 'neutral'}
-                          text={group.is_active ? '启用' : '停用'}
-                          size="sm"
-                        />
-                      </div>
-                      {group.description && (
-                        <div className="text-secondary text-truncate" style={{ fontSize: 11, marginTop: 2, maxWidth: 280 }}>
-                          {group.description}
-                        </div>
-                      )}
-                    </td>
-                    <td>
-                      <span className={`code-badge ${getLevelBadgeClass(group.level)}`}>
-                        {group.level || 'L1-公司级'}
-                      </span>
-                    </td>
-                    <td>
-                      {group.department?.name ? (
-                        <div className="flex-center text-primary" style={{ justifyContent: 'flex-start', gap: 5 }}>
-                          <Building2 size={13} className="text-secondary" />
-                          <span>{group.department.name}</span>
-                        </div>
-                      ) : (
-                        <span className="text-muted">-</span>
-                      )}
-                    </td>
-                    <td>
-                      {group.admin ? (
-                        <div className="flex-center" style={{ justifyContent: 'flex-start', gap: 6 }}>
-                          <div className="code-stat-icon" style={{ width: 24, height: 24, borderRadius: '50%', background: 'var(--color-primary-subtle)', color: 'var(--color-primary)', fontSize: 11, fontWeight: 700 }}>
-                            {(group.admin.name || group.admin.username || 'A')[0].toUpperCase()}
-                          </div>
-                          <div>
-                            <div className="text-primary" style={{ fontSize: 12, fontWeight: 500 }}>{group.admin.name || group.admin.username}</div>
-                            {group.admin.username && group.admin.name && (
-                              <div className="text-secondary" style={{ fontSize: 10 }}>{group.admin.username}</div>
-                            )}
-                          </div>
-                        </div>
-                      ) : (
-                        <span className="text-muted">-</span>
-                      )}
-                    </td>
-                    <td onClick={e => e.stopPropagation()}>
-                      {group.iright_group_id ? (
-                        <div>
-                          <div className="flex-center" style={{ justifyContent: 'flex-start', gap: 4, fontWeight: 500, color: 'var(--color-primary)' }}>
-                            <Link size={12} />
-                            <span>{group.iright_group_name || group.name || '已关联 iRight'}</span>
-                          </div>
-                          <div className="flex-center gap-xs" style={{ justifyContent: 'flex-start', marginTop: 2 }}>
-                            <code className="code-badge code-badge--muted text-truncate" style={{ maxWidth: 160, fontFamily: 'var(--font-family-mono, monospace)', fontSize: 11 }} title={group.iright_group_id}>
-                              {group.iright_group_id}
-                            </code>
-                            <button
-                              type="button"
-                              onClick={() => handleCopyUUID(group.iright_group_id || '')}
-                              className="btn btn-secondary"
-                              style={{ padding: '2px 5px', fontSize: 11 }}
-                              title="复制 UUID"
-                            >
-                              {copiedUUID === group.iright_group_id ? <Check size={12} style={{ color: 'var(--color-success)' }} /> : <Copy size={12} />}
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <span className="text-muted" style={{ fontSize: 12 }}>未绑定</span>
-                      )}
-                    </td>
-                    <td>
-                      <span className="code-badge code-badge--muted" style={{ borderRadius: 12 }}>
-                        {group.member_count || 0} 人
-                      </span>
-                    </td>
-                    <td className="text-secondary" style={{ fontSize: 12 }}>
-                      {group.created_at ? new Date(group.created_at).toLocaleDateString('zh-CN') : '-'}
-                    </td>
-                    <td style={{ textAlign: 'right' }} onClick={e => e.stopPropagation()}>
-                      <div className="flex-center gap-xs" style={{ justifyContent: 'flex-end' }}>
-                        <button
-                          type="button"
-                          onClick={() => handleOpenDetailDrawer(group)}
-                          className="btn btn-secondary"
-                          style={{ padding: '5px 8px', fontSize: 12 }}
-                          title="查看详情"
-                        >
-                          <Eye size={13} />
-                          详情
-                        </button>
-                        {isAdmin && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => handleOpenEditDrawer(group)}
-                              className="btn btn-secondary"
-                              style={{ padding: '5px 8px', fontSize: 12 }}
-                              title="编辑"
-                            >
-                              <Edit3 size={13} />
-                              编辑
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteGroup(group)}
-                              className="btn btn-danger"
-                              style={{ padding: '5px 8px', fontSize: 12 }}
-                              title="删除"
-                            >
-                              <Trash2 size={13} />
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))
+       {/* ── Tab: Committers ── */}
+       {activeTab === 'committers' && (
+         <>
+            {/* Action buttons */}
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginBottom: 16 }}>
+              <button
+                className="btn btn-primary btn-small"
+                onClick={handleSync}
+                disabled={syncing}
+                style={{ display: 'flex', alignItems: 'center', gap: 6 }}
+              >
+                <RefreshCw size={14} className={syncing ? 'animate-spin' : ''} />
+                {syncing ? '同步中...' : 'Star 同步'}
+              </button>
+              {isSuperAdmin && (
+                <button
+                  className="btn btn-secondary btn-small"
+                  onClick={() => { setCreateFormOpen(true); setFormData({ account: '', role: '', position_type: '', user_id: '' }) }}
+                  style={{ display: 'flex', alignItems: 'center', gap: 6 }}
+                >
+                  <Plus size={14} />
+                  手动任命
+                </button>
               )}
-            </tbody>
-          </table>
-        </div>
+            </div>
+            {/* Filters */}
+            <div style={{ display: 'flex', gap: 12, marginBottom: 20, alignItems: 'center', flexWrap: 'wrap' }}>
+              <div style={{ position: 'relative', flex: 1, maxWidth: 320 }}>
+                <Search size={16} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-secondary)' }} />
+                <input
+                  type="text"
+                  className="input"
+                  placeholder="搜索账号 ID / 角色..."
+                  value={searchQuery}
+                  onChange={e => { setSearchQuery(e.target.value); setCurrentPage(1) }}
+                  style={{ paddingLeft: 34 }}
+                />
+              </div>
+              <select
+                className="input"
+                value={statusFilter}
+                onChange={e => { setStatusFilter(e.target.value); setCurrentPage(1) }}
+                style={{ width: 140 }}
+              >
+                <option value="all">全部状态</option>
+                <option value="active">在任</option>
+                <option value="deactive">已免职</option>
+              </select>
+              <select
+                className="input"
+                value={positionTypeFilter}
+                onChange={e => { setPositionTypeFilter(e.target.value); setCurrentPage(1) }}
+                style={{ width: 150 }}
+              >
+                <option value="all">全部岗位类型</option>
+                {filterOptions.position_types.map(pt => (
+                  <option key={pt} value={pt}>{pt}</option>
+                ))}
+              </select>
+              <select
+                className="input"
+                value={departmentFilter}
+                onChange={e => { setDepartmentFilter(e.target.value); setCurrentPage(1) }}
+                style={{ width: 160 }}
+              >
+                <option value="all">全部部门</option>
+                {filterOptions.departments.map(d => (
+                  <option key={d.id} value={String(d.id)}>{d.name}</option>
+                ))}
+              </select>
+            </div>
 
-        {/* Pagination bar */}
-        {totalCount > 0 && (
-          <div style={{ padding: '16px 20px', borderTop: '1px solid var(--color-border-subtle)' }}>
-            <Pagination totalItems={totalCount} defaultPageSize={25} />
-          </div>
+            {/* Table */}
+            {loading ? (
+              <div style={{ padding: 40, textAlign: 'center', color: 'var(--text-secondary)' }}>
+                <RefreshCw size={32} className="animate-spin" style={{ opacity: 0.4, marginBottom: 8 }} />
+                <p style={{ margin: 0, fontSize: 14 }}>加载中...</p>
+              </div>
+            ) : committers.length === 0 ? (
+              <div style={{ padding: 40, textAlign: 'center', color: 'var(--text-secondary)' }}>
+                <Users size={32} style={{ opacity: 0.4, marginBottom: 8 }} />
+                <p style={{ margin: 0, fontSize: 14 }}>暂无 Committer 数据</p>
+              </div>
+            ) : (
+              <>
+                <div style={{ overflowX: 'auto' }}>
+                  <table className="table" style={{ width: '100%' }}>
+                    <thead>
+                     <tr>
+                       <th>账号 ID</th>
+                       <th>姓名</th>
+                        <th style={{ cursor: 'pointer', userSelect: 'none', whiteSpace: 'nowrap' }} onClick={() => handleSort('department')}>部门 {renderSortIcon('department')}</th>
+                       <th style={{ cursor: 'pointer', userSelect: 'none', whiteSpace: 'nowrap' }} onClick={() => handleSort('role')}>角色 {renderSortIcon('role')}</th>
+                       <th>岗位类型</th>
+                       <th style={{ cursor: 'pointer', userSelect: 'none', whiteSpace: 'nowrap' }} onClick={() => handleSort('status')}>状态 {renderSortIcon('status')}</th>
+                       <th style={{ cursor: 'pointer', userSelect: 'none', whiteSpace: 'nowrap' }} onClick={() => handleSort('appointed_at')}>任命时间 {renderSortIcon('appointed_at')}</th>
+                       <th style={{ textAlign: 'right' }}>操作</th>
+                     </tr>
+                   </thead>
+                   <tbody>
+                     {committers.map(cm => (
+                       <tr key={cm.id}>
+                         <td style={{ fontFamily: 'var(--font-mono)', fontSize: 13 }}>{cm.account}</td>
+                         <td>{cm.user?.name || '-'}</td>
+                          <td>{getDeptName(cm)}</td>
+                         <td>{cm.role || '-'}</td>
+                         <td>{cm.position_type || '-'}</td>
+                          <td>
+                            <StatusTag
+                              status={cm.status === 'active' ? 'success' : 'neutral'}
+                              text={cm.status === 'active' ? '在任' : '已免职'}
+                              size="sm"
+                            />
+                          </td>
+                          <td style={{ color: 'var(--text-secondary)', fontSize: 12 }}>{formatDate(cm.appointed_at)}</td>
+                          <td style={{ textAlign: 'right' }}>
+                            <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', alignItems: 'center' }}>
+                              <button className="btn btn-secondary btn-small" title="详情" onClick={() => setDetailCommitter(cm)}>
+                                <Eye size={14} />
+                              </button>
+                              {isSuperAdmin && (
+                                <>
+                                  <button className="btn btn-secondary btn-small" title="编辑" onClick={() => setEditingCommitter(cm)}>
+                                    <Edit3 size={14} />
+                                  </button>
+                                  <button
+                                    className="btn btn-secondary btn-small"
+                                    title={cm.status === 'active' ? '免职' : '复任'}
+                                    onClick={() => handleToggleStatus(cm)}
+                                  >
+                                    {cm.status === 'active' ? <XCircle size={14} /> : <CheckCircle2 size={14} />}
+                                  </button>
+                                  <button className="btn btn-secondary btn-small" title="删除" onClick={() => handleDelete(cm)}>
+                                    <Trash2 size={14} />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {total > 0 && (
+                  <div style={{ marginTop: 16 }}>
+                    <Pagination
+                      totalItems={total}
+                      page={currentPage}
+                      pageSize={pageSize}
+                      onPageChange={setCurrentPage}
+                    />
+                  </div>
+                )}
+              </>
+            )}
+          </>
+        )}
+
+        {/* ── Tab: Gate Logs ── */}
+        {activeTab === 'gate-logs' && (
+          <>
+            {/* Filters */}
+            <div style={{ display: 'flex', gap: 12, marginBottom: 20, alignItems: 'center', flexWrap: 'wrap' }}>
+              <input
+                type="text"
+                className="input"
+                placeholder="用户名..."
+                value={gateLogFilter.username}
+                onChange={e => { setGateLogFilter(prev => ({ ...prev, username: e.target.value })); setLogPage(1) }}
+                style={{ maxWidth: 200 }}
+              />
+              <select
+                className="input"
+                value={gateLogFilter.passed}
+                onChange={e => { setGateLogFilter(prev => ({ ...prev, passed: e.target.value })); setLogPage(1) }}
+                style={{ width: 140 }}
+              >
+                <option value="all">全部结果</option>
+                <option value="true">通过</option>
+                <option value="false">拒绝</option>
+              </select>
+              <input
+                type="text"
+                className="input"
+                placeholder="仓库名称..."
+                value={gateLogFilter.project_id}
+                onChange={e => { setGateLogFilter(prev => ({ ...prev, project_id: e.target.value })); setLogPage(1) }}
+                style={{ maxWidth: 140 }}
+              />
+              {isSuperAdmin && (
+                <button
+                  onClick={() => setCleanModalOpen(true)}
+                  style={{
+                    marginLeft: 'auto',
+                    padding: '0.45rem 0.75rem',
+                    fontSize: '0.875rem',
+                    fontWeight: 500,
+                    color: 'var(--danger-color, #ef4444)',
+                    background: 'rgba(239, 68, 68, 0.1)',
+                    border: '1px solid rgba(239, 68, 68, 0.25)',
+                    borderRadius: '6px',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '0.3rem',
+                    transition: 'background 0.15s ease',
+                  }}
+                  onMouseEnter={e => (e.currentTarget.style.background = 'rgba(239, 68, 68, 0.18)')}
+                  onMouseLeave={e => (e.currentTarget.style.background = 'rgba(239, 68, 68, 0.1)')}
+                >
+                  <Trash2 size={14} />
+                  清理历史日志
+                </button>
+              )}
+            </div>
+
+            {gateLogLoading ? (
+              <div style={{ padding: 40, textAlign: 'center', color: 'var(--text-secondary)' }}>
+                <RefreshCw size={32} className="animate-spin" style={{ opacity: 0.4, marginBottom: 8 }} />
+                <p style={{ margin: 0, fontSize: 14 }}>加载中...</p>
+              </div>
+            ) : gateLogs.length === 0 ? (
+              <div style={{ padding: 40, textAlign: 'center', color: 'var(--text-secondary)' }}>
+                <History size={32} style={{ opacity: 0.4, marginBottom: 8 }} />
+                <p style={{ margin: 0, fontSize: 14 }}>暂无门禁日志</p>
+              </div>
+            ) : (
+              <>
+                <div style={{ overflowX: 'auto' }}>
+                  <table className="table" style={{ width: '100%' }}>
+                    <thead>
+                      <tr>
+                        <th>时间</th>
+                        <th>代码仓</th>
+                        <th>MR IID</th>
+                        <th>用户</th>
+                        <th>结果</th>
+                        <th>拦截器</th>
+                        <th>消息</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {gateLogs.map(log => {
+                        const mrUrl = log.repo_url ? `${log.repo_url.replace(/\.git$/, '')}/-/merge_requests/${log.mr_iid}` : ''
+                        return (
+                        <tr key={log.id}>
+                          <td style={{ color: 'var(--text-secondary)', fontSize: 12 }}>{formatTime(log.created_at)}</td>
+                          <td style={{ fontSize: 13 }}>
+                            {log.repo_name ? (
+                              <a
+                                href={log.repo_url || '#'}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                style={{ color: 'var(--text-main)', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 4, transition: 'color 0.15s ease' }}
+                                onMouseEnter={e => (e.currentTarget.style.color = '#6366f1')}
+                                onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-main)')}
+                                title={log.repo_url || ''}
+                              >
+                                <span>{log.repo_name}</span>
+                                <ExternalLink size={12} style={{ opacity: 0.6 }} />
+                              </a>
+                            ) : (
+                              <span style={{ color: 'var(--text-secondary)' }}>{log.project_id}</span>
+                            )}
+                          </td>
+                          <td style={{ fontSize: 13 }}>
+                            {mrUrl ? (
+                              <a
+                                href={mrUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                style={{ color: 'var(--text-main)', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 4, fontFamily: 'var(--font-mono)', transition: 'color 0.15s ease' }}
+                                onMouseEnter={e => (e.currentTarget.style.color = '#6366f1')}
+                                onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-main)')}
+                                title={`打开 MR !${log.mr_iid}`}
+                              >
+                                <span>!{log.mr_iid}</span>
+                                <ExternalLink size={12} style={{ opacity: 0.6 }} />
+                              </a>
+                            ) : (
+                              <span style={{ fontFamily: 'var(--font-mono)' }}>!{log.mr_iid}</span>
+                            )}
+                          </td>
+                          <td style={{ fontSize: 13 }}>
+                            {log.user_name ? (
+                              <span>{log.user_name}{log.employee_id ? ` (${log.employee_id})` : ''}</span>
+                            ) : (
+                              <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>{log.username}</span>
+                            )}
+                          </td>
+                          <td>
+                            <StatusTag
+                              status={log.passed ? 'success' : 'error'}
+                              text={log.passed ? '通过' : '拒绝'}
+                              size="sm"
+                            />
+                          </td>
+                          <td style={{ fontSize: 13 }}>{log.interceptor || '-'}</td>
+                          <td style={{ fontSize: 13, maxWidth: 300, overflow: 'hidden', textOverflow: 'ellipsis' }}>{log.message || '-'}</td>
+                        </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                {gateLogTotal > 0 && (
+                  <div style={{ marginTop: 16 }}>
+                    <Pagination
+                      totalItems={gateLogTotal}
+                      page={logPage}
+                      pageSize={logPageSize}
+                      onPageChange={setLogPage}
+                    />
+                  </div>
+                )}
+              </>
+            )}
+          </>
         )}
       </div>
 
-      {/* 5. 查看详情 Drawer */}
+      {/* ── Detail Drawer ── */}
       <Drawer
-        open={!!viewGroup}
-        onClose={() => setViewGroup(null)}
-        width="620px"
-        title={
-          viewGroup ? (
-            <div className="flex-center" style={{ justifyContent: 'flex-start', gap: 10 }}>
-              <Users size={20} color="var(--color-primary)" />
-              <span className="text-primary" style={{ fontSize: 18, fontWeight: 700 }}>{viewGroup.name}</span>
-              <span className={`code-badge ${getLevelBadgeClass(viewGroup.level)}`}>
-                {viewGroup.level || 'L1-公司级'}
-              </span>
-            </div>
-          ) : (
-            'Committer 组详情'
-          )
-        }
+        open={!!detailCommitter}
+        onClose={() => setDetailCommitter(null)}
+        title="Committer 详情"
+        width={480}
       >
-        {viewGroup && (
-          <div className="flex-col gap-md">
-            {/* 基础概览卡片 */}
-            <div className="code-card grid-cols-2 gap-md" style={{ padding: 18, background: 'var(--color-bg-muted)' }}>
+        {detailCommitter && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <div>
+              <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>账号 ID</label>
+              <div style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>{detailCommitter.account}</div>
+            </div>
+            <div>
+              <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>关联用户</label>
+              <div>{detailCommitter.user?.name || '-'} {detailCommitter.user?.email ? `(${detailCommitter.user.email})` : ''}</div>
+            </div>
+           <div style={{ display: 'flex', gap: 24 }}>
+             <div>
+               <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>角色</label>
+               <div>{detailCommitter.role || '-'}</div>
+             </div>
+             <div>
+               <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>岗位类型</label>
+               <div>{detailCommitter.position_type || '-'}</div>
+             </div>
               <div>
-                <div className="code-stat-label">组 ID 编号</div>
-                <div className="text-primary" style={{ fontSize: 14, fontWeight: 600, marginTop: 3 }}>#{viewGroup.id}</div>
+                <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>部门</label>
+                <div>{getDeptName(detailCommitter)}</div>
               </div>
-              <div>
-                <div className="code-stat-label">运行状态</div>
-                <div style={{ marginTop: 3 }}>
-                  <StatusTag
-                    status={viewGroup.is_active ? 'success' : 'neutral'}
-                    text={viewGroup.is_active ? '正常启用中' : '已停用'}
+           </div>
+           <div style={{ display: 'flex', gap: 24 }}>
+             <div>
+               <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>状态</label>
+               <div>
+                 <StatusTag
+                   status={detailCommitter.status === 'active' ? 'success' : 'neutral'}
+                    text={detailCommitter.status === 'active' ? '在任' : '已免职'}
                     size="sm"
                   />
                 </div>
               </div>
               <div>
-                <div className="code-stat-label">归属部门</div>
-                <div className="flex-center text-primary" style={{ justifyContent: 'flex-start', gap: 6, fontSize: 14, marginTop: 3 }}>
-                  <Building2 size={14} color="var(--color-primary)" />
-                  {viewGroup.department?.name || '未指定部门'}
-                </div>
+                <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>External ID</label>
+                <div>{detailCommitter.external_id || '-'}</div>
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 24 }}>
+              <div>
+                <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>任命时间</label>
+                <div style={{ fontSize: 13 }}>{formatTime(detailCommitter.appointed_at)}</div>
               </div>
               <div>
-                <div className="code-stat-label">组内成员数</div>
-                <div className="text-primary" style={{ fontSize: 14, fontWeight: 600, marginTop: 3 }}>{viewGroup.member_count || 0} 位 Committer</div>
+                <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>免职时间</label>
+                <div style={{ fontSize: 13 }}>{detailCommitter.dismissed_at ? formatTime(detailCommitter.dismissed_at) : '-'}</div>
               </div>
             </div>
-
-            {/* 管理员卡片 */}
-            <div className="code-card" style={{ padding: 16 }}>
-              <div className="flex-center text-primary" style={{ justifyContent: 'flex-start', gap: 6, fontSize: 13, fontWeight: 600, marginBottom: 12 }}>
-                <UserCheck size={16} color="var(--color-primary)" />
-                群组管理员信息
-              </div>
-              {viewGroup.admin ? (
-                <div className="flex-center" style={{ justifyContent: 'flex-start', gap: 12 }}>
-                  <div className="code-stat-icon" style={{ width: 40, height: 40, borderRadius: '50%', background: 'var(--color-primary-subtle)', color: 'var(--color-primary)', fontSize: 16, fontWeight: 700 }}>
-                    {(viewGroup.admin.name || viewGroup.admin.username || 'A')[0].toUpperCase()}
-                  </div>
-                  <div>
-                    <div className="text-primary" style={{ fontSize: 15, fontWeight: 600 }}>{viewGroup.admin.name || viewGroup.admin.username}</div>
-                    <div className="text-secondary" style={{ fontSize: 12, marginTop: 2 }}>
-                      工号/账号: {viewGroup.admin.username} {viewGroup.admin.email ? ` | 邮箱: ${viewGroup.admin.email}` : ''}
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <div className="text-secondary" style={{ fontSize: 13 }}>暂未指定群组管理员</div>
-              )}
+            <div>
+              <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 4, marginBottom: 8 }}>
+                <Clock size={12} /> 变更历史
+              </label>
+              {renderChangeLog(detailCommitter.change_log)}
             </div>
-
-            {/* iRight 群组管理系统 绑定卡片 */}
-            <div className="code-card" style={{ padding: 16, background: 'var(--color-primary-subtle)', borderColor: 'var(--color-primary-border)' }}>
-              <div className="flex-between" style={{ marginBottom: 12 }}>
-                <div className="flex-center" style={{ gap: 6, fontSize: 13, fontWeight: 600, color: 'var(--color-primary)' }}>
-                  <Link size={16} />
-                  iRight 群组管理系统关联映射
-                </div>
-                {viewGroup.iright_group_id && (
-                  <button
-                    type="button"
-                    onClick={() => handleFetchDetailIRight(viewGroup.iright_group_id || '')}
-                    className="btn btn-secondary"
-                    style={{ padding: '2px 8px', fontSize: 11, height: 24 }}
-                    title="从远程 iRight 重新核验并拉取最新详情"
-                    disabled={detailQueryingIRight}
-                  >
-                    <RefreshCw size={11} className={detailQueryingIRight ? 'spin' : ''} />
-                    {detailQueryingIRight ? '拉取中...' : '核验详情'}
-                  </button>
-                )}
-              </div>
-
-              {viewGroup.iright_group_id ? (
-                <div className="flex-col gap-sm">
-                  <div>
-                    <div className="code-stat-label">iRight 群组名称</div>
-                    <div className="text-primary" style={{ fontSize: 14, fontWeight: 600, marginTop: 2 }}>
-                      {viewGroup.name || viewGroup.iright_group_name || '已提供 UUID'}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="code-stat-label">iRight 鉴权 ID (UUID)</div>
-                    <div className="flex-between code-card" style={{ padding: '8px 12px', marginTop: 4 }}>
-                      <code style={{ fontSize: 12, color: 'var(--color-primary)', wordBreak: 'break-all' }}>{viewGroup.iright_group_id}</code>
-                      <button
-                        type="button"
-                        onClick={() => handleCopyUUID(viewGroup.iright_group_id || '')}
-                        className="btn btn-secondary"
-                        style={{ padding: '3px 8px', fontSize: 11 }}
-                      >
-                        {copiedUUID === viewGroup.iright_group_id ? <Check size={13} style={{ color: 'var(--color-success)' }} /> : <Copy size={13} />}
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* 实时核验详情卡片 */}
-                  {detailIRightData && (
-                    <div className="code-card" style={{ padding: 10, marginTop: 4, fontSize: 12, borderColor: 'var(--color-success-border)', background: 'var(--color-success-subtle)' }}>
-                      <div className="flex-center" style={{ justifyContent: 'flex-start', gap: 5, fontWeight: 600, color: 'var(--color-success)' }}>
-                        <ShieldCheck size={14} /> 远程系统实时状态 (已通过验证)
-                      </div>
-                      <div className="grid-cols-2 gap-xs" style={{ marginTop: 6 }}>
-                        <div><span className="text-secondary">当前人数:</span> <span style={{ fontWeight: 600, color: 'var(--color-success)' }}>{detailIRightData.memberCount} 人</span></div>
-                        <div><span className="text-secondary">所属部门:</span> <span className="text-primary">{detailIRightData.fullName || '-'}</span></div>
-                        <div><span className="text-secondary">群组管理员:</span> <span className="text-primary">{detailIRightData.groupOwner || detailIRightData.groupAdmin || '-'}</span></div>
-                        <div><span className="text-secondary">系统状态:</span> <span style={{ color: 'var(--color-success)', fontWeight: 600 }}>正常 (有效)</span></div>
-                      </div>
-                      {detailIRightData.remark && (
-                        <div className="text-secondary" style={{ marginTop: 4, fontSize: 11 }}>
-                          备注说明: {detailIRightData.remark}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="text-secondary" style={{ fontSize: 13 }}>未关联 iRight 群组管理系统标识</div>
-              )}
-            </div>
-
-            {/* 描述与备注 */}
-            <div className="code-card" style={{ padding: 16 }}>
-              <div className="flex-center text-primary" style={{ justifyContent: 'flex-start', gap: 6, fontSize: 13, fontWeight: 600, marginBottom: 8 }}>
-                <FileText size={16} color="var(--color-primary)" />
-                职责描述与备注说明
-              </div>
-              <div style={{ fontSize: 13, color: viewGroup.description ? 'var(--color-text-primary)' : 'var(--color-text-muted)', lineHeight: 1.6 }}>
-                {viewGroup.description || '暂无描述信息'}
-              </div>
-            </div>
-
-            {/* 底部按钮 */}
-            {isAdmin && (
-              <div className="flex-center gap-md" style={{ marginTop: 10 }}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const target = viewGroup
-                    setViewGroup(null)
-                    handleOpenEditDrawer(target)
-                  }}
-                  className="btn btn-primary flex-1"
-                  style={{ padding: '10px 0' }}
-                >
-                  <Edit3 size={15} />
-                  编辑此 Committer Group
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleDeleteGroup(viewGroup)}
-                  className="btn btn-danger"
-                  style={{ padding: '10px 18px' }}
-                >
-                  <Trash2 size={15} />
-                  删除
-                </button>
-              </div>
-            )}
           </div>
         )}
       </Drawer>
 
-      {/* 6. 新增 / 编辑 Drawer */}
+      {/* ── Edit Drawer ── */}
       <Drawer
-        open={isFormDrawerOpen}
-        onClose={() => setIsFormDrawerOpen(false)}
-        width="640px"
-        title={
-          <div className="flex-center" style={{ justifyContent: 'flex-start', gap: 8 }}>
-            {editingGroup ? <Edit3 size={18} color="var(--color-primary)" /> : <Plus size={18} color="var(--color-primary)" />}
-            <span className="text-primary" style={{ fontSize: 18, fontWeight: 700 }}>
-              {editingGroup ? `编辑 Committer Group #${editingGroup.id}` : '新增 Committer Group'}
-            </span>
-          </div>
+        open={!!editingCommitter}
+        onClose={() => setEditingCommitter(null)}
+        title="编辑 Committer"
+        width={480}
+        footer={
+          <>
+            <button className="btn btn-secondary" onClick={() => setEditingCommitter(null)}>取消</button>
+            <button className="btn btn-primary" onClick={handleUpdate}>保存</button>
+          </>
         }
       >
-        <form onSubmit={handleFormSubmit} className="flex-col gap-md">
-          {/* 1. iRight 配置与核验 */}
-          <div className="code-card" style={{ padding: 16, background: 'var(--color-primary-subtle)', borderColor: 'var(--color-primary-border)' }}>
-            <div className="flex-between" style={{ marginBottom: 12 }}>
-              <div className="flex-center" style={{ gap: 6, fontSize: 13, fontWeight: 600, color: 'var(--color-primary)' }}>
-                <Link size={15} />
-                iRight 群组管理系统配置与校验
-              </div>
-              {iRightVerifiedData && (
-                <span className="code-badge code-badge--success">
-                  <CheckCircle2 size={12} /> iRight 已核验通过
-                </span>
-              )}
-            </div>
-
-            <div>
-              <label className="code-stat-label">
-                iRight 群组 ID (UUID 字符串) <span className="text-muted">- 输入后自动核验带出</span>
-              </label>
-              <div className="flex-center gap-sm" style={{ marginTop: 4 }}>
-                <input
-                  type="text"
-                  placeholder="例如：3FA85F64-5717-4562-B3FC-2C963F66AFA6"
-                  value={formData.iright_group_id}
-                  onChange={e => {
-                    setFormData({ ...formData, iright_group_id: e.target.value.toUpperCase() })
-                    setIRightError(null)
-                  }}
-                  className="code-input flex-1"
-                  style={{ fontFamily: 'var(--font-family-mono, monospace)', fontSize: 12 }}
-                />
-                <button
-                  type="button"
-                  onClick={() => handleVerifyIRightGroup()}
-                  disabled={queryingIRight || !formData.iright_group_id.trim()}
-                  className="btn btn-secondary"
-                  style={{ padding: '8px 14px', fontSize: 12, whiteSpace: 'nowrap' }}
-                >
-                  <RefreshCw size={13} className={queryingIRight ? 'spin' : ''} />
-                  {queryingIRight ? '查询中...' : '校验并获取'}
-                </button>
-              </div>
-            </div>
-
-            {iRightError && (
-              <div className="code-badge code-badge--danger w-full" style={{ marginTop: 10, padding: '8px 12px' }}>
-                <AlertCircle size={14} />
-                <span>{iRightError}</span>
-              </div>
-            )}
-          </div>
-
-          {/* 2. Group 名称 */}
-          <div className="flex-col gap-xs">
-            <label className="flex-between text-primary" style={{ fontSize: 13, fontWeight: 600 }}>
-              <span>Committer Group 名称 <span style={{ color: 'var(--color-danger)' }}>*</span></span>
-              <span className="text-secondary flex-center gap-xs" style={{ fontSize: 11, fontWeight: 400 }}>
-                <Lock size={12} /> 由 iRight 自动导入
-              </span>
-            </label>
-            <input
-              type="text"
-              value={formData.name}
-              readOnly
-              required
-              className="code-input"
-              style={{ cursor: 'not-allowed', background: 'var(--color-bg-muted)', fontWeight: 600 }}
-            />
-          </div>
-
-          {/* 3. 所属层级 */}
-          <div className="flex-col gap-xs">
-            <label className="text-primary" style={{ fontSize: 13, fontWeight: 600 }}>
-              所属层级 <span style={{ color: 'var(--color-danger)' }}>*</span>
-            </label>
-            <select
-              value={formData.level}
-              onChange={e => setFormData({ ...formData, level: e.target.value })}
-              required
-              className="code-select"
-            >
-              <option value="L0-集团级">L0-集团级</option>
-              <option value="L1-公司级">L1-公司级</option>
-              <option value="L2-一层部门级">L2-一层部门级</option>
-              <option value="L3-项目组级">L3-项目组级</option>
-            </select>
-          </div>
-
-          {/* 4. 部门与管理员 */}
-          <div className="grid-cols-2 gap-md">
-            <div className="flex-col gap-xs">
-              <label className="text-primary" style={{ fontSize: 13, fontWeight: 600 }}>归属部门</label>
-              <select
-                value={formData.department_id || ''}
-                onChange={e => setFormData({ ...formData, department_id: e.target.value ? Number(e.target.value) : undefined })}
-                className="code-select"
-              >
-                <option value="">-- 请选择部门 --</option>
-                {departments.map(d => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="flex-col gap-xs">
-              <label className="text-primary" style={{ fontSize: 13, fontWeight: 600 }}>群组管理员</label>
+       {editingCommitter && (
+         <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>账号 ID</label>
+              <input type="text" className="code-input" style={{ width: '100%' }} value={editingCommitter.account} disabled />
+           </div>
+           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>关联用户</label>
               <MemberSearchSelect
-                value={formData.admin_id || ''}
-                onChange={userId => {
-                  setFormData(prev => ({ ...prev, admin_id: userId ? Number(userId) : undefined }))
+                value={editingCommitter.user_id || ''}
+                onChange={(uid, user) => {
+                  if (user && user.name && user.employee_id) {
+                    const derivedAccount = deriveAccount(user.name, user.employee_id)
+                    setEditingCommitter(prev => ({ ...prev!, user_id: uid || undefined, account: derivedAccount }))
+                  } else {
+                    setEditingCommitter(prev => ({ ...prev!, user_id: uid || undefined }))
+                  }
                 }}
+                fetchFn={authFetch}
                 searchEndpoint={`${apiBase}/users`}
                 meEndpoint={`${apiBase}/me`}
-                fetchFn={memberSearchFetchFn}
               />
-            </div>
-          </div>
-
-          {/* 5. 规模与开关 */}
-          <div className="grid-cols-2 gap-md" style={{ alignItems: 'center' }}>
-            <div className="flex-col gap-xs">
-              <label className="text-primary" style={{ fontSize: 13, fontWeight: 600 }}>成员规模 (人)</label>
+           </div>
+           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>角色</label>
               <input
-                type="number"
-                min={0}
-                value={formData.member_count}
-                onChange={e => setFormData({ ...formData, member_count: Number(e.target.value) || 0 })}
+                type="text"
                 className="code-input"
+                style={{ width: '100%' }}
+                value={editingCommitter.role}
+                onChange={e => setEditingCommitter(prev => ({ ...prev!, role: e.target.value }))}
               />
-            </div>
-
-            <div className="flex-col gap-xs">
-              <label className="text-primary" style={{ fontSize: 13, fontWeight: 600 }}>启用状态</label>
-              <label className="flex-center cursor-pointer gap-sm" style={{ justifyContent: 'flex-start', height: 38 }}>
-                <input
-                  type="checkbox"
-                  checked={formData.is_active}
-                  onChange={e => setFormData({ ...formData, is_active: e.target.checked })}
-                  style={{ width: 16, height: 16, accentColor: 'var(--color-primary)' }}
-                />
-                <span style={{ color: formData.is_active ? 'var(--color-success)' : 'var(--color-text-secondary)', fontWeight: 500 }}>
-                  {formData.is_active ? '正常启用' : '已停用'}
-                </span>
-              </label>
-            </div>
+           </div>
+           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>岗位类型</label>
+              <input
+                type="text"
+                className="code-input"
+                style={{ width: '100%' }}
+                value={editingCommitter.position_type}
+                onChange={e => setEditingCommitter(prev => ({ ...prev!, position_type: e.target.value }))}
+              />
+           </div>
           </div>
+        )}
+      </Drawer>
 
-          {/* 6. 备注 */}
-          <div className="flex-col gap-xs">
-            <label className="text-primary" style={{ fontSize: 13, fontWeight: 600 }}>备注说明</label>
-            <textarea
-              rows={3}
-              placeholder="请输入说明..."
-              value={formData.description}
-              onChange={e => setFormData({ ...formData, description: e.target.value })}
+     {/* ── Create Drawer ── */}
+     <Drawer
+       open={createFormOpen}
+       onClose={() => setCreateFormOpen(false)}
+       title="手动任命 Committer"
+       width={480}
+       footer={
+         <>
+           <button className="btn btn-secondary" onClick={() => setCreateFormOpen(false)}>取消</button>
+           <button className="btn btn-primary" onClick={handleCreate}>任命</button>
+         </>
+       }
+     >
+       <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>账号 ID <span style={{ color: '#ef4444' }}>*</span></label>
+            <input
+              type="text"
               className="code-input"
-              style={{ resize: 'vertical' }}
+              style={{ width: '100%' }}
+              placeholder={formData.user_id ? '由关联用户自动生成' : '如 x00017108'}
+              value={formData.account}
+              disabled={!!formData.user_id}
+              onChange={e => setFormData(prev => ({ ...prev, account: e.target.value }))}
             />
           </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>关联用户</label>
+            <MemberSearchSelect
+              value={formData.user_id}
+              onChange={(uid, user) => {
+                if (user && user.name && user.employee_id) {
+                  const derivedAccount = deriveAccount(user.name, user.employee_id)
+                  setFormData(prev => ({ ...prev, user_id: uid, account: derivedAccount }))
+                } else {
+                  setFormData(prev => ({ ...prev, user_id: uid }))
+                }
+              }}
+              fetchFn={authFetch}
+              searchEndpoint={`${apiBase}/users`}
+              meEndpoint={`${apiBase}/me`}
+            />
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>角色</label>
+            <input
+              type="text"
+              className="code-input"
+              style={{ width: '100%' }}
+              placeholder="如 Committer"
+              value={formData.role}
+              onChange={e => setFormData(prev => ({ ...prev, role: e.target.value }))}
+            />
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>岗位类型</label>
+            <input
+              type="text"
+              className="code-input"
+              style={{ width: '100%' }}
+              placeholder="如 软件开发"
+              value={formData.position_type}
+              onChange={e => setFormData(prev => ({ ...prev, position_type: e.target.value }))}
+            />
+          </div>
+        </div>
+      </Drawer>
 
-          {/* Footer 按钮 */}
-          <div className="flex-between" style={{ justifyContent: 'flex-end', gap: 10, marginTop: 12 }}>
+      {/* ── Clean Gate Logs Modal ── */}
+      <Modal
+        open={cleanModalOpen}
+        onClose={() => setCleanModalOpen(false)}
+        title="清理门禁拦截日志"
+        width="sm"
+        footer={
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}>
             <button
               type="button"
-              onClick={() => setIsFormDrawerOpen(false)}
-              className="btn btn-secondary"
-              disabled={isSubmitting}
+              onClick={() => setCleanModalOpen(false)}
+              disabled={cleaning}
+              style={{
+                padding: '0.55rem 1.1rem',
+                border: '1px solid var(--border-color, #cbd5e1)',
+                borderRadius: '6px',
+                background: 'transparent',
+                color: 'var(--text-color)',
+                cursor: 'pointer',
+              }}
             >
               取消
             </button>
             <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={isSubmitting}
+              type="button"
+              onClick={handleExecuteClean}
+              disabled={cleaning}
+              style={{
+                padding: '0.55rem 1.1rem',
+                border: 'none',
+                borderRadius: '6px',
+                background: '#ef4444',
+                color: '#ffffff',
+                fontWeight: 600,
+                cursor: cleaning ? 'not-allowed' : 'pointer',
+                opacity: cleaning ? 0.7 : 1,
+              }}
             >
-              {isSubmitting ? '正在保存...' : editingGroup ? '保存修改' : '确认新增'}
+              {cleaning ? '正在清理...' : '确认执行清理'}
             </button>
           </div>
-        </form>
-      </Drawer>
+        }
+      >
+        <p style={{ fontSize: '0.875rem', color: 'var(--text-secondary)', lineHeight: 1.5, margin: '0 0 1.25rem 0' }}>
+          清理将永久删除指定天数之前的门禁拦截日志记录，此操作不可撤销。
+        </p>
+        <div>
+          <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 500, color: 'var(--text-color)', marginBottom: '0.5rem' }}>
+            保留最近天数：
+          </label>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <input
+              type="number"
+              min="1"
+              max="3650"
+              value={cleanDays}
+              onChange={e => setCleanDays(Math.max(1, parseInt(e.target.value) || 1))}
+              style={{
+                flex: 1,
+                padding: '0.6rem 0.8rem',
+                border: '1px solid var(--border-color, #cbd5e1)',
+                borderRadius: '6px',
+                background: 'var(--bg-color, #f8fafc)',
+                color: 'var(--text-color)',
+                fontSize: '0.9rem',
+              }}
+            />
+            <span style={{ fontSize: '0.875rem', color: 'var(--text-secondary)' }}>天以前的记录将被删除</span>
+          </div>
+        </div>
+      </Modal>
     </div>
   )
 }

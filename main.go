@@ -41,6 +41,11 @@ func main() {
 	// 初始化默认合规基线模板
 	services.EnsureDefaultBaseline()
 
+	// 初始化 Committer 门禁缓存
+	if err := services.RefreshCommitterCache(); err != nil {
+		log.Printf("[Server] Warning: Failed to initialize committer cache: %v", err)
+	}
+
 	// 初始化 Git 平台基准地址配置
 	services.InitGitPlatform()
 
@@ -81,6 +86,10 @@ func main() {
 				api.POST("/v1/report/execution-log", handlers.ReportExecutionLog)
 				api.POST("/v1/report/build-log", handlers.ReportExecutionLog)
 				api.POST("/v1/report/code-check-log", handlers.ReportExecutionLog)
+
+				// Merge Gate API (免认证信任模式, CodeHub 平台同步调用)
+				api.GET("/merge-gate/verify", handlers.MergeGateVerify)
+				api.GET("/merge-gate/projects/:project_id/merge_requests/:mr_iid/username/:username", handlers.CheckMergeGate)
 
 				// 受保护路由 (全员登录可访问)
 				api.Use(commonAuth.AuthMiddleware(commonAuth.AuthConfig{
@@ -135,16 +144,14 @@ func main() {
 					api.GET("/pipeline-groups", handlers.GetPipelineGroups)
 					api.GET("/pipelines", handlers.GetPipelines)
 					api.GET("/execution-schemes", handlers.GetExecutionSchemes)
+					api.GET("/execution-schemes/supported-languages", handlers.GetSupportedLanguages)
 					api.POST("/execution-schemes/:id/run", handlers.RunExecutionScheme)
 
-					// Committer 组管理与 iRight 查询接口
-					api.GET("/managed-repos/committer-groups", handlers.GetManagedCommitterGroups)
-					api.GET("/managed-repos/committer-groups/:id", handlers.GetManagedCommitterGroup)
-					api.GET("/committer-groups", handlers.GetManagedCommitterGroups)
-					api.GET("/committer-groups/:id", handlers.GetManagedCommitterGroup)
-					api.GET("/managed-repos/iright/groups/:id", handlers.GetIRightGroup)
-					api.GET("/managed-repos/iright/groups", handlers.GetIRightGroup)
-					api.GET("/iright/query", handlers.GetIRightGroup)
+					// Committer 个体管理查询接口
+					api.GET("/managed-repos/committers", handlers.GetCommitters)
+					api.GET("/managed-repos/committers/filter-options", handlers.GetCommitterFilterOptions)
+					api.GET("/managed-repos/committers/:id", handlers.GetCommitter)
+					api.GET("/managed-repos/merge-gate-logs", handlers.GetMergeGateLogs)
 
 					// 看板状态大屏接口
 					api.GET("/dashboard/stats", handlers.GetDashboardStats)
@@ -181,15 +188,20 @@ func main() {
 						admin.DELETE("/managed-repos/compliance/baselines/:id", handlers.DeleteComplianceBaseline)
 						admin.POST("/managed-repos/compliance/audit", handlers.TriggerComplianceAudit)
 						admin.POST("/managed-repos/:id/compliance/audit", handlers.TriggerSingleRepoComplianceAudit)
-						admin.POST("/managed-repos/:id/compliance/remote-check", handlers.TriggerRepoRemoteProtectionCheck)
+					admin.POST("/managed-repos/:id/compliance/remote-check", handlers.TriggerRepoRemoteProtectionCheck)
 
-						// Committer 组写/管控接口
-						admin.POST("/managed-repos/committer-groups", handlers.CreateManagedCommitterGroup)
-						admin.PUT("/managed-repos/committer-groups/:id", handlers.UpdateManagedCommitterGroup)
-						admin.DELETE("/managed-repos/committer-groups/:id", handlers.DeleteManagedCommitterGroup)
-						admin.POST("/committer-groups", handlers.CreateManagedCommitterGroup)
-						admin.PUT("/committer-groups/:id", handlers.UpdateManagedCommitterGroup)
-						admin.DELETE("/committer-groups/:id", handlers.DeleteManagedCommitterGroup)
+						// Committer 个体管理写/管控接口
+						admin.POST("/managed-repos/committers", handlers.CreateCommitter)
+						admin.PUT("/managed-repos/committers/:id", handlers.UpdateCommitter)
+						admin.DELETE("/managed-repos/committers/:id", handlers.DeleteCommitter)
+						admin.POST("/managed-repos/committers/:id/dismiss", handlers.DismissCommitter)
+						admin.POST("/managed-repos/committers/:id/reactivate", handlers.ReactivateCommitter)
+
+						// Star smartSheet 同步 (super_admin 专属, handler 内部校验)
+						admin.POST("/managed-repos/committers/sync", handlers.SyncCommitters)
+
+						// 门禁拦截日志清理 (admin 专属)
+						admin.DELETE("/managed-repos/merge-gate-logs", handlers.ClearMergeGateLogs)
 
 						// 流水线组写/管控接口
 						admin.POST("/pipeline-groups", handlers.CreatePipelineGroup)

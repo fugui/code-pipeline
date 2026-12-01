@@ -45,6 +45,7 @@ const PipelineAppContent: React.FC<AppProps> = ({ isEmbedded = false }) => {
   })
   const [user, setUser] = useState<User | null>(null)
   const isAdmin = !!(Array.isArray(user?.roles) && (user.roles.includes('super_admin') || user.roles.includes('pipeline_admin')))
+  const isSuperAdmin = !!(Array.isArray(user?.roles) && user.roles.includes('super_admin'))
   const [currentView, setCurrentView] = useState<'dashboard' | 'repos' | 'managed-dashboard' | 'managed-repos' | 'managed-compliance' | 'managed-approvals' | 'managed-committers' | 'managed-branch-health' | 'pipeline-config' | 'mr-hook' | 'mr-list'>('dashboard')
   
   // Data lists — repos 仅用于 ExecutionSchemeModal 的候选项
@@ -794,7 +795,7 @@ const PipelineAppContent: React.FC<AppProps> = ({ isEmbedded = false }) => {
         {/* VIEW 3.4: MANAGED COMMITTERS Committer 管理 */}
         {currentView === 'managed-committers' && (
           <ManagedCommitters 
-            isAdmin={isAdmin}
+            isSuperAdmin={isSuperAdmin}
             apiBase={apiBase}
             token={token || ''}
           />

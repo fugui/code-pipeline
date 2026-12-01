@@ -15,12 +15,14 @@ import (
 type DatabaseConfig = commonModels.DatabaseConfig
 
 type APIGConfig struct {
-	TokenURL       string            `yaml:"token_url"`
-	TokenAccount   string            `yaml:"token_account"`
-	TokenPassword  string            `yaml:"token_password"`
-	TokenHeaders   map[string]string `yaml:"token_headers"`
-	MRBindingURL   string            `yaml:"mr_binding_url"`
-	ServiceHeaders map[string]string `yaml:"service_headers"`
+	TokenURL           string            `yaml:"token_url"`
+	TokenAccount       string            `yaml:"token_account"`
+	TokenPassword      string            `yaml:"token_password"`
+	TokenHeaders       map[string]string `yaml:"token_headers"`
+	MRBindingURL       string            `yaml:"mr_binding_url"`
+	ServiceHeaders     map[string]string `yaml:"service_headers"`
+	CheckerTaskURL     string            `yaml:"checker_task_url"`
+	CheckerTaskHeaders map[string]string `yaml:"checker_task_headers"`
 }
 
 type Config struct {
@@ -80,10 +82,13 @@ type Config struct {
 		ConfigureProtectionBody string            `yaml:"configure_protection_body"`
 		ConfigureACLBody        string            `yaml:"configure_acl_body"`
 	} `yaml:"codehub"`
-	IRight struct {
-		GetGroupURL string            `yaml:"get_group_url"` // 查询 iRight 群组详情 API (如 http://192.168.56.18:9080/api/v1/iright/groups/{GROUP_ID})
-		Headers     map[string]string `yaml:"headers"`       // 预置 Header
-	} `yaml:"iright"`
+	StarSmartSheet struct {
+		QueryURL      string `yaml:"query_url"`       // Star smartSheet 查询 API (含 {PAGE_SIZE}/{PAGE_NUMBER} 占位符)
+		ApplicationID string `yaml:"application_id"`  // Star smartSheet 应用 ID
+		BusinessID    string `yaml:"business_id"`     // 业务 ID
+		TableDefineID string `yaml:"table_define_id"` // 表单定义 ID
+		PageSize      int    `yaml:"page_size"`       // 每页条数
+	} `yaml:"star_smart_sheet"`
 }
 
 var AppConfig Config
@@ -184,9 +189,7 @@ func applyDefaults() {
 			"Content-Type": "application/json",
 		}
 	}
-	if AppConfig.IRight.Headers == nil {
-		AppConfig.IRight.Headers = map[string]string{
-			"Accept": "application/json",
-		}
+	if AppConfig.StarSmartSheet.PageSize <= 0 {
+		AppConfig.StarSmartSheet.PageSize = 50
 	}
 }

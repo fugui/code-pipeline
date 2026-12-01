@@ -7,7 +7,9 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"testing"
+	"time"
 
+	commonAuth "code-common/backend/auth"
 	"code-common/backend/testdb"
 	"code-pipeline/database"
 	"code-pipeline/internal/testutil"
@@ -29,168 +31,287 @@ func setupCommitterTestDB(t *testing.T) {
 	database.DB = db
 }
 
-func TestManagedCommitterGroupCRUD(t *testing.T) {
+func injectSuperAdmin(c *gin.Context) {
+	commonAuth.SetUserContext(c, &commonAuth.UserContext{
+		UserID: 1,
+		Roles:  []string{commonAuth.RoleSuperAdmin},
+	})
+}
+
+func TestManagedCommitterCRUDAndLifecycle(t *testing.T) {
 	setupCommitterTestDB(t)
 
-	// 1. 测试创建 Committer Group
-	createReq := CreateManagedCommitterGroupReq{
-		Name:            "TEST-CORE-ENGINE-COMMITTERS",
-		Level:           "L1-公司级",
-		IRightGroupName: "IRIGHT-CORE-GROUP",
-		IRightGroupID:   "3fa85f64-5717-4562-b3fc-2c963f66afa6",
-		MemberCount:     12,
-		Description:     "核心引擎研发 Committer 治理群组",
+	// 0. 非超级管理员禁止创建 (403 Forbidden)
+	{
+		body, _ := json.Marshal(map[string]interface{}{"account": "x00010001"})
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request, _ = http.NewRequest(http.MethodPost, "/managed-repos/committers", bytes.NewBuffer(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		commonAuth.SetUserContext(c, &commonAuth.UserContext{UserID: 2, Roles: []string{"pipeline_admin"}})
+
+		CreateCommitter(c)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("Expected 403 Forbidden for non-super_admin, got %d: %s", w.Code, w.Body.String())
+		}
 	}
 
-	body, _ := json.Marshal(createReq)
-	w := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(w)
-	c.Request, _ = http.NewRequest(http.MethodPost, "/managed-repos/committer-groups", bytes.NewBuffer(body))
-	c.Request.Header.Set("Content-Type", "application/json")
+	// 1. 超级管理员任命 Committer (201 Created)
+	var created models.ManagedCommitter
+	{
+		body, _ := json.Marshal(map[string]interface{}{
+			"account":       "x00017108",
+			"role":          "Committer",
+			"position_type": "软件开发",
+			"note":          "初始任命",
+		})
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request, _ = http.NewRequest(http.MethodPost, "/managed-repos/committers", bytes.NewBuffer(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		injectSuperAdmin(c)
 
-	CreateManagedCommitterGroup(c)
-
-	if w.Code != http.StatusCreated {
-		t.Fatalf("Expected status 201 Created, got %d: %s", w.Code, w.Body.String())
+		CreateCommitter(c)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("Expected status 201 Created, got %d: %s", w.Code, w.Body.String())
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+			t.Fatalf("Failed to parse created response: %v", err)
+		}
+		if created.Account != "x00017108" || created.Status != "active" || !services.IsCommitterActive("x00017108") {
+			t.Fatalf("Unexpected created committer: %+v", created)
+		}
 	}
 
-	var created models.ManagedCommitterGroup
-	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
-		t.Fatalf("Failed to parse response: %v", err)
+	// 1.5 重复 account 返回 409 Conflict
+	{
+		body, _ := json.Marshal(map[string]interface{}{"account": "x00017108"})
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request, _ = http.NewRequest(http.MethodPost, "/managed-repos/committers", bytes.NewBuffer(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		injectSuperAdmin(c)
+
+		CreateCommitter(c)
+		if w.Code != http.StatusConflict {
+			t.Fatalf("Expected 409 Conflict for duplicate account, got %d: %s", w.Code, w.Body.String())
+		}
 	}
 
-	if created.Name != "TEST-CORE-ENGINE-COMMITTERS" || created.IRightGroupID != "3fa85f64-5717-4562-b3fc-2c963f66afa6" {
-		t.Fatalf("Unexpected created fields: %+v", created)
+	// 2. 分页列表 & 详情 & 筛选项查询
+	{
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request, _ = http.NewRequest(http.MethodGet, "/managed-repos/committers?q=x00017108&status=active", nil)
+		GetCommitters(c)
+		if w.Code != http.StatusOK {
+			t.Fatalf("GetCommitters failed: %d %s", w.Code, w.Body.String())
+		}
+		var listResp struct {
+			Items []models.ManagedCommitter `json:"items"`
+			Total int64                     `json:"total"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &listResp); err != nil {
+			t.Fatalf("Failed to parse GetCommitters: %v", err)
+		}
+		if listResp.Total != 1 || len(listResp.Items) != 1 {
+			t.Fatalf("Expected 1 committer, got total=%d len=%d", listResp.Total, len(listResp.Items))
+		}
+
+		w = httptest.NewRecorder()
+		c, _ = gin.CreateTestContext(w)
+		c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(int(created.ID))}}
+		c.Request, _ = http.NewRequest(http.MethodGet, "/managed-repos/committers/"+strconv.Itoa(int(created.ID)), nil)
+		GetCommitter(c)
+		if w.Code != http.StatusOK {
+			t.Fatalf("GetCommitter failed: %d %s", w.Code, w.Body.String())
+		}
+
+		w = httptest.NewRecorder()
+		c, _ = gin.CreateTestContext(w)
+		c.Request, _ = http.NewRequest(http.MethodGet, "/managed-repos/committers/filter-options", nil)
+		GetCommitterFilterOptions(c)
+		if w.Code != http.StatusOK {
+			t.Fatalf("GetCommitterFilterOptions failed: %d %s", w.Code, w.Body.String())
+		}
 	}
 
-	// 2. 测试查询列表
-	w = httptest.NewRecorder()
-	c, _ = gin.CreateTestContext(w)
-	c.Request, _ = http.NewRequest(http.MethodGet, "/managed-repos/committer-groups?q=TEST-CORE", nil)
+	// 3. 更新 Committer
+	{
+		body, _ := json.Marshal(map[string]interface{}{
+			"role":          "Senior Committer",
+			"position_type": "架构设计",
+		})
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(int(created.ID))}}
+		c.Request, _ = http.NewRequest(http.MethodPut, "/managed-repos/committers/"+strconv.Itoa(int(created.ID)), bytes.NewBuffer(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		injectSuperAdmin(c)
 
-	GetManagedCommitterGroups(c)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("Expected status 200 OK, got %d: %s", w.Code, w.Body.String())
+		UpdateCommitter(c)
+		if w.Code != http.StatusOK {
+			t.Fatalf("UpdateCommitter failed: %d %s", w.Code, w.Body.String())
+		}
+		var updated models.ManagedCommitter
+		_ = json.Unmarshal(w.Body.Bytes(), &updated)
+		if updated.Role != "Senior Committer" || updated.PositionType != "架构设计" {
+			t.Fatalf("Unexpected updated fields: %+v", updated)
+		}
 	}
 
-	var listResp struct {
-		Items []models.ManagedCommitterGroup `json:"items"`
-		Total int64                          `json:"total"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &listResp); err != nil {
-		t.Fatalf("Failed to parse list response: %v", err)
-	}
+	// 4. 免职 (Dismiss) -> status=deactive, dismissed_at 非空, change_log 追加
+	{
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(int(created.ID))}}
+		c.Request, _ = http.NewRequest(http.MethodPost, "/managed-repos/committers/"+strconv.Itoa(int(created.ID))+"/dismiss", nil)
+		injectSuperAdmin(c)
 
-	if listResp.Total < 1 || len(listResp.Items) < 1 {
-		t.Fatalf("Expected at least 1 item in list, got %d (total: %d)", len(listResp.Items), listResp.Total)
-	}
-
-	// 3. 测试查询单个详情
-	w = httptest.NewRecorder()
-	c, _ = gin.CreateTestContext(w)
-	c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(int(created.ID))}}
-	c.Request, _ = http.NewRequest(http.MethodGet, "/managed-repos/committer-groups/"+strconv.Itoa(int(created.ID)), nil)
-
-	GetManagedCommitterGroup(c)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("Expected status 200 OK, got %d: %s", w.Code, w.Body.String())
-	}
-
-	// 4. 测试更新 Committer Group
-	updateReq := CreateManagedCommitterGroupReq{
-		Name:            "TEST-CORE-ENGINE-COMMITTERS-UPDATED",
-		Level:           "L2-产品线/域级",
-		IRightGroupName: "IRIGHT-CORE-GROUP-V2",
-		IRightGroupID:   "7ca95f64-5717-4562-b3fc-2c963f66afa7",
-		MemberCount:     15,
-		Description:     "更新后的描述说明",
-	}
-	updateBody, _ := json.Marshal(updateReq)
-	w = httptest.NewRecorder()
-	c, _ = gin.CreateTestContext(w)
-	c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(int(created.ID))}}
-	c.Request, _ = http.NewRequest(http.MethodPut, "/managed-repos/committer-groups/"+strconv.Itoa(int(created.ID)), bytes.NewBuffer(updateBody))
-	c.Request.Header.Set("Content-Type", "application/json")
-
-	UpdateManagedCommitterGroup(c)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("Expected status 200 OK for update, got %d: %s", w.Code, w.Body.String())
+		DismissCommitter(c)
+		if w.Code != http.StatusOK {
+			t.Fatalf("DismissCommitter failed: %d %s", w.Code, w.Body.String())
+		}
+		var dismissed models.ManagedCommitter
+		_ = json.Unmarshal(w.Body.Bytes(), &dismissed)
+		if dismissed.Status != "deactive" || dismissed.DismissedAt == nil || services.IsCommitterActive("x00017108") {
+			t.Fatalf("Dismiss did not deactivate committer properly: %+v", dismissed)
+		}
+		var logs []changeLogEntry
+		_ = json.Unmarshal(dismissed.ChangeLog, &logs)
+		if len(logs) != 2 || logs[1].Action != "dismiss" {
+			t.Fatalf("Expected 2 change log entries ending with dismiss, got %+v", logs)
+		}
 	}
 
-	var updated models.ManagedCommitterGroup
-	_ = json.Unmarshal(w.Body.Bytes(), &updated)
-	if updated.Name != "TEST-CORE-ENGINE-COMMITTERS-UPDATED" || updated.Level != "L2-产品线/域级" {
-		t.Fatalf("Update failed: %+v", updated)
+	// 5. 复任 (Reactivate) -> status=active, dismissed_at=nil
+	{
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(int(created.ID))}}
+		c.Request, _ = http.NewRequest(http.MethodPost, "/managed-repos/committers/"+strconv.Itoa(int(created.ID))+"/reactivate", nil)
+		injectSuperAdmin(c)
+
+		ReactivateCommitter(c)
+		if w.Code != http.StatusOK {
+			t.Fatalf("ReactivateCommitter failed: %d %s", w.Code, w.Body.String())
+		}
+		var reactivated models.ManagedCommitter
+		_ = json.Unmarshal(w.Body.Bytes(), &reactivated)
+		if reactivated.Status != "active" || reactivated.DismissedAt != nil || !services.IsCommitterActive("x00017108") {
+			t.Fatalf("Reactivate failed: %+v", reactivated)
+		}
 	}
 
-	// 5. 测试删除 Committer Group
-	w = httptest.NewRecorder()
-	c, _ = gin.CreateTestContext(w)
-	c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(int(created.ID))}}
-	c.Request, _ = http.NewRequest(http.MethodDelete, "/managed-repos/committer-groups/"+strconv.Itoa(int(created.ID)), nil)
+	// 6. 删除 Committer
+	{
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(int(created.ID))}}
+		c.Request, _ = http.NewRequest(http.MethodDelete, "/managed-repos/committers/"+strconv.Itoa(int(created.ID)), nil)
+		injectSuperAdmin(c)
 
-	DeleteManagedCommitterGroup(c)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("Expected status 200 OK for delete, got %d: %s", w.Code, w.Body.String())
-	}
-
-	// 6. 验证已被删除
-	var check models.ManagedCommitterGroup
-	if err := database.DB.First(&check, created.ID).Error; err == nil {
-		t.Fatalf("Expected record to be deleted, but still exists")
+		DeleteCommitter(c)
+		if w.Code != http.StatusOK {
+			t.Fatalf("DeleteCommitter failed: %d %s", w.Code, w.Body.String())
+		}
+		var check models.ManagedCommitter
+		if err := database.DB.First(&check, created.ID).Error; err == nil {
+			t.Fatalf("Expected record to be deleted")
+		}
 	}
 }
 
-func TestGetIRightGroupHandler(t *testing.T) {
-	gin.SetMode(gin.TestMode)
+func TestMergeGateHandlersAndLogs(t *testing.T) {
+	setupCommitterTestDB(t)
 
-	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{
-			"data": {
-				"groupID": "B95D36E3-7CB0-4B50-901C-C2A1982241B3",
-				"groupNameCn": "XGLS-SW_LTCOMM-Committer",
-				"memberCount": 13,
-				"groupOwner": "liping 00005055",
-				"groupAdmin": "liwenjun 00015676",
-				"fullName": "新凯来\\装备业务一部",
-				"status": 1
-			},
-			"message": "success",
-			"status": 200
-		}`))
-	}))
-	defer mockServer.Close()
+	// 插入一名 active committer 并刷新缓存
+	database.DB.Create(&models.ManagedCommitter{
+		Account:     "g00020001",
+		AppointedAt: time.Now(),
+		Status:      "active",
+		Role:        "Committer",
+	})
+	if err := services.RefreshCommitterCache(); err != nil {
+		t.Fatalf("RefreshCommitterCache failed: %v", err)
+	}
 
-	models.AppConfig.IRight.GetGroupURL = mockServer.URL + "/api/v1/iright/groups/{GROUP_ID}"
+	// 1. 健康检查端点
+	{
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request, _ = http.NewRequest(http.MethodGet, "/merge-gate/verify", nil)
+		MergeGateVerify(c)
+		if w.Code != http.StatusOK {
+			t.Fatalf("MergeGateVerify status = %d", w.Code)
+		}
+		var resp MergeGateResponse
+		_ = json.Unmarshal(w.Body.Bytes(), &resp)
+		if resp.Status != "success" {
+			t.Fatalf("Expected success, got %+v", resp)
+		}
+	}
 
+	// 2. 门禁放行 & 拦截并写日志
+	r := gin.New()
+	r.GET("/api/merge-gate/projects/:project_id/merge_requests/:mr_iid/username/:username", CheckMergeGate)
+
+	// 放行
 	w := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(w)
-	c.Params = gin.Params{{Key: "id", Value: "B95D36E3-7CB0-4B50-901C-C2A1982241B3"}}
-	c.Request, _ = http.NewRequest(http.MethodGet, "/managed-repos/iright/groups/B95D36E3-7CB0-4B50-901C-C2A1982241B3", nil)
-	c.Request.Header.Set("Authorization", "Bearer test-token")
-
-	GetIRightGroup(c)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("Expected status 200 OK, got %d: %s", w.Code, w.Body.String())
+	req, _ := http.NewRequest(http.MethodGet, "/api/merge-gate/projects/42/merge_requests/7/username/g00020001", nil)
+	r.ServeHTTP(w, req)
+	var passResp MergeGateResponse
+	_ = json.Unmarshal(w.Body.Bytes(), &passResp)
+	if passResp.Status != "success" {
+		t.Fatalf("Expected active committer to pass, got %+v", passResp)
 	}
 
-	var resp struct {
-		Data    services.IRightGroupData `json:"data"`
-		Message string                   `json:"message"`
-		Status  int                      `json:"status"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("Failed to parse response: %v", err)
+	// 拦截
+	w = httptest.NewRecorder()
+	req, _ = http.NewRequest(http.MethodGet, "/api/merge-gate/projects/42/merge_requests/8/username/unknown_user", nil)
+	r.ServeHTTP(w, req)
+	var failResp MergeGateResponse
+	_ = json.Unmarshal(w.Body.Bytes(), &failResp)
+	if failResp.Status != "failed" || failResp.Message == "" {
+		t.Fatalf("Expected unknown user to fail, got %+v", failResp)
 	}
 
-	if resp.Data.GroupID != "B95D36E3-7CB0-4B50-901C-C2A1982241B3" || resp.Data.GroupNameCn != "XGLS-SW_LTCOMM-Committer" || resp.Data.MemberCount != 13 {
-		t.Fatalf("Unexpected parsed data: %+v", resp.Data)
+	// 3. 查询门禁日志
+	{
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request, _ = http.NewRequest(http.MethodGet, "/managed-repos/merge-gate-logs?passed=false", nil)
+		GetMergeGateLogs(c)
+		if w.Code != http.StatusOK {
+			t.Fatalf("GetMergeGateLogs failed: %d %s", w.Code, w.Body.String())
+		}
+		var logResp struct {
+			Items []models.MergeGateLog `json:"items"`
+			Total int64                 `json:"total"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &logResp)
+		if logResp.Total != 1 || len(logResp.Items) != 1 || logResp.Items[0].Username != "unknown_user" {
+			t.Fatalf("Expected 1 failed gate log for unknown_user, got %+v", logResp)
+		}
+	}
+
+	// 4. 清理门禁日志 (将一条日志时间改到 40 天前)
+	database.DB.Model(&models.MergeGateLog{}).Where("username = ?", "unknown_user").
+		Update("created_at", time.Now().AddDate(0, 0, -40))
+	{
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request, _ = http.NewRequest(http.MethodDelete, "/managed-repos/merge-gate-logs?days=30", nil)
+		ClearMergeGateLogs(c)
+		if w.Code != http.StatusOK {
+			t.Fatalf("ClearMergeGateLogs failed: %d %s", w.Code, w.Body.String())
+		}
+		var clearResp struct {
+			Deleted int64 `json:"deleted"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &clearResp)
+		if clearResp.Deleted != 1 {
+			t.Fatalf("Expected 1 old gate log deleted, got %d", clearResp.Deleted)
+		}
 	}
 }

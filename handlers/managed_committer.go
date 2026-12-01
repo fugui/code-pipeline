@@ -1,20 +1,55 @@
 package handlers
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	commonAuth "code-common/backend/auth"
 	"code-pipeline/database"
 	"code-pipeline/models"
 	"code-pipeline/services"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/datatypes"
 )
 
-// GetManagedCommitterGroups 分页查询 Committer Group 列表
-func GetManagedCommitterGroups(c *gin.Context) {
+// changeLogEntry 记录单次任免操作，存入 ManagedCommitter.ChangeLog JSON 数组
+type changeLogEntry struct {
+	Action     string `json:"action"`               // appoint / dismiss
+	Source     string `json:"source"`               // manual / star_sync
+	OperatedAt string `json:"operated_at"`          // 操作时间 (RFC3339)
+	OperatorID *uint  `json:"operator_id,omitempty"` // 操作人用户 ID
+	Note       string `json:"note,omitempty"`        // 备注
+}
+
+// appendChangeLog 向 committer 的 ChangeLog JSON 追加一条记录
+func appendChangeLog(committer *models.ManagedCommitter, entry changeLogEntry) {
+	var entries []changeLogEntry
+	if len(committer.ChangeLog) > 0 {
+		_ = json.Unmarshal(committer.ChangeLog, &entries)
+	}
+	entries = append(entries, entry)
+	raw, _ := json.Marshal(entries)
+	committer.ChangeLog = datatypes.JSON(raw)
+}
+
+// requireSuperAdmin 校验当前用户是否为超级管理员，非超级管理员返回 403
+func requireSuperAdmin(c *gin.Context) bool {
+	uc := commonAuth.GetUserContext(c)
+	for _, r := range uc.Roles {
+		if r == commonAuth.RoleSuperAdmin {
+			return true
+		}
+	}
+	c.JSON(http.StatusForbidden, gin.H{"error": "仅超级管理员可执行此操作"})
+	return false
+}
+// GetCommitters 分页查询 Committer 列表
+func GetCommitters(c *gin.Context) {
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "25"))
 	if page < 1 {
@@ -24,235 +59,515 @@ func GetManagedCommitterGroups(c *gin.Context) {
 		pageSize = 25
 	}
 
-	query := database.DB.Model(&models.ManagedCommitterGroup{})
+	query := database.DB.Model(&models.ManagedCommitter{})
 
-	// 搜索关键字
 	q := strings.TrimSpace(c.Query("q"))
 	if q != "" {
 		searchPattern := "%" + q + "%"
-		query = query.Where("name ILIKE ? OR iright_group_name ILIKE ? OR iright_group_id ILIKE ?", searchPattern, searchPattern, searchPattern)
+		query = query.Where("account ILIKE ? OR role ILIKE ?", searchPattern, searchPattern)
 	}
 
-	// 筛选层级
-	level := strings.TrimSpace(c.Query("level"))
-	if level != "" {
-		query = query.Where("level = ?", level)
+	status := strings.TrimSpace(c.Query("status"))
+	if status != "" {
+		query = query.Where("status = ?", status)
 	}
 
-	// 筛选部门
+	if pt := strings.TrimSpace(c.Query("position_type")); pt != "" {
+		query = query.Where("position_type = ?", pt)
+	}
+
+	needUsersJoin := false
+	needDeptsJoin := false
+
 	if deptIDStr := c.Query("department_id"); deptIDStr != "" {
 		if deptID, err := strconv.Atoi(deptIDStr); err == nil && deptID > 0 {
-			query = query.Where("department_id = ?", deptID)
+			needUsersJoin = true
+			query = query.Where("users.department_id = ?", deptID)
 		}
+	}
+
+	// 排序参数 (默认按任命时间倒序)
+	sortField := strings.TrimSpace(c.DefaultQuery("sort", "appointed_at"))
+	sortOrder := strings.TrimSpace(c.DefaultQuery("order", "desc"))
+	if sortOrder != "asc" {
+		sortOrder = "desc"
+	}
+	var sortColumn string
+	switch sortField {
+	case "role":
+		sortColumn = "managed_committers.role"
+	case "status":
+		sortColumn = "managed_committers.status"
+	case "department":
+		needUsersJoin = true
+		needDeptsJoin = true
+		sortColumn = "departments.name"
+	default:
+		sortColumn = "managed_committers.appointed_at"
+	}
+
+	if needUsersJoin {
+		query = query.Joins("LEFT JOIN users ON users.id = managed_committers.user_id")
+	}
+	if needDeptsJoin {
+		query = query.Joins("LEFT JOIN departments ON departments.id = users.department_id")
 	}
 
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "获取 Committer 组总数失败"})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "获取 Committer 总数失败"})
 		return
 	}
 
-	var groups []models.ManagedCommitterGroup
+	var committers []models.ManagedCommitter
 	offset := (page - 1) * pageSize
-	if err := query.Preload("Department").Preload("Admin").
-		Order("id DESC").
+	if err := query.Preload("User").Preload("User.Department").
+		Order(sortColumn + " " + sortOrder).
 		Offset(offset).
 		Limit(pageSize).
-		Find(&groups).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询 Committer 组列表失败"})
+		Find(&committers).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询 Committer 列表失败"})
 		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"items":     groups,
+		"items":     committers,
 		"total":     total,
 		"page":      page,
 		"page_size": pageSize,
 	})
 }
 
-// GetManagedCommitterGroup 获取单个 Committer Group 详情
-func GetManagedCommitterGroup(c *gin.Context) {
+// GetCommitterFilterOptions 返回 Committer 列表筛选项 (岗位类型、关联部门)
+func GetCommitterFilterOptions(c *gin.Context) {
+	// 岗位类型
+	var positionTypes []string
+	_ = database.DB.Model(&models.ManagedCommitter{}).
+		Where("position_type != ''").
+		Distinct("position_type").
+		Order("position_type ASC").
+		Pluck("position_type", &positionTypes).Error
+
+	// 关联部门 (有 committer 的部门)
+	type DeptOption struct {
+		ID   uint   `json:"id"`
+		Name string `json:"name"`
+	}
+	var departments []DeptOption
+	_ = database.DB.Table("departments").
+		Select("DISTINCT departments.id, departments.name").
+		Joins("INNER JOIN users ON users.department_id = departments.id").
+		Joins("INNER JOIN managed_committers ON managed_committers.user_id = users.id").
+		Order("departments.name ASC").
+		Scan(&departments).Error
+
+	c.JSON(http.StatusOK, gin.H{
+		"position_types": positionTypes,
+		"departments":    departments,
+	})
+}
+
+// GetCommitter 获取单个 Committer 详情
+func GetCommitter(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
-	if err != nil {
+	if err != nil || id < 1 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的 ID"})
 		return
 	}
 
-	var group models.ManagedCommitterGroup
-	if err := database.DB.Preload("Department").Preload("Admin").First(&group, id).Error; err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "Committer 组不存在"})
+	var committer models.ManagedCommitter
+	if err := database.DB.Preload("User").Preload("User.Department").First(&committer, id).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Committer 不存在"})
 		return
 	}
 
-	c.JSON(http.StatusOK, group)
+	c.JSON(http.StatusOK, committer)
 }
 
-// CreateManagedCommitterGroupReq 创建请求结构
-type CreateManagedCommitterGroupReq struct {
-	Name            string `json:"name" binding:"required"`
-	Level           string `json:"level" binding:"required"`
-	DepartmentID    *uint  `json:"department_id"`
-	AdminID         *uint  `json:"admin_id"`
-	IRightGroupName string `json:"iright_group_name"`
-	IRightGroupID   string `json:"iright_group_id"`
-	MemberCount     int    `json:"member_count"`
-	Description     string `json:"description"`
-	IsActive        *bool  `json:"is_active"`
-}
-
-// CreateManagedCommitterGroup 创建 Committer Group
-func CreateManagedCommitterGroup(c *gin.Context) {
-	var req CreateManagedCommitterGroupReq
+// CreateCommitter 手动任命 Committer
+func CreateCommitter(c *gin.Context) {
+	if !requireSuperAdmin(c) {
+		return
+	}
+	var req struct {
+		UserID       *uint  `json:"user_id"`
+		Account      string `json:"account"`
+		Role         string `json:"role"`
+		PositionType string `json:"position_type"`
+		Note         string `json:"note"`
+	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数不合法: " + err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的请求格式"})
 		return
 	}
 
-	req.Name = strings.TrimSpace(req.Name)
-	if req.Name == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Committer Group 名称不能为空"})
+	account := strings.TrimSpace(req.Account)
+	if account == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "account 不能为空"})
 		return
 	}
 
-	// 检查重名
-	var count int64
-	database.DB.Model(&models.ManagedCommitterGroup{}).Where("name = ?", req.Name).Count(&count)
-	if count > 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "已存在同名的 Committer Group"})
+	// 检查是否已存在同 account 的记录
+	var existing models.ManagedCommitter
+	if err := database.DB.Where("account = ?", account).First(&existing).Error; err == nil {
+		c.JSON(http.StatusConflict, gin.H{"error": "该 account 的 Committer 已存在"})
 		return
 	}
 
-	isActive := true
-	if req.IsActive != nil {
-		isActive = *req.IsActive
+	uc := commonAuth.GetUserContext(c)
+	now := time.Now()
+	committer := models.ManagedCommitter{
+		UserID:       req.UserID,
+		Account:      account,
+		AppointedAt:  now,
+		Status:       "active",
+		Role:         req.Role,
+		PositionType: req.PositionType,
+	}
+
+	entry := changeLogEntry{
+		Action:     "appoint",
+		Source:     "manual",
+		OperatedAt: now.Format(time.RFC3339),
+		OperatorID: &uc.UserID,
+		Note:       req.Note,
+	}
+	appendChangeLog(&committer, entry)
+
+	if err := database.DB.Create(&committer).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "创建 Committer 失败"})
+		return
+	}
+
+	services.RefreshCommitterCache()
+	c.JSON(http.StatusCreated, committer)
+}
+
+// UpdateCommitter 更新 Committer 信息
+func UpdateCommitter(c *gin.Context) {
+	if !requireSuperAdmin(c) {
+		return
+	}
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id < 1 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的 ID"})
+		return
+	}
+
+	var committer models.ManagedCommitter
+	if err := database.DB.First(&committer, id).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Committer 不存在"})
+		return
+	}
+
+	var req struct {
+		UserID       *uint  `json:"user_id"`
+		Role         *string `json:"role"`
+		PositionType *string `json:"position_type"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的请求格式"})
+		return
+	}
+
+	if req.UserID != nil {
+		committer.UserID = req.UserID
+	}
+	if req.Role != nil {
+		committer.Role = *req.Role
+	}
+	if req.PositionType != nil {
+		committer.PositionType = *req.PositionType
+	}
+
+	if err := database.DB.Save(&committer).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "更新 Committer 失败"})
+		return
+	}
+
+	c.JSON(http.StatusOK, committer)
+}
+
+// DeleteCommitter 删除 Committer 记录
+func DeleteCommitter(c *gin.Context) {
+	if !requireSuperAdmin(c) {
+		return
+	}
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id < 1 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的 ID"})
+		return
+	}
+
+	result := database.DB.Delete(&models.ManagedCommitter{}, id)
+	if result.Error != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "删除 Committer 失败"})
+		return
+	}
+	if result.RowsAffected == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Committer 不存在"})
+		return
+	}
+
+	services.RefreshCommitterCache()
+	c.JSON(http.StatusOK, gin.H{"message": "删除成功"})
+}
+
+// DismissCommitter 免职 (status → deactive)
+func DismissCommitter(c *gin.Context) {
+	if !requireSuperAdmin(c) {
+		return
+	}
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id < 1 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的 ID"})
+		return
+	}
+
+	var committer models.ManagedCommitter
+	if err := database.DB.First(&committer, id).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Committer 不存在"})
+		return
+	}
+
+	if committer.Status == "deactive" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "该 Committer 已处于免职状态"})
+		return
 	}
 
 	now := time.Now()
-	group := models.ManagedCommitterGroup{
-		Name:            req.Name,
-		Level:           req.Level,
-		DepartmentID:    req.DepartmentID,
-		AdminID:         req.AdminID,
-		IRightGroupName: strings.TrimSpace(req.IRightGroupName),
-		IRightGroupID:   strings.TrimSpace(req.IRightGroupID),
-		MemberCount:     req.MemberCount,
-		Description:     strings.TrimSpace(req.Description),
-		IsActive:        isActive,
-		CreatedAt:       now,
-		UpdatedAt:       now,
-	}
+	committer.Status = "deactive"
+	committer.DismissedAt = &now
 
-	if err := database.DB.Create(&group).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "创建 Committer Group 失败: " + err.Error()})
+	uc := commonAuth.GetUserContext(c)
+	appendChangeLog(&committer, changeLogEntry{
+		Action:     "dismiss",
+		Source:     "manual",
+		OperatedAt: now.Format(time.RFC3339),
+		OperatorID: &uc.UserID,
+	})
+
+	if err := database.DB.Save(&committer).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "免职操作失败"})
 		return
 	}
 
-	// 重新加载关联关系
-	database.DB.Preload("Department").Preload("Admin").First(&group, group.ID)
-	c.JSON(http.StatusCreated, group)
+	services.RefreshCommitterCache()
+	c.JSON(http.StatusOK, committer)
 }
 
-// UpdateManagedCommitterGroup 更新 Committer Group
-func UpdateManagedCommitterGroup(c *gin.Context) {
+// ReactivateCommitter 重新任命 (status → active)
+func ReactivateCommitter(c *gin.Context) {
+	if !requireSuperAdmin(c) {
+		return
+	}
 	id, err := strconv.Atoi(c.Param("id"))
-	if err != nil {
+	if err != nil || id < 1 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的 ID"})
 		return
 	}
 
-	var existing models.ManagedCommitterGroup
-	if err := database.DB.First(&existing, id).Error; err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "Committer Group 不存在"})
+	var committer models.ManagedCommitter
+	if err := database.DB.First(&committer, id).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Committer 不存在"})
 		return
 	}
 
-	var req CreateManagedCommitterGroupReq
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数不合法: " + err.Error()})
+	if committer.Status == "active" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "该 Committer 已处于在任状态"})
 		return
 	}
 
-	req.Name = strings.TrimSpace(req.Name)
-	if req.Name != "" && req.Name != existing.Name {
-		var count int64
-		database.DB.Model(&models.ManagedCommitterGroup{}).Where("name = ? AND id != ?", req.Name, id).Count(&count)
-		if count > 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "已存在同名的 Committer Group"})
-			return
-		}
-		existing.Name = req.Name
-	}
+	now := time.Now()
+	committer.Status = "active"
+	committer.AppointedAt = now
+	committer.DismissedAt = nil
 
-	if req.Level != "" {
-		existing.Level = req.Level
-	}
-	existing.DepartmentID = req.DepartmentID
-	existing.AdminID = req.AdminID
-	existing.IRightGroupName = strings.TrimSpace(req.IRightGroupName)
-	existing.IRightGroupID = strings.TrimSpace(req.IRightGroupID)
-	existing.MemberCount = req.MemberCount
-	existing.Description = strings.TrimSpace(req.Description)
-	if req.IsActive != nil {
-		existing.IsActive = *req.IsActive
-	}
-	existing.UpdatedAt = time.Now()
+	uc := commonAuth.GetUserContext(c)
+	appendChangeLog(&committer, changeLogEntry{
+		Action:     "appoint",
+		Source:     "manual",
+		OperatedAt: now.Format(time.RFC3339),
+		OperatorID: &uc.UserID,
+	})
 
-	if err := database.DB.Save(&existing).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "更新 Committer Group 失败: " + err.Error()})
+	if err := database.DB.Save(&committer).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "复任操作失败"})
 		return
 	}
 
-	database.DB.Preload("Department").Preload("Admin").First(&existing, id)
-	c.JSON(http.StatusOK, existing)
+	services.RefreshCommitterCache()
+	c.JSON(http.StatusOK, committer)
 }
 
-// DeleteManagedCommitterGroup 删除 Committer Group
-func DeleteManagedCommitterGroup(c *gin.Context) {
-	id, err := strconv.Atoi(c.Param("id"))
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的 ID"})
+// GetMergeGateLogs 分页查询门禁拦截记录
+func GetMergeGateLogs(c *gin.Context) {
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "25"))
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 || pageSize > 100 {
+		pageSize = 25
+	}
+
+	query := database.DB.Model(&models.MergeGateLog{})
+
+	if username := strings.TrimSpace(c.Query("username")); username != "" {
+		query = query.Where("username = ?", username)
+	}
+	if passed := strings.TrimSpace(c.Query("passed")); passed != "" {
+		if passed == "true" {
+			query = query.Where("passed = ?", true)
+		} else if passed == "false" {
+			query = query.Where("passed = ?", false)
+		}
+	}
+	if pidStr := c.Query("project_id"); pidStr != "" {
+		if pid, err := strconv.Atoi(pidStr); err == nil {
+			query = query.Where("project_id = ?", pid)
+		}
+	}
+
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "获取门禁日志总数失败"})
 		return
 	}
 
-	var existing models.ManagedCommitterGroup
-	if err := database.DB.First(&existing, id).Error; err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "Committer Group 不存在"})
+	var logs []models.MergeGateLog
+	offset := (page - 1) * pageSize
+	if err := query.Order("id DESC").
+		Offset(offset).
+		Limit(pageSize).
+		Find(&logs).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询门禁日志失败"})
 		return
 	}
 
-	if err := database.DB.Delete(&existing).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "删除 Committer Group 失败: " + err.Error()})
-		return
+	// 批量查询关联的仓库信息 (project_id → ManagedRepository)
+	projectIDSet := make(map[int]bool)
+	for _, l := range logs {
+		projectIDSet[l.ProjectID] = true
+	}
+	projectIDs := make([]uint, 0, len(projectIDSet))
+	for pid := range projectIDSet {
+		projectIDs = append(projectIDs, uint(pid))
+	}
+	repoMap := make(map[uint]models.ManagedRepository)
+	if len(projectIDs) > 0 {
+		var repos []models.ManagedRepository
+		if err := database.DB.Where("id IN ?", projectIDs).Find(&repos).Error; err == nil {
+			for _, r := range repos {
+				repoMap[r.ID] = r
+			}
+		}
 	}
 
-	c.JSON(http.StatusOK, gin.H{"message": "已成功删除 Committer Group"})
+	// 批量查询关联的用户信息 (username → ManagedCommitter.account → User)
+	usernameSet := make(map[string]bool)
+	for _, l := range logs {
+		if l.Username != "" {
+			usernameSet[l.Username] = true
+		}
+	}
+	usernames := make([]string, 0, len(usernameSet))
+	for u := range usernameSet {
+		usernames = append(usernames, u)
+	}
+	type committerWithUser struct {
+		Account   string
+		UserID    *uint
+		UserName  string
+		EmployeeID string
+	}
+	committerMap := make(map[string]committerWithUser)
+	if len(usernames) > 0 {
+		var committers []models.ManagedCommitter
+		if err := database.DB.Where("account IN ?", usernames).Find(&committers).Error; err == nil {
+			userIDSet := make(map[uint]bool)
+			for _, cm := range committers {
+				if cm.UserID != nil {
+					userIDSet[*cm.UserID] = true
+				}
+			}
+			userIDs := make([]uint, 0, len(userIDSet))
+			for uid := range userIDSet {
+				userIDs = append(userIDs, uid)
+			}
+			userMap := make(map[uint]models.User)
+			if len(userIDs) > 0 {
+				var users []models.User
+				if err := database.DB.Where("id IN ?", userIDs).Find(&users).Error; err == nil {
+					for _, u := range users {
+						userMap[u.ID] = u
+					}
+				}
+			}
+			for _, cm := range committers {
+				cw := committerWithUser{Account: cm.Account}
+				if cm.UserID != nil {
+					cw.UserID = cm.UserID
+					if u, ok := userMap[*cm.UserID]; ok {
+						cw.UserName = u.Name
+						cw.EmployeeID = u.EmployeeID
+					}
+				}
+				committerMap[cm.Account] = cw
+			}
+		}
+	}
+
+	// 组装富化响应
+	type GateLogItem struct {
+		models.MergeGateLog
+		RepoName  string `json:"repo_name,omitempty"`
+		RepoURL   string `json:"repo_url,omitempty"`
+		UserName  string `json:"user_name,omitempty"`
+		EmployeeID string `json:"employee_id,omitempty"`
+	}
+	items := make([]GateLogItem, 0, len(logs))
+	for _, l := range logs {
+		item := GateLogItem{MergeGateLog: l}
+		if repo, ok := repoMap[uint(l.ProjectID)]; ok {
+			item.RepoName = repo.Name
+			item.RepoURL = repo.HTTPURL
+		}
+		if cw, ok := committerMap[l.Username]; ok {
+			item.UserName = cw.UserName
+			item.EmployeeID = cw.EmployeeID
+		}
+		items = append(items, item)
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"items":     items,
+		"total":     total,
+		"page":      page,
+		"page_size": pageSize,
+	})
 }
 
-// GetIRightGroup 查询 iRight 群组详情与成员人数
-func GetIRightGroup(c *gin.Context) {
-	groupID := strings.TrimSpace(c.Param("id"))
-	if groupID == "" {
-		groupID = strings.TrimSpace(c.Query("group_id"))
-	}
-	if groupID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "群组 ID (group_id) 不能为空"})
+// ClearMergeGateLogs 清理指定天数之前的门禁拦截日志
+// DELETE /api/managed-repos/merge-gate-logs?days=30
+func ClearMergeGateLogs(c *gin.Context) {
+	daysStr := c.Query("days")
+	days, err := strconv.Atoi(daysStr)
+	if err != nil || days <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "必须指定保留天数 days (且 days > 0)"})
 		return
 	}
 
-	headers := prepareRequestHeaders(c)
-	data, err := services.GetIRightGroup(c.Request.Context(), groupID, headers)
-	if err != nil {
-		if HandleSSOExpired(c, err) {
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+	cutoffTime := time.Now().AddDate(0, 0, -days)
+
+	result := database.DB.Where("created_at < ?", cutoffTime).Delete(&models.MergeGateLog{})
+	if result.Error != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "清理门禁日志失败: " + result.Error.Error()})
 		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"data":    data,
-		"message": "success",
-		"status":  200,
+		"deleted": result.RowsAffected,
+		"message": fmt.Sprintf("成功清理 %d 天前的门禁拦截日志，共删除 %d 条", days, result.RowsAffected),
 	})
 }
