@@ -203,6 +203,14 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ isAdmin = tr
                               默认分支: {app.default_branch || app.target_branch || 'master'}
                             </span>
                           )}
+                          {app.type === 'repo_create' && (
+                            <span
+                              className={`code-badge ${app.sync_to_bench !== false ? 'code-badge--success' : 'code-badge--muted'}`}
+                              style={{ fontSize: 11 }}
+                            >
+                              {app.sync_to_bench !== false ? '自动纳管 Bench' : '仅本地管控'}
+                            </span>
+                          )}
                           {app.language && (
                             <span className="badge" style={{ padding: '1px 6px', borderRadius: 4, background: 'rgba(59, 130, 246, 0.1)', color: '#60a5fa', fontSize: 11 }}>
                               {app.language}
@@ -340,6 +348,14 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ isAdmin = tr
                         <span style={{ color: 'var(--text-secondary)' }}>3. 默认主分支:</span>
                         <span style={{ fontWeight: 600, color: '#818cf8', background: 'rgba(99, 102, 241, 0.12)', padding: '2px 8px', borderRadius: 4 }}>
                           {selectedApproval.default_branch || selectedApproval.target_branch || 'master'}
+                        </span>
+                      </div>
+
+                      {/* 4. 同步纳管策略 */}
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, alignItems: 'center' }}>
+                        <span style={{ color: 'var(--text-secondary)' }}>4. 同步纳管至 CodeBench:</span>
+                        <span className={`code-badge ${selectedApproval.sync_to_bench !== false ? 'code-badge--success' : 'code-badge--muted'}`}>
+                          {selectedApproval.sync_to_bench !== false ? '核准后自动同步纳管' : '暂不纳管（仅本地管控）'}
                         </span>
                       </div>
                     </>

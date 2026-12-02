@@ -207,6 +207,11 @@ export interface ManagedRepository {
   tags?: string
   description?: string
   default_branch?: string
+  related_members?: string[]
+  sync_to_bench?: boolean
+  bench_sync_status?: string
+  bench_sync_error?: string
+  bench_synced_at?: string
   is_active: boolean
   is_archived?: boolean
   is_hidden?: boolean
@@ -244,6 +249,7 @@ export interface ManagedRepoApproval {
   tags?: string
   description?: string
   default_branch?: string
+  sync_to_bench?: boolean
   status: 'pending' | 'approved' | 'rejected'
   approver_id?: number
   approver?: User

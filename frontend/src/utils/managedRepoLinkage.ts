@@ -1,0 +1,251 @@
+export type LinkageFilterKey =
+  | 'all'
+  | 'linked_bench'
+  | 'unlinked_bench'
+  | 'linked_arch'
+  | 'unlinked_arch'
+  | 'sync_failed'
+  | 'archived_warning';
+
+export interface ManagedRepoBenchBrief {
+  id: number;
+  name: string;
+  project_id: string;
+  owner_id: number;
+  department_id?: number;
+  subsystem_id?: number;
+  service_group: string;
+  is_active: boolean;
+  is_archived: boolean;
+  source_type: string;
+  managed_group_path: string;
+}
+
+export interface ManagedRepoArchModule {
+  id: number;
+  identifier: string;
+  name_cn: string;
+  name_en: string;
+  type: string;
+  fd_code?: string;
+  subdirectory?: string;
+  build_dir?: string;
+  full_path: string;
+}
+
+export interface ManagedRepoLinkageItem {
+  bench_repo: ManagedRepoBenchBrief | null;
+  match_type: 'project_id' | 'url_path' | 'none';
+  metadata_drift: boolean;
+  arch_modules: ManagedRepoArchModule[];
+}
+
+export interface ManagedRepoLinkageStats {
+  total: number;
+  synced_to_bench: number;
+  linked_bench: number;
+  unlinked_bench: number;
+  linked_arch: number;
+  unlinked_arch: number;
+  sync_failed: number;
+  archived_still_active: number;
+}
+
+export interface ManagedRepoLinkageCandidate {
+  id: number;
+  is_archived?: boolean;
+  sync_to_bench?: boolean;
+  bench_sync_status?: string;
+}
+
+export type ManagedDrawerTab = 'branches' | 'acl' | 'links';
+
+export interface ManagedRepoDeepLink {
+  repoId: number;
+  tab: ManagedDrawerTab;
+}
+
+export interface EditManagedRepoForm {
+  owner_id: number | '';
+  department_id: number | '';
+  subsystem_id: number | '';
+  default_branch: string;
+  language: string;
+  machine_types: string[];
+  tags: string;
+  related_members: string[];
+  description: string;
+  sync_to_bench: boolean;
+}
+
+export interface BatchEditFieldFlags {
+  owner_id: boolean;
+  department_id: boolean;
+  subsystem_id: boolean;
+  default_branch: boolean;
+  language: boolean;
+  machine_type: boolean;
+}
+
+export interface BatchEditManagedRepoForm {
+  enabled: BatchEditFieldFlags;
+  owner_id: number | '';
+  department_id: number | '';
+  subsystem_id: number | '';
+  default_branch: string;
+  language: string;
+  machine_types: string[];
+}
+
+/**
+ * 基于当前作用域的仓库集合与三端关联映射，实时统计覆盖率与异常指标。
+ * 确保切换左侧组或归档开关后，顶部统计数字与表格列表严格一致。
+ */
+export function computeManagedRepoLinkageStats(
+  repos: ManagedRepoLinkageCandidate[],
+  linkageMap: Record<string, ManagedRepoLinkageItem | undefined>,
+): ManagedRepoLinkageStats {
+  const stats: ManagedRepoLinkageStats = {
+    total: repos.length,
+    synced_to_bench: 0,
+    linked_bench: 0,
+    unlinked_bench: 0,
+    linked_arch: 0,
+    unlinked_arch: 0,
+    sync_failed: 0,
+    archived_still_active: 0,
+  };
+
+  for (const repo of repos) {
+    if (repo.sync_to_bench) {
+      stats.synced_to_bench += 1;
+    }
+    if (repo.bench_sync_status === 'failed') {
+      stats.sync_failed += 1;
+    }
+
+    const linkage = linkageMap[String(repo.id)];
+    const hasBench = !!linkage?.bench_repo;
+    if (hasBench) {
+      stats.linked_bench += 1;
+      if (repo.is_archived && linkage?.bench_repo?.is_active === true) {
+        stats.archived_still_active += 1;
+      }
+    } else {
+      stats.unlinked_bench += 1;
+    }
+
+    const archCount = linkage?.arch_modules?.length ?? 0;
+    if (archCount > 0) {
+      stats.linked_arch += 1;
+    } else {
+      stats.unlinked_arch += 1;
+    }
+  }
+
+  return stats;
+}
+
+/**
+ * 判断被管仓库是否满足顶部联动筛选条件。
+ */
+export function matchesLinkageFilter(
+  repo: ManagedRepoLinkageCandidate,
+  linkage: ManagedRepoLinkageItem | undefined,
+  filter: LinkageFilterKey,
+): boolean {
+  switch (filter) {
+    case 'all':
+      return true;
+    case 'linked_bench':
+      return !!linkage?.bench_repo;
+    case 'unlinked_bench':
+      return !linkage?.bench_repo;
+    case 'linked_arch':
+      return (linkage?.arch_modules?.length ?? 0) > 0;
+    case 'unlinked_arch':
+      return (linkage?.arch_modules?.length ?? 0) === 0;
+    case 'sync_failed':
+      return repo.bench_sync_status === 'failed';
+    case 'archived_warning':
+      return Boolean(repo.is_archived && linkage?.bench_repo?.is_active === true);
+    default:
+      return true;
+  }
+}
+
+/**
+ * 解析 URL 查询参数中的深链目标（?repo_id=<id>&tab=links|branches|acl）。
+ */
+export function parseManagedRepoDeepLink(searchParams: URLSearchParams): ManagedRepoDeepLink | null {
+  const rawId = searchParams.get('repo_id');
+  if (!rawId) return null;
+
+  const repoId = Number(rawId);
+  if (!Number.isInteger(repoId) || repoId <= 0) {
+    return null;
+  }
+
+  const rawTab = searchParams.get('tab');
+  const tab: ManagedDrawerTab =
+    rawTab === 'branches' || rawTab === 'acl' || rawTab === 'links' ? rawTab : 'links';
+
+  return { repoId, tab };
+}
+
+/**
+ * 构造单个被管仓库元数据修订的 PATCH 请求体。
+ * 部门与子系统清空时使用 0 哨兵值以对齐后端清空语义。
+ */
+export function buildEditRepoPayload(form: EditManagedRepoForm): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    department_id: form.department_id === '' ? 0 : Number(form.department_id),
+    subsystem_id: form.subsystem_id === '' ? 0 : Number(form.subsystem_id),
+    default_branch: form.default_branch.trim(),
+    language: form.language.trim(),
+    machine_type: form.machine_types.join(', '),
+    tags: form.tags.trim(),
+    related_members: form.related_members.filter((m) => m.trim() !== ''),
+    description: form.description.trim(),
+    sync_to_bench: form.sync_to_bench,
+  };
+
+  if (form.owner_id !== '' && Number(form.owner_id) > 0) {
+    payload.owner_id = Number(form.owner_id);
+  }
+
+  return payload;
+}
+
+/**
+ * 构造批量元数据修订的 PATCH 请求体，仅写入明确勾选启用的字段。
+ */
+export function buildBatchEditPayload(
+  repoIds: number[],
+  form: BatchEditManagedRepoForm,
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    repo_ids: repoIds,
+  };
+
+  if (form.enabled.owner_id && form.owner_id !== '' && Number(form.owner_id) > 0) {
+    payload.owner_id = Number(form.owner_id);
+  }
+  if (form.enabled.department_id) {
+    payload.department_id = form.department_id === '' ? 0 : Number(form.department_id);
+  }
+  if (form.enabled.subsystem_id) {
+    payload.subsystem_id = form.subsystem_id === '' ? 0 : Number(form.subsystem_id);
+  }
+  if (form.enabled.default_branch && form.default_branch.trim() !== '') {
+    payload.default_branch = form.default_branch.trim();
+  }
+  if (form.enabled.language) {
+    payload.language = form.language.trim();
+  }
+  if (form.enabled.machine_type) {
+    payload.machine_type = form.machine_types.join(', ');
+  }
+
+  return payload;
+}

@@ -1,11 +1,13 @@
-import React, { useState, useEffect, useCallback } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
   Pagination,
   usePagination,
   Drawer,
   Modal,
   useToast,
+  useConfirm,
+  useOutsideClick,
   EmptyState,
   DepartmentTreeSelect,
   getDepartmentDisplayPath,
@@ -14,8 +16,21 @@ import {
 } from '@code/common'
 
 import { 
-  GitBranch, Folder, Plus, FolderPlus, Info, Search, Users, AlertCircle, RefreshCw, Send, ChevronRight, ChevronDown, Eye, EyeOff, Trash2, Zap, X, Archive, ExternalLink
+  GitBranch, Folder, Plus, FolderPlus, Info, Search, Users, AlertCircle, RefreshCw, Send, ChevronRight, ChevronDown, Eye, EyeOff, Trash2, Zap, X, Archive, ExternalLink, Link2, Layers, Edit3, CheckCircle2, AlertTriangle, RotateCcw
 } from 'lucide-react'
+import {
+  buildBatchEditPayload,
+  buildEditRepoPayload,
+  computeManagedRepoLinkageStats,
+  matchesLinkageFilter,
+  parseManagedRepoDeepLink,
+  type BatchEditManagedRepoForm,
+  type EditManagedRepoForm,
+  type LinkageFilterKey,
+  type ManagedDrawerTab,
+  type ManagedRepoLinkageItem,
+} from '../utils/managedRepoLinkage'
+import './ManagedRepos.css'
 
 
 
@@ -41,7 +56,7 @@ interface ManagedRepository {
   department_id?: number
   department?: Department
   subsystem_id?: number
-  subsystem?: { id: number; name: string; parent_id?: number | null; parent?: { id: number; name: string } }
+  subsystem?: { id: number; name: string; identifier?: string; parent_id?: number | null; parent?: { id: number; name: string } }
   language?: string
   machine_type?: string
   tags?: string
@@ -50,6 +65,11 @@ interface ManagedRepository {
   is_active: boolean
   is_archived?: boolean
   is_hidden?: boolean
+  related_members?: string[]
+  sync_to_bench?: boolean
+  bench_sync_status?: string
+  bench_sync_error?: string
+  bench_synced_at?: string
   webhook_registered: boolean
   branch_count?: number
   active_count?: number
@@ -123,11 +143,34 @@ const isAnyAncestorHidden = (group: ManagedGroup, allGroups: ManagedGroup[]): bo
 
 interface ManagedReposProps {
   isAdmin?: boolean
+  isEmbedded?: boolean
+  canManageArch?: boolean
   apiBase: string
   token: string
 }
 
-export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiBase, token }) => {
+interface ArchElementOption {
+  id: number
+  identifier: string
+  name_cn: string
+  name_en: string
+  type: 'product' | 'subsystem' | 'group' | 'module' | string
+  parent_id: number | null
+  repo_id: number | null
+  fd_code?: string
+  subdirectory?: string
+  build_dir?: string
+}
+
+export const ManagedRepos: React.FC<ManagedReposProps> = ({
+  isAdmin = true,
+  isEmbedded = false,
+  canManageArch = false,
+  apiBase,
+  token,
+}) => {
+  const navigate = useNavigate()
+  const confirm = useConfirm()
   const formatLastCommitTime = (timeStr?: string) => {
     if (!timeStr || timeStr.startsWith('0001-01-01')) return '-'
     try {
@@ -151,7 +194,70 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
   const [isAuditing, setIsAuditing] = useState(false)
   const [selectedBranchNames, setSelectedBranchNames] = useState<string[]>([])
   const [isCleaningBranches, setIsCleaningBranches] = useState(false)
-  const [activeTab, setActiveTab] = useState<'branches' | 'acl'>('branches')
+  const [activeTab, setActiveTab] = useState<ManagedDrawerTab>('branches')
+
+  // 三端关联与批量操作状态
+  const [linkageMap, setLinkageMap] = useState<Record<string, ManagedRepoLinkageItem>>({})
+  const [linkageFilter, setLinkageFilter] = useState<LinkageFilterKey>('all')
+  const [selectedRepoIds, setSelectedRepoIds] = useState<number[]>([])
+  const [busyActionRepoId, setBusyActionRepoId] = useState<number | null>(null)
+  const [isBatchProcessing, setIsBatchProcessing] = useState(false)
+
+  // 单个/批量编辑元数据抽屉状态
+  const [editingRepo, setEditingRepo] = useState<ManagedRepository | null>(null)
+  const [editProductID, setEditProductID] = useState<number | ''>('')
+  const [editForm, setEditForm] = useState<EditManagedRepoForm>({
+    owner_id: '',
+    department_id: '',
+    subsystem_id: '',
+    default_branch: 'master',
+    language: 'C',
+    machine_types: [],
+    tags: '',
+    related_members: [],
+    description: '',
+    sync_to_bench: false,
+  })
+  const [editMemberQuery, setEditMemberQuery] = useState('')
+  const [isSavingEdit, setIsSavingEdit] = useState(false)
+
+  const [showBatchEditDrawer, setShowBatchEditDrawer] = useState(false)
+  const [batchProductID, setBatchProductID] = useState<number | ''>('')
+  const [batchEditForm, setBatchEditForm] = useState<BatchEditManagedRepoForm>({
+    enabled: {
+      owner_id: false,
+      department_id: false,
+      subsystem_id: false,
+      default_branch: false,
+      language: false,
+      machine_type: false,
+    },
+    owner_id: '',
+    department_id: '',
+    subsystem_id: '',
+    default_branch: 'master',
+    language: 'C',
+    machine_types: ['SCH'],
+  })
+  const [isSavingBatchEdit, setIsSavingBatchEdit] = useState(false)
+
+  // 管控抽屉「台账与架构」快捷绑定状态
+  const [archElements, setArchElements] = useState<ArchElementOption[]>([])
+  const [archBindMode, setArchBindMode] = useState<'existing' | 'create'>('existing')
+  const [archBindTargetId, setArchBindTargetId] = useState<number | ''>('')
+  const [archBindSubdir, setArchBindSubdir] = useState('')
+  const [archBindBuildDir, setArchBindBuildDir] = useState('')
+  const [archNewParentId, setArchNewParentId] = useState<number | ''>('')
+  const [archNewIdentifier, setArchNewIdentifier] = useState('')
+  const [archNewNameCn, setArchNewNameCn] = useState('')
+  const [archNewNameEn, setArchNewNameEn] = useState('')
+  const [archNewFdCode, setArchNewFdCode] = useState('')
+  const [isBindingArch, setIsBindingArch] = useState(false)
+
+  const deepLinkHandledRef = useRef<string | null>(null)
+  const deepLinkArchiveRetryRef = useRef<number | null>(null)
+  const ownerPickerRef = useRef<HTMLDivElement>(null)
+  useOutsideClick(ownerPickerRef, () => setShowOwnerDropdown(false))
   
   // ACL state for active target
   const [acls, setAcls] = useState<any[]>([])
@@ -245,6 +351,7 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
   const [newRepoTags, setNewRepoTags] = useState('')
   const [newRepoDescription, setNewRepoDescription] = useState('')
   const [newRepoDefaultBranch, setNewRepoDefaultBranch] = useState('master')
+  const [newRepoSyncToBench, setNewRepoSyncToBench] = useState(true)
 
   // System linked options (Users, Departments, Products, Subsystems)
   interface SystemUserOption {
@@ -336,6 +443,7 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
     setNewRepoTags('')
     setNewRepoDescription('')
     setNewRepoDefaultBranch('master')
+    setNewRepoSyncToBench(true)
   }
 
   const [newBranchName, setNewBranchName] = useState('')
@@ -397,7 +505,20 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
 
   const [showArchived, setShowArchived] = useState(false)
 
-  const fetchRepos = (groupId?: number, includeArchivedOverride?: boolean) => {
+  const fetchLinkageSummary = useCallback(() => {
+    fetch(`${apiBase}/managed-repos/linkage-summary?include_hidden=true`, {
+      headers: { 'Authorization': `Bearer ${token}` }
+    })
+    .then(res => (res.ok ? res.json() : null))
+    .then(data => {
+      if (data && data.items && typeof data.items === 'object') {
+        setLinkageMap(data.items)
+      }
+    })
+    .catch(err => console.error('Failed to fetch linkage summary:', err))
+  }, [apiBase, token])
+
+  const fetchRepos = useCallback((groupId?: number, includeArchivedOverride?: boolean) => {
     const incArchived = includeArchivedOverride !== undefined ? includeArchivedOverride : showArchived
     let url = `${apiBase}/managed-repos?include_archived=${incArchived}`
     if (groupId) {
@@ -409,7 +530,101 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
     .then(res => res.json())
     .then(data => setRepos(Array.isArray(data) ? data : []))
     .catch(err => showToast('error', `获取 Repo 失败: ${err.message}`))
+
+    fetchLinkageSummary()
+  }, [apiBase, token, showArchived, showToast, fetchLinkageSummary])
+
+  // 同步打开中的管控抽屉实体，确保修订或重试后抽屉内元数据实时刷新
+  useEffect(() => {
+    if (!activeRepo) return
+    const updated = repos.find(r => r.id === activeRepo.id)
+    if (updated && updated !== activeRepo) {
+      setActiveRepo(updated)
+    }
+  }, [repos, activeRepo])
+
+  const fetchArchElementsForDrawer = useCallback(() => {
+    if (!isEmbedded) return
+    fetch('/api/arch-elements', {
+      headers: {
+        'Authorization': `Bearer ${token}`,
+        'X-Portal-Request': 'true',
+      },
+    })
+    .then(res => (res.ok ? res.json() : []))
+    .then(data => {
+      setArchElements(Array.isArray(data) ? data : [])
+    })
+    .catch(err => console.error('Failed to fetch arch elements:', err))
+  }, [isEmbedded, token])
+
+  // Load ACL local configuration
+  const fetchAcls = useCallback((_targetType: 'group' | 'repository', _targetId: number) => {
+    setAcls([
+      { id: 1, principal_type: 'user', principal_name: '架构师B (arch-b)', access_level: 50, sync_status: 'synced', updated_at: '2026-07-17 12:00' },
+      { id: 2, principal_type: 'user_group', principal_name: '研发一部前端组 (fe-group)', access_level: 30, sync_status: 'synced', updated_at: '2026-07-17 14:30' },
+      { id: 3, principal_type: 'user', principal_name: '开发者C (dev-c)', access_level: 30, sync_status: 'synced', updated_at: '2026-07-17 15:10' }
+    ])
+  }, [])
+
+  const handleOpenAclManager = useCallback((type: 'group' | 'repository', targetId: number) => {
+    setAclTargetType(type)
+    setAclTargetID(targetId)
+    fetchAcls(type, targetId)
+  }, [fetchAcls])
+
+  const handleOpenControlDrawer = useCallback((repo: ManagedRepository, targetTab: ManagedDrawerTab = 'branches') => {
+    setActiveRepo(repo)
+    fetchBranchAudits(repo.id)
+    handleOpenAclManager('repository', repo.id)
+    setActiveTab(targetTab)
+    if (targetTab === 'links') {
+      fetchArchElementsForDrawer()
+    }
+  }, [fetchArchElementsForDrawer, handleOpenAclManager])
+
+  const handleCloseControlDrawer = () => {
+    setActiveRepo(null)
+    if (searchParams.has('repo_id') || searchParams.has('tab')) {
+      const next = new URLSearchParams(searchParams)
+      next.delete('repo_id')
+      next.delete('tab')
+      setSearchParams(next, { replace: true })
+      deepLinkHandledRef.current = null
+      deepLinkArchiveRetryRef.current = null
+    }
   }
+
+  // 支持从外部系统通过 ?repo_id=<id>&tab=links 深链直达指定仓库管控抽屉
+  useEffect(() => {
+    const deepLink = parseManagedRepoDeepLink(searchParams)
+    if (!deepLink) {
+      deepLinkHandledRef.current = null
+      deepLinkArchiveRetryRef.current = null
+      return
+    }
+    const key = `${deepLink.repoId}:${deepLink.tab}`
+    if (deepLinkHandledRef.current === key) return
+
+    const found = repos.find(r => r.id === deepLink.repoId)
+    if (found) {
+      deepLinkHandledRef.current = key
+      handleOpenControlDrawer(found, deepLink.tab)
+      return
+    }
+
+    if (!showArchived && deepLinkArchiveRetryRef.current !== deepLink.repoId) {
+      deepLinkArchiveRetryRef.current = deepLink.repoId
+      setShowArchived(true)
+      fetchRepos(undefined, true)
+    }
+  }, [searchParams, repos, showArchived, fetchRepos, handleOpenControlDrawer])
+
+  useEffect(() => {
+    if (activeTab === 'links' && activeRepo && isEmbedded) {
+      fetchArchElementsForDrawer()
+    }
+  }, [activeTab, activeRepo, isEmbedded, fetchArchElementsForDrawer])
 
   const handleGroupSelect = (group: ManagedGroup | null) => {
     const newParams = new URLSearchParams(searchParams)
@@ -536,6 +751,303 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
       }
     })
     .catch(err => showToast('error', `更新归档状态失败: ${err.message}`))
+  }
+
+  // 单个/批量纳管至 CodeBench
+  const handleOnboardRepos = async (repoIds: number[]) => {
+    if (repoIds.length === 0) return
+    const isSingle = repoIds.length === 1
+    if (isSingle) setBusyActionRepoId(repoIds[0])
+    else setIsBatchProcessing(true)
+
+    try {
+      const res = await fetch(`${apiBase}/managed-repos/onboard-bench`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ repo_ids: repoIds }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        throw new Error(data.error || '纳管同步失败')
+      }
+      if (data.sync_warning) {
+        showToast('warning', data.sync_warning)
+      } else {
+        showToast('success', `已成功将 ${data.onboarded_count || repoIds.length} 个代码仓纳管至 CodeBench`)
+      }
+      if (!isSingle) setSelectedRepoIds([])
+      fetchRepos(selectedGroup?.id)
+    } catch (err: any) {
+      showToast('error', err?.message || '纳管同步失败')
+    } finally {
+      if (isSingle) setBusyActionRepoId(null)
+      else setIsBatchProcessing(false)
+    }
+  }
+
+  // 单个/批量取消纳管（软停用 CodeBench 台账）
+  const handleOffboardRepos = async (repoIds: number[]) => {
+    if (repoIds.length === 0) return
+    const linkedModuleCount = repoIds.reduce((sum, id) => {
+      return sum + (linkageMap[String(id)]?.arch_modules?.length || 0)
+    }, 0)
+
+    const ok = await confirm({
+      title: `确定取消纳管选中的 ${repoIds.length} 个代码仓吗？`,
+      content: linkedModuleCount > 0
+        ? `取消纳管后，CodeBench 共享台账中的对应代码仓将被软停用（不会删除历史任务与数据）。注意：当前共有 ${linkedModuleCount} 个架构模块仍绑定在这些代码仓上。`
+        : '取消纳管后，CodeBench 共享台账中的对应代码仓将被软停用（不会删除历史任务与数据），后续可随时重新纳管。',
+      type: 'warning',
+      confirmText: '确认取消纳管',
+    })
+    if (!ok) return
+
+    const isSingle = repoIds.length === 1
+    if (isSingle) setBusyActionRepoId(repoIds[0])
+    else setIsBatchProcessing(true)
+
+    try {
+      const res = await fetch(`${apiBase}/managed-repos/offboard-bench`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ repo_ids: repoIds }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        throw new Error(data.error || '取消纳管失败')
+      }
+      if (data.sync_warning) {
+        showToast('warning', data.sync_warning)
+      } else {
+        showToast('success', `已取消纳管 ${data.offboarded_count || repoIds.length} 个代码仓`)
+      }
+      if (!isSingle) setSelectedRepoIds([])
+      fetchRepos(selectedGroup?.id)
+    } catch (err: any) {
+      showToast('error', err?.message || '取消纳管失败')
+    } finally {
+      if (isSingle) setBusyActionRepoId(null)
+      else setIsBatchProcessing(false)
+    }
+  }
+
+  // 同步失败重试
+  const handleRetrySync = async (repoId: number) => {
+    setBusyActionRepoId(repoId)
+    try {
+      const res = await fetch(`${apiBase}/managed-repos/${repoId}/retry-sync`, {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${token}` },
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        throw new Error(data.error || '重试同步失败')
+      }
+      showToast('success', '已成功同步至 CodeBench 台账')
+      fetchRepos(selectedGroup?.id)
+    } catch (err: any) {
+      showToast('error', err?.message || '重试同步失败')
+      fetchRepos(selectedGroup?.id)
+    } finally {
+      setBusyActionRepoId(null)
+    }
+  }
+
+  // 打开单个编辑元数据抽屉
+  const openEditDrawer = (repo: ManagedRepository) => {
+    const subObj = systemSubsystems.find(s => s.id === repo.subsystem_id)
+    const resolvedProdId = repo.subsystem?.parent_id ?? subObj?.parent_id ?? ''
+    setEditingRepo(repo)
+    setEditProductID(resolvedProdId || '')
+    setEditMemberQuery('')
+    setEditForm({
+      owner_id: repo.owner_id || '',
+      department_id: repo.department_id ?? '',
+      subsystem_id: repo.subsystem_id ?? '',
+      default_branch: repo.default_branch || 'master',
+      language: repo.language || 'C',
+      machine_types: repo.machine_type
+        ? repo.machine_type.split(',').map(s => s.trim()).filter(Boolean)
+        : [],
+      tags: repo.tags || '',
+      related_members: Array.isArray(repo.related_members) ? repo.related_members : [],
+      description: repo.description || '',
+      sync_to_bench: Boolean(repo.sync_to_bench),
+    })
+  }
+
+  const handleSaveEditRepo = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!editingRepo) return
+    setIsSavingEdit(true)
+    try {
+      const res = await fetch(`${apiBase}/managed-repos/${editingRepo.id}`, {
+        method: 'PATCH',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(buildEditRepoPayload(editForm)),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        throw new Error(data.error || '保存元数据失败')
+      }
+      if (data.sync_warning) {
+        showToast('warning', `本地已保存，但同步 CodeBench 失败：${data.sync_warning}`)
+      } else {
+        showToast('success', `代码仓 "${editingRepo.name}" 元数据已更新`)
+      }
+      setEditingRepo(null)
+      fetchRepos(selectedGroup?.id)
+    } catch (err: any) {
+      showToast('error', err?.message || '保存元数据失败')
+    } finally {
+      setIsSavingEdit(false)
+    }
+  }
+
+  const openBatchEditDrawer = () => {
+    setBatchProductID('')
+    setBatchEditForm({
+      enabled: {
+        owner_id: false,
+        department_id: false,
+        subsystem_id: false,
+        default_branch: false,
+        language: false,
+        machine_type: false,
+      },
+      owner_id: '',
+      department_id: '',
+      subsystem_id: '',
+      default_branch: 'master',
+      language: 'C',
+      machine_types: ['SCH'],
+    })
+    setShowBatchEditDrawer(true)
+  }
+
+  const handleSaveBatchEdit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (selectedRepoIds.length === 0) return
+    const hasAnyField = Object.values(batchEditForm.enabled).some(Boolean)
+    if (!hasAnyField) {
+      showToast('error', '请至少勾选一个需要批量修订的字段')
+      return
+    }
+    setIsSavingBatchEdit(true)
+    try {
+      const payload = buildBatchEditPayload(selectedRepoIds, batchEditForm)
+      const res = await fetch(`${apiBase}/managed-repos/batch`, {
+        method: 'PATCH',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        throw new Error(data.error || '批量修订失败')
+      }
+      if (data.sync_warning) {
+        showToast('warning', `批量保存成功，但部分推送 CodeBench 失败：${data.sync_warning}`)
+      } else {
+        showToast('success', `已批量修订 ${selectedRepoIds.length} 个代码仓元数据`)
+      }
+      setShowBatchEditDrawer(false)
+      setSelectedRepoIds([])
+      fetchRepos(selectedGroup?.id)
+    } catch (err: any) {
+      showToast('error', err?.message || '批量修订失败')
+    } finally {
+      setIsSavingBatchEdit(false)
+    }
+  }
+
+  // 在抽屉内快捷绑定或新建架构模块到 CodeBench
+  const handleQuickBindArchModule = async (e: React.FormEvent, benchRepoId: number) => {
+    e.preventDefault()
+    setIsBindingArch(true)
+    try {
+      if (archBindMode === 'existing') {
+        if (!archBindTargetId) {
+          throw new Error('请选择要绑定的架构功能组或模块')
+        }
+        const res = await fetch(`/api/arch-elements/${archBindTargetId}`, {
+          method: 'PATCH',
+          headers: {
+            'Authorization': `Bearer ${token}`,
+            'Content-Type': 'application/json',
+            'X-Portal-Request': 'true',
+          },
+          body: JSON.stringify({
+            repo_id: benchRepoId,
+            subdirectory: archBindSubdir.trim(),
+            build_dir: archBindBuildDir.trim(),
+          }),
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) {
+          throw new Error(data.error || '绑定架构模块失败')
+        }
+        showToast('success', '已成功将架构元素绑定至当前代码仓')
+        setArchBindTargetId('')
+        setArchBindSubdir('')
+        setArchBindBuildDir('')
+      } else {
+        const cleanIdentifier = archNewIdentifier.trim().toUpperCase()
+        if (!/^[A-Z0-9_-]+$/.test(cleanIdentifier)) {
+          throw new Error('模块标识必须由大写英文字母、数字、下划线或连字符组成')
+        }
+        if (!archNewParentId || !archNewNameCn.trim() || !archNewNameEn.trim()) {
+          throw new Error('请填写父级节点与模块中英文名称')
+        }
+        const res = await fetch('/api/arch-elements', {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${token}`,
+            'Content-Type': 'application/json',
+            'X-Portal-Request': 'true',
+          },
+          body: JSON.stringify({
+            identifier: cleanIdentifier,
+            name_cn: archNewNameCn.trim(),
+            name_en: archNewNameEn.trim(),
+            type: 'module',
+            parent_id: Number(archNewParentId),
+            repo_id: benchRepoId,
+            fd_code: archNewFdCode.trim().toUpperCase(),
+            subdirectory: archBindSubdir.trim(),
+            build_dir: archBindBuildDir.trim(),
+          }),
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) {
+          throw new Error(data.error || '创建并绑定架构模块失败')
+        }
+        showToast('success', `已创建模块 "${cleanIdentifier}" 并绑定至当前代码仓`)
+        setArchNewIdentifier('')
+        setArchNewNameCn('')
+        setArchNewNameEn('')
+        setArchNewFdCode('')
+        setArchBindSubdir('')
+        setArchBindBuildDir('')
+      }
+      fetchLinkageSummary()
+      fetchArchElementsForDrawer()
+    } catch (err: any) {
+      showToast('error', err?.message || '架构绑定操作失败')
+    } finally {
+      setIsBindingArch(false)
+    }
   }
 
   // Sync Group subgroups & repos from remote CodeHub
@@ -666,6 +1178,7 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
       description: newRepoDescription,
       default_branch: newRepoDefaultBranch,
       target_branch: newRepoDefaultBranch,
+      sync_to_bench: newRepoSyncToBench,
       reason: newRepoDescription || '申请新建被管代码仓'
     }
 
@@ -770,24 +1283,6 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
     .catch(err => showToast('error', err.message))
   }
 
-  // Load ACL local configuration
-  const fetchAcls = (_targetType: 'group' | 'repository', _targetId: number) => {
-    // 模拟从 ManagedMemberAccess 中拉取列表并缓存展现
-    // 在真实应用中，这会对应 GET /api/managed-acl?target_type=...&target_id=...
-    // 这里做基础 Mock 展示
-    setAcls([
-      { id: 1, principal_type: 'user', principal_name: '架构师B (arch-b)', access_level: 50, sync_status: 'synced', updated_at: '2026-07-17 12:00' },
-      { id: 2, principal_type: 'user_group', principal_name: '研发一部前端组 (fe-group)', access_level: 30, sync_status: 'synced', updated_at: '2026-07-17 14:30' },
-      { id: 3, principal_type: 'user', principal_name: '开发者C (dev-c)', access_level: 30, sync_status: 'synced', updated_at: '2026-07-17 15:10' }
-    ])
-  }
-
-  const handleOpenAclManager = (type: 'group' | 'repository', targetId: number) => {
-    setAclTargetType(type)
-    setAclTargetID(targetId)
-    fetchAcls(type, targetId)
-  }
-
   // Filters group list based on search and sort as a tree DFS
   const filteredGroups = sortGroupsAsTree(
     groups.filter(g => 
@@ -797,8 +1292,17 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
     )
   )
 
-  // Filters repos list based on search and Product -> Subsystem cascading filters
+  // 统计当前组（含子组）与归档开关范围下的三端联动指标
+  const linkageStats = useMemo(
+    () => computeManagedRepoLinkageStats(repos, linkageMap),
+    [repos, linkageMap],
+  )
+
+  // Filters repos list based on search, Product -> Subsystem cascading filters, and top linkage filter
   const filteredRepos = repos.filter(r => {
+    if (!matchesLinkageFilter(r, linkageMap[String(r.id)], linkageFilter)) {
+      return false
+    }
     if (filterSubsystemID) {
       if (String(r.subsystem_id || '') !== filterSubsystemID) return false
     } else if (filterProductID) {
@@ -1033,7 +1537,7 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
 
         {/* Repository Table */}
         <div className="code-card flex-1 flex-col overflow-hidden" style={{ padding: 24 }}>
-          <div className="flex-between" style={{ marginBottom: 20, gap: 12, flexWrap: 'wrap' }}>
+          <div className="flex-between" style={{ marginBottom: 14, gap: 12, flexWrap: 'wrap' }}>
             <h3 className="text-primary" style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>被管仓明细</h3>
             <div className="flex-center gap-md" style={{ flexWrap: 'wrap' }}>
               <select
@@ -1097,11 +1601,103 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
             </div>
           </div>
 
+          {/* 顶部三端联动 KPI 筛选条 */}
+          <div className="code-mrepo-kpi-bar">
+            {([
+              { key: 'all', label: '全部', count: linkageStats.total, variant: '' },
+              { key: 'linked_bench', label: '已纳管 Bench', count: linkageStats.linked_bench, variant: 'success' },
+              { key: 'unlinked_bench', label: '未纳管', count: linkageStats.unlinked_bench, variant: '' },
+              { key: 'linked_arch', label: '已绑架构', count: linkageStats.linked_arch, variant: 'success' },
+              { key: 'unlinked_arch', label: '未关联架构', count: linkageStats.unlinked_arch, variant: '' },
+              { key: 'sync_failed', label: '同步失败', count: linkageStats.sync_failed, variant: 'danger' },
+              { key: 'archived_warning', label: '归档预警', count: linkageStats.archived_still_active, variant: 'warning' },
+            ] as Array<{ key: LinkageFilterKey; label: string; count: number; variant: string }>).map(chip => {
+              const isActive = linkageFilter === chip.key
+              const variantClass = chip.variant ? ` code-mrepo-kpi-chip--${chip.variant}` : ''
+              return (
+                <button
+                  key={chip.key}
+                  type="button"
+                  onClick={() => {
+                    setLinkageFilter(chip.key)
+                    setCurrentPage(1)
+                  }}
+                  className={`code-mrepo-kpi-chip${variantClass}${isActive ? ' code-mrepo-kpi-chip--active' : ''}`}
+                >
+                  <span>{chip.label}</span>
+                  <span className="code-mrepo-kpi-count">{chip.count}</span>
+                </button>
+              )
+            })}
+          </div>
+
+          {/* 批量操作工具条 */}
+          {isAdmin && selectedRepoIds.length > 0 && (
+            <div className="code-mrepo-batch-bar">
+              <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--color-text-primary)' }}>
+                已勾选 <span style={{ color: 'var(--color-primary)' }}>{selectedRepoIds.length}</span> 个代码仓
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  disabled={isBatchProcessing}
+                  onClick={() => handleOnboardRepos(selectedRepoIds)}
+                  className="btn btn-primary btn-small"
+                >
+                  <CheckCircle2 size={13} /> 批量纳管至 Bench
+                </button>
+                <button
+                  type="button"
+                  disabled={isBatchProcessing}
+                  onClick={() => handleOffboardRepos(selectedRepoIds)}
+                  className="btn btn-secondary btn-small"
+                >
+                  <AlertTriangle size={13} /> 批量取消纳管
+                </button>
+                <button
+                  type="button"
+                  disabled={isBatchProcessing}
+                  onClick={openBatchEditDrawer}
+                  className="btn btn-secondary btn-small"
+                >
+                  <Edit3 size={13} /> 批量编辑元数据
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedRepoIds([])}
+                  className="btn btn-secondary btn-small"
+                >
+                  清空选择
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="flex-1 overflow-y-auto">
             <table className="code-table">
               <thead>
                 <tr>
-                  <th style={{ width: 80 }}>仓库 ID</th>
+                  {isAdmin && (
+                    <th style={{ width: 36, textAlign: 'center' }}>
+                      <input
+                        type="checkbox"
+                        checked={
+                          paginatedRepos.length > 0 &&
+                          paginatedRepos.every(r => selectedRepoIds.includes(r.id))
+                        }
+                        onChange={(e) => {
+                          const pageIds = paginatedRepos.map(r => r.id)
+                          if (e.target.checked) {
+                            setSelectedRepoIds(prev => Array.from(new Set([...prev, ...pageIds])).slice(0, 200))
+                          } else {
+                            setSelectedRepoIds(prev => prev.filter(id => !pageIds.includes(id)))
+                          }
+                        }}
+                        aria-label="全选当前页"
+                      />
+                    </th>
+                  )}
+                  <th style={{ width: 70 }}>仓库 ID</th>
                   <th 
                     onClick={() => handleSort('name')} 
                     className="cursor-pointer"
@@ -1110,6 +1706,8 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
                     仓库名称 {sortField === 'name' ? (sortOrder === 'asc' ? '↑' : '↓') : '↕'}
                   </th>
                   <th>所属嵌套组</th>
+                  <th>Bench 纳管态</th>
+                  <th>架构关联</th>
                   <th 
                     onClick={() => handleSort('branch_count')} 
                     className="cursor-pointer"
@@ -1131,14 +1729,36 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
                 {paginatedRepos.length === 0 ? (
                   <EmptyState
                     inTable
-                    colSpan={6}
+                    colSpan={isAdmin ? 9 : 8}
                     icon={<AlertCircle size={32} />}
                     title="未发现符合条件的被管代码仓"
                     description="您可以尝试切换搜索词或调整左侧分组"
                   />
                 ) : (
-                  paginatedRepos.map(r => (
+                  paginatedRepos.map(r => {
+                    const linkage = linkageMap[String(r.id)]
+                    const benchRepo = linkage?.bench_repo || null
+                    const archModules = linkage?.arch_modules || []
+                    const isChecked = selectedRepoIds.includes(r.id)
+                    const isRowBusy = busyActionRepoId === r.id
+                    return (
                     <tr key={r.id} style={{ opacity: r.is_archived ? 0.65 : 1 }}>
+                      {isAdmin && (
+                        <td style={{ textAlign: 'center' }}>
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setSelectedRepoIds(prev => (prev.includes(r.id) ? prev : [...prev, r.id].slice(0, 200)))
+                              } else {
+                                setSelectedRepoIds(prev => prev.filter(id => id !== r.id))
+                              }
+                            }}
+                            aria-label={`选择仓库 ${r.name}`}
+                          />
+                        </td>
+                      )}
                       <td className="text-secondary">{r.id}</td>
                       <td style={{ padding: '14px 8px', fontWeight: 600 }}>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -1209,6 +1829,129 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
                         </span>
                       </td>
                       <td style={{ padding: '14px 8px' }}>
+                        <div className="code-mrepo-cell-stack">
+                          {r.bench_sync_status === 'failed' ? (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                              <span
+                                className="code-mrepo-pill code-mrepo-pill--danger"
+                                title={r.bench_sync_error || '推送至 CodeBench 失败'}
+                              >
+                                <AlertTriangle size={11} /> 同步失败
+                              </span>
+                              {isAdmin && (
+                                <button
+                                  type="button"
+                                  disabled={isRowBusy}
+                                  onClick={() => handleRetrySync(r.id)}
+                                  className="code-mrepo-inline-action"
+                                >
+                                  <RotateCcw size={11} /> 重试
+                                </button>
+                              )}
+                            </div>
+                          ) : benchRepo ? (
+                            <>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                {isEmbedded ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => navigate(`/admin/teams/repositories?repo_id=${benchRepo.id}`)}
+                                    className="code-mrepo-pill code-mrepo-pill--success"
+                                    style={{ cursor: 'pointer' }}
+                                    title={`在 CodeBench 代码仓台账中查看 #${benchRepo.id}`}
+                                  >
+                                    <CheckCircle2 size={11} /> 已纳管 ↗
+                                  </button>
+                                ) : (
+                                  <span className="code-mrepo-pill code-mrepo-pill--success">
+                                    <CheckCircle2 size={11} /> 已纳管
+                                  </span>
+                                )}
+                                {!benchRepo.is_active && (
+                                  <span className="code-mrepo-pill code-mrepo-pill--muted">台账已停用</span>
+                                )}
+                              </div>
+                              {linkage?.metadata_drift && (
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                                  <span className="code-mrepo-pill code-mrepo-pill--warning" title="上游元数据与 CodeBench 台账存在差异">
+                                    元数据漂移
+                                  </span>
+                                  {isAdmin && (
+                                    <button
+                                      type="button"
+                                      disabled={isRowBusy}
+                                      onClick={() => handleRetrySync(r.id)}
+                                      className="code-mrepo-inline-action"
+                                      title="重新对齐至 CodeBench"
+                                    >
+                                      同步
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                              {r.is_archived && benchRepo.is_active && (
+                                <span className="code-mrepo-pill code-mrepo-pill--warning" title="托管平台已归档，但 CodeBench 仍处于活跃状态">
+                                  归档仍活跃
+                                </span>
+                              )}
+                            </>
+                          ) : r.sync_to_bench ? (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                              <span className="code-mrepo-pill code-mrepo-pill--warning">待同步</span>
+                              {isAdmin && (
+                                <button
+                                  type="button"
+                                  disabled={isRowBusy}
+                                  onClick={() => handleRetrySync(r.id)}
+                                  className="code-mrepo-inline-action"
+                                >
+                                  <RotateCcw size={11} /> 同步
+                                </button>
+                              )}
+                            </div>
+                          ) : (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                              <span className="code-mrepo-pill code-mrepo-pill--muted">未纳管</span>
+                              {isAdmin && (
+                                <button
+                                  type="button"
+                                  disabled={isRowBusy}
+                                  onClick={() => handleOnboardRepos([r.id])}
+                                  className="code-mrepo-inline-action"
+                                >
+                                  纳管
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </td>
+                      <td style={{ padding: '14px 8px' }}>
+                        <div className="code-mrepo-cell-stack">
+                          {archModules.length > 0 ? (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenControlDrawer(r, 'links')}
+                              className="code-mrepo-pill code-mrepo-pill--primary"
+                              style={{ cursor: 'pointer' }}
+                              title={archModules.map(m => m.full_path).join('\n')}
+                            >
+                              <Layers size={11} /> 已绑 {archModules.length} 模块
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenControlDrawer(r, 'links')}
+                              className="code-mrepo-pill code-mrepo-pill--muted"
+                              style={{ cursor: 'pointer' }}
+                              title="点击查看台账与绑定架构模块"
+                            >
+                              未绑模块
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                      <td style={{ padding: '14px 8px' }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                           <span className="badge badge-secondary" title="分支总数" style={{ padding: '2px 6px', borderRadius: 4, background: 'rgba(255, 255, 255, 0.08)', color: 'var(--text-main)', fontWeight: 600 }}>
                             共 {r.branch_count || 0}
@@ -1234,14 +1977,19 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
 
                       <td style={{ padding: '14px 8px', textAlign: 'right' }}>
                         <div style={{ display: 'inline-flex', gap: 8 }}>
-                          <button onClick={() => {
-                            setActiveRepo(r)
-                            fetchBranchAudits(r.id)
-                            handleOpenAclManager('repository', r.id)
-                            setActiveTab('branches')
-                          }} className="btn btn-secondary btn-small" title="查看仓库管控大盘与分支审计看板">
+                          <button onClick={() => handleOpenControlDrawer(r, 'branches')} className="btn btn-secondary btn-small" title="查看仓库管控大盘、分支审计与台账架构">
                             <GitBranch size={13} /> 管控
                           </button>
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => openEditDrawer(r)}
+                              className="btn btn-secondary btn-small"
+                              title="编辑仓库元数据（单向同步至 CodeBench）"
+                            >
+                              <Edit3 size={13} /> 编辑
+                            </button>
+                          )}
                           <button 
                             disabled={isAuditing || r.is_archived}
                             onClick={() => handleTriggerAudit(r.id)} 
@@ -1264,7 +2012,7 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
                       </td>
 
                     </tr>
-                  ))
+                  )})
                 )}
               </tbody>
             </table>
@@ -1282,7 +2030,7 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
       {/* Branch Audit & ACL Sidebar Modal/Drawer */}
       <Drawer
         open={!!activeRepo}
-        onClose={() => setActiveRepo(null)}
+        onClose={handleCloseControlDrawer}
         width="min(1040px, 94vw)"
         showCloseButton={false}
         bodyStyle={{ padding: 32, gap: 24, display: 'flex', flexDirection: 'column' }}
@@ -1321,7 +2069,8 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
                 </h2>
               </div>
               <button 
-                onClick={() => setActiveRepo(null)} 
+                type="button"
+                onClick={handleCloseControlDrawer} 
                 className="btn btn-secondary btn-small" 
                 style={{ padding: '6px', borderRadius: '50%', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
                 title="关闭管控大盘 (或点击背景区域)"
@@ -1368,6 +2117,7 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
                 <GitBranch size={14} /> 分支审计 (Audits)
               </button>
               <button 
+                type="button"
                 onClick={() => setActiveTab('acl')}
                 style={{
                   padding: '6px 14px',
@@ -1385,6 +2135,26 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
                 }}
               >
                 <Users size={14} /> 权限同步 (ACLs)
+              </button>
+              <button 
+                type="button"
+                onClick={() => setActiveTab('links')}
+                style={{
+                  padding: '6px 14px',
+                  borderRadius: 6,
+                  border: '1px solid',
+                  borderColor: activeTab === 'links' ? 'var(--border-color)' : 'transparent',
+                  background: activeTab === 'links' ? 'var(--bg-primary)' : 'transparent',
+                  color: activeTab === 'links' ? 'var(--text-main)' : 'var(--text-secondary)',
+                  fontWeight: activeTab === 'links' ? 600 : 400,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  fontSize: 13
+                }}
+              >
+                <Link2 size={14} /> 台账与架构 ({linkageMap[String(activeRepo.id)]?.arch_modules?.length || 0})
               </button>
             </div>
 
@@ -1639,6 +2409,337 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
                 </div>
               </div>
             )}
+
+            {/* TAB 3: CodeBench 台账与架构关联 */}
+            {activeTab === 'links' && (() => {
+              const linkage = linkageMap[String(activeRepo.id)]
+              const benchRepo = linkage?.bench_repo || null
+              const archModules = linkage?.arch_modules || []
+              const bindableArchNodes = archElements.filter(el => el.type === 'group' || el.type === 'module')
+              const parentCandidates = archElements.filter(el => el.type === 'subsystem' || el.type === 'group')
+
+              return (
+                <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 16 }}>
+                  {/* 区块 A：CodeBench 纳管状态与操作 */}
+                  <div className="code-mrepo-drawer-card">
+                    <div className="code-mrepo-drawer-card-header">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <strong style={{ fontSize: 14, color: 'var(--color-text-primary)' }}>CodeBench 共享台账</strong>
+                        {activeRepo.bench_sync_status === 'failed' ? (
+                          <span className="code-mrepo-pill code-mrepo-pill--danger">同步失败</span>
+                        ) : benchRepo ? (
+                          <span className="code-mrepo-pill code-mrepo-pill--success">
+                            {benchRepo.is_active ? '已纳管（活跃）' : '已纳管（台账已停用）'}
+                          </span>
+                        ) : (
+                          <span className="code-mrepo-pill code-mrepo-pill--muted">未纳管</span>
+                        )}
+                        {linkage?.metadata_drift && (
+                          <span className="code-mrepo-pill code-mrepo-pill--warning">检测到元数据漂移</span>
+                        )}
+                      </div>
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                        {isEmbedded && benchRepo && (
+                          <button
+                            type="button"
+                            onClick={() => navigate(`/admin/teams/repositories?repo_id=${benchRepo.id}`)}
+                            className="btn btn-primary btn-small"
+                          >
+                            在 CodeBench 台账查看 <ExternalLink size={12} />
+                          </button>
+                        )}
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => openEditDrawer(activeRepo)}
+                            className="btn btn-secondary btn-small"
+                          >
+                            <Edit3 size={12} /> 编辑元数据
+                          </button>
+                        )}
+                        {isAdmin && (!benchRepo || activeRepo.bench_sync_status === 'failed' || linkage?.metadata_drift) && (
+                          <button
+                            type="button"
+                            disabled={busyActionRepoId === activeRepo.id}
+                            onClick={() => activeRepo.sync_to_bench ? handleRetrySync(activeRepo.id) : handleOnboardRepos([activeRepo.id])}
+                            className="btn btn-secondary btn-small"
+                          >
+                            <RotateCcw size={12} /> {activeRepo.sync_to_bench ? '重试同步' : '立即纳管'}
+                          </button>
+                        )}
+                        {isAdmin && activeRepo.sync_to_bench && (
+                          <button
+                            type="button"
+                            disabled={busyActionRepoId === activeRepo.id}
+                            onClick={() => handleOffboardRepos([activeRepo.id])}
+                            className="btn btn-danger btn-small"
+                          >
+                            取消纳管
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="code-mrepo-meta-grid">
+                      <div>
+                        <span className="code-mrepo-meta-label">单向同步开关</span>
+                        <span className="code-mrepo-meta-value">{activeRepo.sync_to_bench ? '已开启' : '未开启'}</span>
+                      </div>
+                      <div>
+                        <span className="code-mrepo-meta-label">Bench 仓库 ID / 匹配方式</span>
+                        <span className="code-mrepo-meta-value">
+                          {benchRepo ? `#${benchRepo.id} (${linkage?.match_type || 'project_id'})` : '-'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="code-mrepo-meta-label">最近同步时间</span>
+                        <span className="code-mrepo-meta-value">
+                          {activeRepo.bench_synced_at ? formatLastCommitTime(activeRepo.bench_synced_at) : '-'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="code-mrepo-meta-label">归属子系统标识</span>
+                        <span className="code-mrepo-meta-value">
+                          {benchRepo?.service_group || activeRepo.subsystem?.identifier || '-'}
+                        </span>
+                      </div>
+                    </div>
+
+                    {activeRepo.bench_sync_error && (
+                      <div className="code-mrepo-pill code-mrepo-pill--danger" style={{ alignSelf: 'flex-start' }}>
+                        最近错误: {activeRepo.bench_sync_error}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 区块 B：已绑定的架构模块 */}
+                  <div className="code-mrepo-drawer-card">
+                    <div className="code-mrepo-drawer-card-header">
+                      <strong style={{ fontSize: 14, color: 'var(--color-text-primary)' }}>
+                        已关联架构元素 ({archModules.length})
+                      </strong>
+                      {isEmbedded && (
+                        <button
+                          type="button"
+                          onClick={() => navigate('/admin/teams/architecture')}
+                          className="btn btn-secondary btn-small"
+                        >
+                          <Layers size={12} /> 前往架构元素树
+                        </button>
+                      )}
+                    </div>
+
+                    {archModules.length === 0 ? (
+                      <div style={{ fontSize: 13, color: 'var(--color-text-secondary)', padding: '8px 0' }}>
+                        当前代码仓尚未绑定任何架构功能组或模块。
+                      </div>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                        {archModules.map(m => (
+                          <div key={m.id} className="code-mrepo-module-item">
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                <span style={{ fontWeight: 600, fontSize: 13, color: 'var(--color-text-primary)' }}>
+                                  {m.full_path}
+                                </span>
+                                <span className="code-mrepo-pill code-mrepo-pill--primary">
+                                  {m.type === 'group' ? '功能组' : '功能模块'}
+                                </span>
+                                {m.fd_code && (
+                                  <span className="code-mrepo-pill code-mrepo-pill--muted">{m.fd_code}</span>
+                                )}
+                              </div>
+                              <div style={{ fontSize: 11, color: 'var(--color-text-secondary)', display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+                                <span>标识: {m.identifier}</span>
+                                {m.subdirectory && <span>子目录: {m.subdirectory}</span>}
+                                {m.build_dir && <span>构建目录: {m.build_dir}</span>}
+                              </div>
+                            </div>
+                            {isEmbedded && (
+                              <button
+                                type="button"
+                                onClick={() => navigate(`/admin/teams/architecture?element_id=${m.id}`)}
+                                className="btn btn-secondary btn-small"
+                              >
+                                定位架构树 <ExternalLink size={12} />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 区块 C：快捷绑定架构模块（仅门户嵌入且具备 bench_admin/super_admin 权限且已纳管 Bench） */}
+                  <div className="code-mrepo-drawer-card">
+                    <div className="code-mrepo-drawer-card-header">
+                      <strong style={{ fontSize: 14, color: 'var(--color-text-primary)' }}>快捷绑定架构模块</strong>
+                      {isEmbedded && canManageArch && benchRepo && (
+                        <div style={{ display: 'flex', gap: 6 }}>
+                          <button
+                            type="button"
+                            onClick={() => setArchBindMode('existing')}
+                            className={`btn btn-small ${archBindMode === 'existing' ? 'btn-primary' : 'btn-secondary'}`}
+                          >
+                            绑定已有节点
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setArchBindMode('create')
+                              if (!archNewParentId && activeRepo.subsystem_id) {
+                                setArchNewParentId(activeRepo.subsystem_id)
+                              }
+                            }}
+                            className={`btn btn-small ${archBindMode === 'create' ? 'btn-primary' : 'btn-secondary'}`}
+                          >
+                            新建模块并绑定
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {!isEmbedded ? (
+                      <div style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>
+                        当前为独立运行模式，请在 CodeBench 门户中打开以快捷维护架构模块绑定。
+                      </div>
+                    ) : !benchRepo ? (
+                      <div style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>
+                        请先将该代码仓纳管至 CodeBench 台账，然后即可在此直接绑定架构功能组或模块。
+                      </div>
+                    ) : !canManageArch ? (
+                      <div style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>
+                        当前账号无 CodeBench 架构维护权限（需 bench_admin 或 super_admin），仅支持只读查看与跳转架构树。
+                      </div>
+                    ) : (
+                      <form
+                        onSubmit={(e) => handleQuickBindArchModule(e, benchRepo.id)}
+                        style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
+                      >
+                        {archBindMode === 'existing' ? (
+                          <div className="code-mrepo-field-group">
+                            <label className="code-mrepo-field-label">选择功能组或功能模块 *</label>
+                            <select
+                              required
+                              value={archBindTargetId}
+                              onChange={(e) => {
+                                const val = e.target.value ? Number(e.target.value) : ''
+                                setArchBindTargetId(val)
+                                const found = bindableArchNodes.find(n => n.id === val)
+                                if (found) {
+                                  setArchBindSubdir(found.subdirectory || '')
+                                  setArchBindBuildDir(found.build_dir || '')
+                                }
+                              }}
+                              className="code-select w-full"
+                            >
+                              <option value="">请选择架构元素（功能组 / 功能模块）...</option>
+                              {bindableArchNodes.map(n => (
+                                <option key={n.id} value={n.id}>
+                                  {n.name_cn} [{n.identifier}] ({n.type === 'group' ? '功能组' : '功能模块'})
+                                  {n.repo_id ? (n.repo_id === benchRepo.id ? ' [已绑本仓]' : ' [已绑其他仓]') : ' [未绑仓]'}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        ) : (
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                            <div className="code-mrepo-field-group">
+                              <label className="code-mrepo-field-label">父级节点（子系统/功能组） *</label>
+                              <select
+                                required
+                                value={archNewParentId}
+                                onChange={(e) => setArchNewParentId(e.target.value ? Number(e.target.value) : '')}
+                                className="code-select w-full"
+                              >
+                                <option value="">请选择父级节点...</option>
+                                {parentCandidates.map(p => (
+                                  <option key={p.id} value={p.id}>
+                                    {p.name_cn} [{p.identifier}] ({p.type === 'subsystem' ? '子系统' : '功能组'})
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div className="code-mrepo-field-group">
+                              <label className="code-mrepo-field-label">模块标识 (Identifier) *</label>
+                              <input
+                                required
+                                type="text"
+                                placeholder="如 MOD_AUTH"
+                                value={archNewIdentifier}
+                                onChange={(e) => setArchNewIdentifier(e.target.value)}
+                                className="code-input w-full"
+                              />
+                            </div>
+                            <div className="code-mrepo-field-group">
+                              <label className="code-mrepo-field-label">中文名称 *</label>
+                              <input
+                                required
+                                type="text"
+                                placeholder="如 认证模块"
+                                value={archNewNameCn}
+                                onChange={(e) => setArchNewNameCn(e.target.value)}
+                                className="code-input w-full"
+                              />
+                            </div>
+                            <div className="code-mrepo-field-group">
+                              <label className="code-mrepo-field-label">英文名称 *</label>
+                              <input
+                                required
+                                type="text"
+                                placeholder="如 Auth Module"
+                                value={archNewNameEn}
+                                onChange={(e) => setArchNewNameEn(e.target.value)}
+                                className="code-input w-full"
+                              />
+                            </div>
+                            <div className="code-mrepo-field-group">
+                              <label className="code-mrepo-field-label">所属 FD（可选，如 FD0102）</label>
+                              <input
+                                type="text"
+                                placeholder="FD0102"
+                                value={archNewFdCode}
+                                onChange={(e) => setArchNewFdCode(e.target.value)}
+                                className="code-input w-full"
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                          <div className="code-mrepo-field-group">
+                            <label className="code-mrepo-field-label">代码子目录（可选）</label>
+                            <input
+                              type="text"
+                              placeholder="如 src/auth"
+                              value={archBindSubdir}
+                              onChange={(e) => setArchBindSubdir(e.target.value)}
+                              className="code-input w-full"
+                            />
+                          </div>
+                          <div className="code-mrepo-field-group">
+                            <label className="code-mrepo-field-label">构建目录（可选）</label>
+                            <input
+                              type="text"
+                              placeholder="如 build/auth"
+                              value={archBindBuildDir}
+                              onChange={(e) => setArchBindBuildDir(e.target.value)}
+                              className="code-input w-full"
+                            />
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                          <button type="submit" disabled={isBindingArch} className="btn btn-primary btn-small">
+                            {isBindingArch ? '提交中...' : archBindMode === 'existing' ? '确认绑定' : '创建并绑定'}
+                          </button>
+                        </div>
+                      </form>
+                    )}
+                  </div>
+                </div>
+              )
+            })()}
           </>
         )}
       </Drawer>
@@ -1810,7 +2911,7 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
                 </div>
 
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, position: 'relative' }}>
+                  <div ref={ownerPickerRef} style={{ display: 'flex', flexDirection: 'column', gap: 6, position: 'relative' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                       <label style={{ fontSize: 12, fontWeight: 600 }}>责任人 <span style={{ color: '#ef4444' }}>*</span></label>
                       {currentUser && (
@@ -1898,27 +2999,7 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
                     </div>
 
                     {showOwnerDropdown && (
-                      <>
-                        <div 
-                          style={{ position: 'fixed', inset: 0, zIndex: 200 }} 
-                          onClick={() => setShowOwnerDropdown(false)} 
-                        />
-                        <div
-                          style={{
-                            position: 'absolute',
-                            top: '100%',
-                            left: 0,
-                            right: 0,
-                            zIndex: 201,
-                            maxHeight: 240,
-                            overflowY: 'auto',
-                            background: 'var(--bg-card, #1e293b)',
-                            border: '1px solid var(--border-color)',
-                            borderRadius: 8,
-                            boxShadow: '0 8px 24px rgba(0,0,0,0.3)',
-                            marginTop: 4
-                          }}
-                        >
+                        <div className="code-mrepo-dropdown">
                           {currentUser && (!ownerSearchQuery || currentUser.name?.includes(ownerSearchQuery) || (currentUser.email && currentUser.email.includes(ownerSearchQuery))) && (
                             <div
                               onClick={() => {
@@ -2013,7 +3094,6 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
                             </div>
                           )}
                         </div>
-                      </>
                     )}
                   </div>
 
@@ -2164,6 +3244,26 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
                     style={{ padding: '8px 12px', background: 'var(--bg-primary)', border: '1px solid var(--border-color)', borderRadius: 6, color: 'var(--text-main)', resize: 'vertical' }}
                   />
                 </div>
+
+                <label
+                  className="code-mrepo-drawer-card"
+                  style={{ flexDirection: 'row', alignItems: 'center', gap: 10, padding: '10px 14px', cursor: 'pointer' }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={newRepoSyncToBench}
+                    onChange={(e) => setNewRepoSyncToBench(e.target.checked)}
+                    style={{ width: 'auto', cursor: 'pointer' }}
+                  />
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--color-text-primary)' }}>
+                      审批核准后自动同步纳管至 CodeBench 共享台账
+                    </span>
+                    <span style={{ fontSize: 11, color: 'var(--color-text-secondary)' }}>
+                      推荐开启：同步后可直接关联四级架构模块并参与安全/架构分析
+                    </span>
+                  </div>
+                </label>
               </div>
 
               {/* Drawer Footer */}
@@ -2313,6 +3413,513 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({ isAdmin = true, apiB
           </div>
         </form>
       </Modal>
+
+      {/* DRAWER: Single Edit Repo Metadata */}
+      <Drawer
+        open={!!editingRepo}
+        onClose={() => setEditingRepo(null)}
+        title={editingRepo ? `编辑代码仓元数据：${editingRepo.name}` : '编辑代码仓元数据'}
+        subtitle="以被管仓为权威事实源，开启纳管后保存即单向推送至 CodeBench"
+        width="min(680px, 92vw)"
+        footer={
+          <div style={{ display: 'flex', gap: 12, justifyContent: 'flex-end', width: '100%' }}>
+            <button
+              type="button"
+              onClick={() => setEditingRepo(null)}
+              disabled={isSavingEdit}
+              className="btn btn-secondary"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              form="managed-repo-edit-form"
+              disabled={isSavingEdit}
+              className="btn btn-primary"
+            >
+              {isSavingEdit ? '保存并同步中...' : '保存并同步'}
+            </button>
+          </div>
+        }
+      >
+        {editingRepo && (
+          <form
+            id="managed-repo-edit-form"
+            onSubmit={handleSaveEditRepo}
+            style={{ display: 'flex', flexDirection: 'column', gap: 16 }}
+          >
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <div className="code-mrepo-field-group">
+                <label className="code-mrepo-field-label">项目责任人 *</label>
+                <select
+                  required
+                  value={editForm.owner_id}
+                  onChange={(e) => setEditForm(prev => ({ ...prev, owner_id: e.target.value ? Number(e.target.value) : '' }))}
+                  className="code-select w-full"
+                >
+                  <option value="">请选择责任人...</option>
+                  {systemUsers.map(u => (
+                    <option key={u.id} value={u.id}>
+                      {u.name} ({u.employee_id || u.username || u.id})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="code-mrepo-field-group">
+                <label className="code-mrepo-field-label">所属部门</label>
+                <DepartmentTreeSelect
+                  departments={systemDepartments}
+                  value={editForm.department_id === '' ? null : editForm.department_id}
+                  onChange={(val) => setEditForm(prev => ({ ...prev, department_id: val ?? '' }))}
+                  placeholder="未分配部门（清空将同步清除）"
+                  allowClear
+                />
+              </div>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <div className="code-mrepo-field-group">
+                <label className="code-mrepo-field-label">归属产品 / 系统</label>
+                <select
+                  value={editProductID}
+                  onChange={(e) => {
+                    const nextProd = e.target.value ? Number(e.target.value) : ''
+                    setEditProductID(nextProd)
+                    if (nextProd !== '' && editForm.subsystem_id !== '') {
+                      const curSub = systemSubsystems.find(s => s.id === Number(editForm.subsystem_id))
+                      if (curSub && curSub.parent_id !== nextProd) {
+                        setEditForm(prev => ({ ...prev, subsystem_id: '' }))
+                      }
+                    }
+                  }}
+                  className="code-select w-full"
+                >
+                  <option value="">全部产品/系统</option>
+                  {systemProducts.map(p => (
+                    <option key={p.id} value={p.id}>{p.name}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="code-mrepo-field-group">
+                <label className="code-mrepo-field-label">归属子系统</label>
+                <select
+                  value={editForm.subsystem_id}
+                  onChange={(e) => {
+                    const nextSubId = e.target.value ? Number(e.target.value) : ''
+                    setEditForm(prev => ({ ...prev, subsystem_id: nextSubId }))
+                    if (nextSubId !== '') {
+                      const subObj = systemSubsystems.find(s => s.id === nextSubId)
+                      if (subObj?.parent_id && editProductID === '') {
+                        setEditProductID(subObj.parent_id)
+                      }
+                    }
+                  }}
+                  className="code-select w-full"
+                >
+                  <option value="">未绑定子系统（清空将同步清除）</option>
+                  {systemSubsystems
+                    .filter(s => !editProductID || s.parent_id === editProductID)
+                    .map(s => (
+                      <option key={s.id} value={s.id}>
+                        {!editProductID && s.product_name ? `[${s.product_name}] ${s.name}` : s.name}
+                      </option>
+                    ))}
+                </select>
+              </div>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <div className="code-mrepo-field-group">
+                <label className="code-mrepo-field-label">主干分支 (Default Branch) *</label>
+                <input
+                  required
+                  type="text"
+                  value={editForm.default_branch}
+                  onChange={(e) => setEditForm(prev => ({ ...prev, default_branch: e.target.value }))}
+                  placeholder="例如 master 或 main"
+                  className="code-input w-full"
+                />
+              </div>
+
+              <div className="code-mrepo-field-group">
+                <label className="code-mrepo-field-label">主要编程语言</label>
+                <select
+                  value={editForm.language}
+                  onChange={(e) => setEditForm(prev => ({ ...prev, language: e.target.value }))}
+                  className="code-select w-full"
+                >
+                  {['C', 'C++', 'Python', 'Java', 'Shell/Bash', 'Go', 'Rust', 'TypeScript', '其它'].map(lang => (
+                    <option key={lang} value={lang}>{lang}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="code-mrepo-field-group">
+              <label className="code-mrepo-field-label">设备 / 架构分类（多选）</label>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, padding: '8px 12px', borderRadius: 6, border: '1px solid var(--color-border-primary)', background: 'var(--color-bg-app)' }}>
+                {[
+                  { code: 'SCH', label: '上位机' },
+                  { code: 'LCH', label: '下位机' },
+                  { code: 'DHH', label: '数据机' },
+                  { code: 'OTHER', label: '其它' },
+                ].map(({ code, label }) => {
+                  const checked = editForm.machine_types.includes(code)
+                  return (
+                    <label key={code} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, cursor: 'pointer', margin: 0 }}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          setEditForm(prev => ({
+                            ...prev,
+                            machine_types: e.target.checked
+                              ? [...prev.machine_types, code]
+                              : prev.machine_types.filter(t => t !== code),
+                          }))
+                        }}
+                      />
+                      <span>{label}</span>
+                    </label>
+                  )
+                })}
+              </div>
+            </div>
+
+            <div className="code-mrepo-field-group">
+              <label className="code-mrepo-field-label">TAG（英文逗号隔开）</label>
+              <input
+                type="text"
+                value={editForm.tags}
+                onChange={(e) => setEditForm(prev => ({ ...prev, tags: e.target.value }))}
+                placeholder="例如: core, auth"
+                className="code-input w-full"
+              />
+            </div>
+
+            <div className="code-mrepo-field-group">
+              <label className="code-mrepo-field-label">相关人员（抄送巡检报告）</label>
+              {editForm.related_members.length > 0 && (
+                <div className="code-mrepo-tag-list">
+                  {editForm.related_members.map(memberKey => {
+                    const matchedUser = systemUsers.find(
+                      u => u.employee_id === memberKey || u.username === memberKey || String(u.id) === memberKey
+                    )
+                    return (
+                      <span key={memberKey} className="code-mrepo-member-chip">
+                        <span>{matchedUser ? `${matchedUser.name} (${memberKey})` : memberKey}</span>
+                        <button
+                          type="button"
+                          onClick={() => setEditForm(prev => ({
+                            ...prev,
+                            related_members: prev.related_members.filter(m => m !== memberKey),
+                          }))}
+                          className="code-mrepo-member-remove"
+                          title="移除"
+                        >
+                          <X size={12} />
+                        </button>
+                      </span>
+                    )
+                  })}
+                </div>
+              )}
+              <div style={{ position: 'relative' }}>
+                <input
+                  type="text"
+                  value={editMemberQuery}
+                  onChange={(e) => setEditMemberQuery(e.target.value)}
+                  placeholder="输入姓名/工号检索添加相关人员..."
+                  className="code-input w-full"
+                />
+                {editMemberQuery.trim() && (
+                  <div className="code-mrepo-dropdown">
+                    {systemUsers
+                      .filter(u => {
+                        const q = editMemberQuery.trim().toLowerCase()
+                        return (
+                          u.name.toLowerCase().includes(q) ||
+                          (u.username && u.username.toLowerCase().includes(q)) ||
+                          (u.employee_id && u.employee_id.toLowerCase().includes(q))
+                        )
+                      })
+                      .slice(0, 20)
+                      .map(u => {
+                        const key = u.employee_id || u.username || String(u.id)
+                        const already = editForm.related_members.includes(key)
+                        return (
+                          <div
+                            key={u.id}
+                            onClick={() => {
+                              if (!already) {
+                                setEditForm(prev => ({
+                                  ...prev,
+                                  related_members: [...prev.related_members, key],
+                                }))
+                              }
+                              setEditMemberQuery('')
+                            }}
+                            className="code-mrepo-dropdown-item"
+                          >
+                            <span>{u.name} ({key})</span>
+                            <span style={{ fontSize: 11, color: 'var(--color-text-secondary)' }}>
+                              {already ? '已添加' : '点击添加'}
+                            </span>
+                          </div>
+                        )
+                      })}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="code-mrepo-field-group">
+              <label className="code-mrepo-field-label">描述信息</label>
+              <textarea
+                rows={3}
+                value={editForm.description}
+                onChange={(e) => setEditForm(prev => ({ ...prev, description: e.target.value }))}
+                className="code-textarea w-full"
+              />
+            </div>
+
+            <label
+              className="code-mrepo-drawer-card"
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 10, padding: '10px 14px', cursor: 'pointer' }}
+            >
+              <input
+                type="checkbox"
+                checked={editForm.sync_to_bench}
+                onChange={(e) => setEditForm(prev => ({ ...prev, sync_to_bench: e.target.checked }))}
+                style={{ width: 'auto', cursor: 'pointer' }}
+              />
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--color-text-primary)' }}>
+                  同步纳管至 CodeBench 共享台账
+                </span>
+                <span style={{ fontSize: 11, color: 'var(--color-text-secondary)' }}>
+                  取消勾选后保存将在 CodeBench 台账中软停用该代码仓（保留历史关联记录）
+                </span>
+              </div>
+            </label>
+          </form>
+        )}
+      </Drawer>
+
+      {/* DRAWER: Batch Edit Metadata */}
+      <Drawer
+        open={showBatchEditDrawer}
+        onClose={() => setShowBatchEditDrawer(false)}
+        title={`批量编辑元数据 (${selectedRepoIds.length} 个代码仓)`}
+        subtitle="仅对勾选“启用修改”的字段执行覆盖更新，未勾选字段保持原值"
+        width="min(620px, 92vw)"
+        footer={
+          <div style={{ display: 'flex', gap: 12, justifyContent: 'flex-end', width: '100%' }}>
+            <button
+              type="button"
+              onClick={() => setShowBatchEditDrawer(false)}
+              disabled={isSavingBatchEdit}
+              className="btn btn-secondary"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              form="managed-repo-batch-edit-form"
+              disabled={isSavingBatchEdit}
+              className="btn btn-primary"
+            >
+              {isSavingBatchEdit ? '批量保存中...' : '确认批量更新'}
+            </button>
+          </div>
+        }
+      >
+        <form
+          id="managed-repo-batch-edit-form"
+          onSubmit={handleSaveBatchEdit}
+          style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
+        >
+          {/* 责任人 */}
+          <div className="code-mrepo-drawer-card" style={{ padding: 12 }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={batchEditForm.enabled.owner_id}
+                onChange={(e) => setBatchEditForm(prev => ({ ...prev, enabled: { ...prev.enabled, owner_id: e.target.checked } }))}
+              />
+              <span>启用修改：项目责任人</span>
+            </label>
+            {batchEditForm.enabled.owner_id && (
+              <select
+                required
+                value={batchEditForm.owner_id}
+                onChange={(e) => setBatchEditForm(prev => ({ ...prev, owner_id: e.target.value ? Number(e.target.value) : '' }))}
+                className="code-select w-full"
+              >
+                <option value="">请选择责任人...</option>
+                {systemUsers.map(u => (
+                  <option key={u.id} value={u.id}>
+                    {u.name} ({u.employee_id || u.username || u.id})
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+
+          {/* 所属部门 */}
+          <div className="code-mrepo-drawer-card" style={{ padding: 12 }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={batchEditForm.enabled.department_id}
+                onChange={(e) => setBatchEditForm(prev => ({ ...prev, enabled: { ...prev.enabled, department_id: e.target.checked } }))}
+              />
+              <span>启用修改：所属部门</span>
+            </label>
+            {batchEditForm.enabled.department_id && (
+              <DepartmentTreeSelect
+                departments={systemDepartments}
+                value={batchEditForm.department_id === '' ? null : batchEditForm.department_id}
+                onChange={(val) => setBatchEditForm(prev => ({ ...prev, department_id: val ?? '' }))}
+                placeholder="未分配部门（保留空白表示清空部门）"
+                allowClear
+              />
+            )}
+          </div>
+
+          {/* 归属子系统 */}
+          <div className="code-mrepo-drawer-card" style={{ padding: 12 }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={batchEditForm.enabled.subsystem_id}
+                onChange={(e) => setBatchEditForm(prev => ({ ...prev, enabled: { ...prev.enabled, subsystem_id: e.target.checked } }))}
+              />
+              <span>启用修改：归属子系统</span>
+            </label>
+            {batchEditForm.enabled.subsystem_id && (
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                <select
+                  value={batchProductID}
+                  onChange={(e) => {
+                    const nextProd = e.target.value ? Number(e.target.value) : ''
+                    setBatchProductID(nextProd)
+                    setBatchEditForm(prev => ({ ...prev, subsystem_id: '' }))
+                  }}
+                  className="code-select w-full"
+                >
+                  <option value="">全部产品/系统</option>
+                  {systemProducts.map(p => (
+                    <option key={p.id} value={p.id}>{p.name}</option>
+                  ))}
+                </select>
+                <select
+                  value={batchEditForm.subsystem_id}
+                  onChange={(e) => setBatchEditForm(prev => ({ ...prev, subsystem_id: e.target.value ? Number(e.target.value) : '' }))}
+                  className="code-select w-full"
+                >
+                  <option value="">清空子系统关联</option>
+                  {systemSubsystems
+                    .filter(s => !batchProductID || s.parent_id === batchProductID)
+                    .map(s => (
+                      <option key={s.id} value={s.id}>
+                        {!batchProductID && s.product_name ? `[${s.product_name}] ${s.name}` : s.name}
+                      </option>
+                    ))}
+                </select>
+              </div>
+            )}
+          </div>
+
+          {/* 默认主分支 */}
+          <div className="code-mrepo-drawer-card" style={{ padding: 12 }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={batchEditForm.enabled.default_branch}
+                onChange={(e) => setBatchEditForm(prev => ({ ...prev, enabled: { ...prev.enabled, default_branch: e.target.checked } }))}
+              />
+              <span>启用修改：主干分支</span>
+            </label>
+            {batchEditForm.enabled.default_branch && (
+              <input
+                type="text"
+                required
+                value={batchEditForm.default_branch}
+                onChange={(e) => setBatchEditForm(prev => ({ ...prev, default_branch: e.target.value }))}
+                placeholder="例如 master 或 main"
+                className="code-input w-full"
+              />
+            )}
+          </div>
+
+          {/* 编程语言 */}
+          <div className="code-mrepo-drawer-card" style={{ padding: 12 }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={batchEditForm.enabled.language}
+                onChange={(e) => setBatchEditForm(prev => ({ ...prev, enabled: { ...prev.enabled, language: e.target.checked } }))}
+              />
+              <span>启用修改：主要编程语言</span>
+            </label>
+            {batchEditForm.enabled.language && (
+              <select
+                value={batchEditForm.language}
+                onChange={(e) => setBatchEditForm(prev => ({ ...prev, language: e.target.value }))}
+                className="code-select w-full"
+              >
+                {['C', 'C++', 'Python', 'Java', 'Shell/Bash', 'Go', 'Rust', 'TypeScript', '其它'].map(lang => (
+                  <option key={lang} value={lang}>{lang}</option>
+                ))}
+              </select>
+            )}
+          </div>
+
+          {/* 机器类型 */}
+          <div className="code-mrepo-drawer-card" style={{ padding: 12 }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={batchEditForm.enabled.machine_type}
+                onChange={(e) => setBatchEditForm(prev => ({ ...prev, enabled: { ...prev.enabled, machine_type: e.target.checked } }))}
+              />
+              <span>启用修改：设备 / 架构分类</span>
+            </label>
+            {batchEditForm.enabled.machine_type && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14 }}>
+                {[
+                  { code: 'SCH', label: '上位机' },
+                  { code: 'LCH', label: '下位机' },
+                  { code: 'DHH', label: '数据机' },
+                  { code: 'OTHER', label: '其它' },
+                ].map(({ code, label }) => {
+                  const checked = batchEditForm.machine_types.includes(code)
+                  return (
+                    <label key={code} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, cursor: 'pointer', margin: 0 }}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          setBatchEditForm(prev => ({
+                            ...prev,
+                            machine_types: e.target.checked
+                              ? [...prev.machine_types, code]
+                              : prev.machine_types.filter(t => t !== code),
+                          }))
+                        }}
+                      />
+                      <span>{label}</span>
+                    </label>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        </form>
+      </Drawer>
     </div>
   )
 }
