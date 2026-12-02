@@ -2,6 +2,10 @@ import React, { useState, useEffect, useMemo } from 'react'
 import { Pagination, usePagination, Drawer, getDepartmentDisplayPath, useToast } from '@code/common'
 import { FileText, CheckCircle2, XCircle, Clock, RefreshCw, Server, GitBranch, Eye } from 'lucide-react'
 import { ManagedRepoApproval } from '../types'
+import { getErrorMessage, listManagedApprovals, reviewManagedApproval } from '../api'
+
+type ApprovalStatusFilter = 'pending' | 'approved' | 'rejected' | 'all'
+type ApprovalTypeFilter = 'repo_create' | 'protected_branch' | 'batch_branch' | 'all'
 
 interface ManagedApprovalsProps {
   isAdmin?: boolean
@@ -13,12 +17,12 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ isAdmin = tr
   const { showToast } = useToast()
   
   const [approvals, setApprovals] = useState<ManagedRepoApproval[]>([])
-  const [statusFilter, setStatusFilter] = useState<'pending' | 'approved' | 'rejected' | 'all'>('pending')
-  const [typeFilter, setTypeFilter] = useState<'repo_create' | 'protected_branch' | 'batch_branch' | 'all'>('all')
+  const [statusFilter, setStatusFilter] = useState<ApprovalStatusFilter>('pending')
+  const [typeFilter, setTypeFilter] = useState<ApprovalTypeFilter>('all')
   const [loading, setLoading] = useState(false)
 
   // Pagination states
-  const { page: currentPage, pageSize, setPage: setCurrentPage } = usePagination({ defaultPageSize: 15 })
+  const { page: currentPage, pageSize, setPage: setCurrentPage } = usePagination({ defaultPageSize: 25 })
 
   // Consolidated modal state
   const [selectedApproval, setSelectedApproval] = useState<ManagedRepoApproval | null>(null)
@@ -29,17 +33,11 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ isAdmin = tr
   const fetchApprovals = async () => {
     setLoading(true)
     try {
-      const queryParams = new URLSearchParams()
-      if (statusFilter !== 'all') queryParams.append('status', statusFilter)
-      if (typeFilter !== 'all') queryParams.append('type', typeFilter)
-
-      const res = await fetch(`${apiBase}/managed-approvals?${queryParams.toString()}`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      })
-      if (res.ok) {
-        const data = await res.json()
-        setApprovals(data)
-      }
+      const data = await listManagedApprovals(
+        { status: statusFilter, type: typeFilter },
+        { apiBase, token },
+      )
+      setApprovals(Array.isArray(data) ? data : [])
     } catch (err) {
       console.error('Failed to fetch approvals:', err)
     } finally {
@@ -80,26 +78,12 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ isAdmin = tr
 
     setIsProcessing(true)
     try {
-      const endpoint = `${apiBase}/managed-approvals/${selectedApproval.id}/${targetAction}`
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({ comment: comment.trim() })
-      })
-
-      if (res.ok) {
-        showToast(targetAction === 'approve' ? '已核准通过，自动触发物理创建' : '已成功驳回申请单', 'success')
-        closeModal()
-        fetchApprovals()
-      } else {
-        const errData = await res.json()
-        showToast(`操作失败: ${errData.error || '未知错误'}`, 'error')
-      }
+      await reviewManagedApproval(selectedApproval.id, targetAction, comment.trim(), { apiBase, token })
+      showToast(targetAction === 'approve' ? '已核准通过，自动触发物理创建' : '已成功驳回申请单', 'success')
+      closeModal()
+      fetchApprovals()
     } catch (err) {
-      showToast('网络请求失败', 'error')
+      showToast(`操作失败: ${getErrorMessage(err, '未知错误')}`, 'error')
     } finally {
       setIsProcessing(false)
     }
@@ -131,7 +115,7 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ isAdmin = tr
               className="input" 
               style={{ width: 140 }}
               value={statusFilter}
-              onChange={e => setStatusFilter(e.target.value as any)}
+              onChange={e => setStatusFilter(e.target.value as ApprovalStatusFilter)}
             >
               <option value="pending">待审批 (Pending)</option>
               <option value="approved">已通过 (Approved)</option>
@@ -144,7 +128,7 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ isAdmin = tr
               className="input" 
               style={{ width: 160 }}
               value={typeFilter}
-              onChange={e => setTypeFilter(e.target.value as any)}
+              onChange={e => setTypeFilter(e.target.value as ApprovalTypeFilter)}
             >
               <option value="all">全部类型</option>
               <option value="repo_create">新建代码仓申请</option>
@@ -285,7 +269,7 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ isAdmin = tr
             {/* Pagination Controls */}
             {approvals.length > 0 && (
               <div style={{ marginTop: 16 }}>
-                <Pagination totalItems={approvals.length} defaultPageSize={15} />
+                <Pagination totalItems={approvals.length} defaultPageSize={25} />
               </div>
             )}
           </>

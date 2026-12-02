@@ -1,6 +1,8 @@
 import { useEffect, useState, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Modal, Pagination, usePagination, useToast } from '@code/common';
+import { getErrorMessage, listRealtimeMrHooks } from '../api';
+import type { MrEvent } from '../types';
 
 // Premium SVG Icons
 const RefreshIcon = ({ className = "" }) => (
@@ -26,24 +28,6 @@ const CodeIcon = () => (
 
 
 
-interface MrEvent {
-  id: number;
-  mr_id: number;
-  mr_num: number;
-  repo_name: string;
-  repo_url: string;
-  title: string;
-  source_branch: string;
-  target_branch: string;
-  author: string;
-  action: string;
-  mr_url: string;
-  payload: string;
-  is_proto_change: boolean;
-  interface_files: string;
-  created_at: string;
-}
-
 interface RealtimeMrProps {
   apiBase: string;
   token: string | null;
@@ -52,7 +36,7 @@ interface RealtimeMrProps {
 export default function RealtimeMr({ apiBase, token }: RealtimeMrProps) {
   const { showToast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { page, pageSize } = usePagination({ defaultPageSize: 15 });
+  const { page, pageSize } = usePagination({ defaultPageSize: 25 });
   const repoFilter = searchParams.get('repo') || '';
   const authorFilter = searchParams.get('author') || '';
 
@@ -65,29 +49,22 @@ export default function RealtimeMr({ apiBase, token }: RealtimeMrProps) {
 
   const fetchEvents = useCallback(() => {
     setLoading(true);
-    const params = new URLSearchParams({
-      page: page.toString(),
-      pageSize: pageSize.toString(),
-    });
-    if (repoFilter) params.append('repo', repoFilter);
-    if (authorFilter) params.append('author', authorFilter);
-
-    fetch(`${apiBase}/mr/hook?${params.toString()}`, {
-      headers: {
-        'Authorization': `Bearer ${token}`
-      }
-    })
-      .then(res => {
-        if (!res.ok) throw new Error('拉取 MR 数据失败');
-        return res.json();
-      })
+    listRealtimeMrHooks(
+      {
+        page,
+        pageSize,
+        repo: repoFilter || undefined,
+        author: authorFilter || undefined,
+      },
+      { apiBase, token },
+    )
       .then(data => {
         setItems(data.items || []);
         setTotalItems(data.total || 0);
       })
       .catch(err => {
         console.error('Failed to fetch MR events:', err);
-        showToast(err.message || '获取看护数据失败', 'error');
+        showToast(getErrorMessage(err, '获取看护数据失败'), 'error');
       })
       .finally(() => {
         setLoading(false);
@@ -518,7 +495,7 @@ export default function RealtimeMr({ apiBase, token }: RealtimeMrProps) {
 
       {/* Pagination Footer */}
       {totalItems > 0 && (
-        <Pagination totalItems={totalItems} defaultPageSize={15} />
+        <Pagination totalItems={totalItems} defaultPageSize={25} />
       )}
 
       {/* Modal Detail Payload View */}

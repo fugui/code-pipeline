@@ -30,7 +30,43 @@ import {
   type ManagedDrawerTab,
   type ManagedRepoLinkageItem,
 } from '../utils/managedRepoLinkage'
+import {
+  batchUpdateManagedRepos,
+  cleanupManagedRepoBranches,
+  createArchElement,
+  createManagedApproval,
+  createManagedGroup,
+  createManagedRepoBranch,
+  deleteManagedGroup,
+  getErrorMessage,
+  getManagedLinkageSummary,
+  getManagedRepoBranchesAudit,
+  getSystemOptions,
+  grantManagedAcl,
+  listArchElements,
+  listManagedGroups,
+  listManagedRepos,
+  notifyManagedRepoBranchOwner,
+  offboardManagedReposFromBench,
+  onboardManagedReposToBench,
+  retryManagedRepoSync,
+  syncManagedGroup,
+  toggleManagedGroupHide,
+  toggleManagedRepoArchive,
+  triggerManagedRepoBranchAudit,
+  updateArchElement,
+  updateManagedRepo,
+} from '../api'
 import './ManagedRepos.css'
+
+interface AclRecord {
+  id: number
+  principal_type: 'user' | 'user_group' | string
+  principal_name: string
+  access_level: number
+  sync_status: string
+  updated_at: string
+}
 
 
 
@@ -170,7 +206,7 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({
   token,
 }) => {
   const navigate = useNavigate()
-  const confirm = useConfirm()
+  const confirmDialog = useConfirm()
   const formatLastCommitTime = (timeStr?: string) => {
     if (!timeStr || timeStr.startsWith('0001-01-01')) return '-'
     try {
@@ -260,10 +296,14 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({
   useOutsideClick(ownerPickerRef, () => setShowOwnerDropdown(false))
   
   // ACL state for active target
-  const [acls, setAcls] = useState<any[]>([])
+  const [acls, setAcls] = useState<AclRecord[]>([])
   const [showAddAclModal, setShowAddAclModal] = useState(false)
   const [aclTargetType, setAclTargetType] = useState<'group' | 'repository'>('repository')
   const [aclTargetID, setAclTargetID] = useState<number>(0)
+
+  // 未合并分支强二次确认弹窗状态（替代原生 window.prompt）
+  const [unmergedCleanupModalBranches, setUnmergedCleanupModalBranches] = useState<string[] | null>(null)
+  const [unmergedCleanupConfirmInput, setUnmergedCleanupConfirmInput] = useState('')
   
   // Search & 架构两级筛选
   const [repoSearchQuery, setRepoSearchQuery] = useState('')
@@ -276,7 +316,7 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({
   const [searchParams, setSearchParams] = useSearchParams()
   const [sortField, setSortField] = useState<'name' | 'branch_count' | 'last_commit_time' | null>(null)
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
-  const { page: currentPage, pageSize, setPage: setCurrentPage } = usePagination({ defaultPageSize: 15 })
+  const { page: currentPage, pageSize, setPage: setCurrentPage } = usePagination({ defaultPageSize: 25 })
   const [hasInitialized, setHasInitialized] = useState(false)
 
   const handleSort = (field: 'name' | 'branch_count' | 'last_commit_time') => {
@@ -410,22 +450,34 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({
   const currentUser = getCurrentUser()
 
   const fetchSystemOptions = () => {
-    fetch(`${apiBase}/system-options`, {
-      headers: { 'Authorization': `Bearer ${token}` }
-    })
-    .then(res => res.json())
-    .then(data => {
-      if (data.users && Array.isArray(data.users)) setSystemUsers(data.users)
-      if (data.departments && Array.isArray(data.departments)) setSystemDepartments(data.departments)
-      if (data.products && Array.isArray(data.products)) {
-        setSystemProducts(data.products)
-        if (data.products.length === 1) {
-          setNewRepoProductID(prev => (prev === '' ? data.products[0].id : prev))
+    getSystemOptions({ apiBase, token })
+      .then(data => {
+        if (data.users && Array.isArray(data.users)) {
+          setSystemUsers(data.users.map(u => ({
+            id: u.id,
+            name: u.name || u.username || '',
+            username: u.username || '',
+            email: u.email || '',
+          })))
         }
-      }
-      if (data.subsystems && Array.isArray(data.subsystems)) setSystemSubsystems(data.subsystems)
-    })
-    .catch(err => console.error('Failed to fetch system options:', err))
+        if (data.departments && Array.isArray(data.departments)) setSystemDepartments(data.departments as Department[])
+        if (data.products && Array.isArray(data.products)) {
+          setSystemProducts(data.products.map(p => ({ id: p.id, identifier: p.identifier || '', name: p.name })))
+          if (data.products.length === 1) {
+            setNewRepoProductID(prev => (prev === '' ? data.products![0].id : prev))
+          }
+        }
+        if (data.subsystems && Array.isArray(data.subsystems)) {
+          setSystemSubsystems(data.subsystems.map(s => ({
+            id: s.id,
+            name: s.name,
+            identifier: s.identifier,
+            parent_id: s.parent_id,
+            product_name: s.product_name,
+          })))
+        }
+      })
+      .catch(err => console.error('Failed to fetch system options:', err))
   }
 
   const resetRepoForm = () => {
@@ -493,43 +545,33 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({
   }, [])
 
   const fetchGroups = () => {
-    fetch(`${apiBase}/managed-groups`, {
-      headers: { 'Authorization': `Bearer ${token}` }
-    })
-    .then(res => res.json())
-    .then(data => {
-      setGroups(Array.isArray(data) ? data : [])
-    })
-    .catch(err => showToast('error', `获取 Group 失败: ${err.message}`))
+    listManagedGroups({ apiBase, token })
+      .then(data => {
+        setGroups(Array.isArray(data) ? data : [])
+      })
+      .catch(err => showToast('error', `获取 Group 失败: ${getErrorMessage(err)}`))
   }
 
   const [showArchived, setShowArchived] = useState(false)
 
   const fetchLinkageSummary = useCallback(() => {
-    fetch(`${apiBase}/managed-repos/linkage-summary?include_hidden=true`, {
-      headers: { 'Authorization': `Bearer ${token}` }
-    })
-    .then(res => (res.ok ? res.json() : null))
-    .then(data => {
-      if (data && data.items && typeof data.items === 'object') {
-        setLinkageMap(data.items)
-      }
-    })
-    .catch(err => console.error('Failed to fetch linkage summary:', err))
+    getManagedLinkageSummary(true, { apiBase, token })
+      .then(data => {
+        if (data && data.items && typeof data.items === 'object') {
+          setLinkageMap(data.items as Record<string, ManagedRepoLinkageItem>)
+        }
+      })
+      .catch(err => console.error('Failed to fetch linkage summary:', err))
   }, [apiBase, token])
 
   const fetchRepos = useCallback((groupId?: number, includeArchivedOverride?: boolean) => {
     const incArchived = includeArchivedOverride !== undefined ? includeArchivedOverride : showArchived
-    let url = `${apiBase}/managed-repos?include_archived=${incArchived}`
-    if (groupId) {
-      url += `&group_id=${groupId}`
-    }
-    fetch(url, {
-      headers: { 'Authorization': `Bearer ${token}` }
-    })
-    .then(res => res.json())
-    .then(data => setRepos(Array.isArray(data) ? data : []))
-    .catch(err => showToast('error', `获取 Repo 失败: ${err.message}`))
+    listManagedRepos(
+      { include_archived: incArchived, group_id: groupId },
+      { apiBase, token },
+    )
+      .then(data => setRepos(Array.isArray(data) ? (data as unknown as ManagedRepository[]) : []))
+      .catch(err => showToast('error', `获取 Repo 失败: ${getErrorMessage(err)}`))
 
     fetchLinkageSummary()
   }, [apiBase, token, showArchived, showToast, fetchLinkageSummary])
@@ -545,17 +587,11 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({
 
   const fetchArchElementsForDrawer = useCallback(() => {
     if (!isEmbedded) return
-    fetch('/api/arch-elements', {
-      headers: {
-        'Authorization': `Bearer ${token}`,
-        'X-Portal-Request': 'true',
-      },
-    })
-    .then(res => (res.ok ? res.json() : []))
-    .then(data => {
-      setArchElements(Array.isArray(data) ? data : [])
-    })
-    .catch(err => console.error('Failed to fetch arch elements:', err))
+    listArchElements({ token })
+      .then(data => {
+        setArchElements(Array.isArray(data) ? (data as unknown as ArchElementOption[]) : [])
+      })
+      .catch(err => console.error('Failed to fetch arch elements:', err))
   }, [isEmbedded, token])
 
   // Load ACL local configuration
@@ -640,117 +676,97 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({
   // Branch Audits Fetch
   const fetchBranchAudits = (repoId: number, status = 'all') => {
     setSelectedBranchNames([])
-    fetch(`${apiBase}/managed-repos/${repoId}/branches_audit?status=${status}`, {
-      headers: { 'Authorization': `Bearer ${token}` }
-    })
-    .then(res => res.json())
-    .then(data => setBranches(Array.isArray(data) ? data : []))
-    .catch(err => showToast('error', `获取分支审计列表失败: ${err.message}`))
+    getManagedRepoBranchesAudit(repoId, status, { apiBase, token })
+      .then(data => setBranches(Array.isArray(data) ? (data as unknown as BranchMonitor[]) : []))
+      .catch(err => showToast('error', `获取分支审计列表失败: ${getErrorMessage(err)}`))
   }
 
   const handleTriggerAudit = (repoId: number) => {
     setIsAuditing(true)
-    fetch(`${apiBase}/managed-repos/${repoId}/branches_audit/trigger`, {
-      method: 'POST',
-      headers: { 'Authorization': `Bearer ${token}` }
-    })
-    .then(res => {
-      if (!res.ok) throw new Error('审计分析请求失败')
-      return res.json()
-    })
-    .then(() => {
-      showToast('success', '分支活跃度增量分析审计成功！')
-      fetchBranchAudits(repoId, branchStatusFilter)
-    })
-    .catch(err => showToast('error', `启动审计失败: ${err.message}`))
-    .finally(() => setIsAuditing(false))
+    triggerManagedRepoBranchAudit(repoId, { apiBase, token })
+      .then(() => {
+        showToast('success', '分支活跃度增量分析审计成功！')
+        fetchBranchAudits(repoId, branchStatusFilter)
+      })
+      .catch(err => showToast('error', `启动审计失败: ${getErrorMessage(err, '审计分析请求失败')}`))
+      .finally(() => setIsAuditing(false))
   }
 
   // Notify Owner to Cleanup
   const handleNotifyOwner = (repoId: number, branchName: string, author: string) => {
-    fetch(`${apiBase}/managed-repos/${repoId}/branches_audit/notify`, {
-      method: 'POST',
-      headers: { 
-        'Authorization': `Bearer ${token}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        branch_name: branchName,
-        owner_name: author
+    notifyManagedRepoBranchOwner(
+      repoId,
+      { branch_name: branchName, owner_name: author },
+      { apiBase, token },
+    )
+      .then(() => {
+        showToast('success', `清理通知已成功送达负责人: ${author}`)
       })
-    })
-    .then(res => {
-      if (!res.ok) throw new Error('发送通知失败')
-      return res.json()
-    })
-    .then(() => {
-      showToast('success', `清理通知已成功送达负责人: ${author}`)
-    })
-    .catch(err => showToast('error', `发送通知失败: ${err.message}`))
+      .catch(err => showToast('error', `发送通知失败: ${getErrorMessage(err, '发送通知失败')}`))
+  }
+
+  const executeCleanupBranches = (branchNames: string[]) => {
+    if (!activeRepo || branchNames.length === 0) return
+    setIsCleaningBranches(true)
+    cleanupManagedRepoBranches(activeRepo.id, branchNames, { apiBase, token })
+      .then(data => {
+        showToast('success', data.message || '物理删除分支成功！')
+        setSelectedBranchNames([])
+        fetchBranchAudits(activeRepo.id, branchStatusFilter)
+        fetchRepos(selectedGroup?.id)
+      })
+      .catch(err => showToast('error', `物理删除分支失败: ${getErrorMessage(err, '物理删除失败')}`))
+      .finally(() => setIsCleaningBranches(false))
   }
 
   // Cleanup Branches (Physical Delete)
-  const handleCleanupBranches = (branchNames: string[]) => {
+  const handleCleanupBranches = async (branchNames: string[]) => {
     if (!activeRepo || branchNames.length === 0) return
 
     const targetBranches = branches.filter(b => branchNames.includes(b.branch_name))
     const hasUnmerged = targetBranches.some(b => b.status === 'unmerged_stale')
 
     if (hasUnmerged) {
-      const confirmInput = window.prompt(
-        `⚠️ 警告：要清理的分支中包含【未合并的僵尸分支】！物理删除会导致未合并的代码提交永久丢失！\n\n请输入 "DELETE" 以确认进行物理删除：\n\n待删除分支:\n${branchNames.slice(0, 5).join('\n')}${branchNames.length > 5 ? '\n...' : ''}`
-      )
-      if (confirmInput !== 'DELETE') {
-        if (confirmInput !== null) {
-          showToast('error', '二次确认输入不匹配，已取消物理删除')
-        }
-        return
-      }
-    } else {
-      const confirmMsg = `确定要在远程平台物理删除以下 ${branchNames.length} 个分支吗？\n\n${branchNames.slice(0, 8).join('\n')}${branchNames.length > 8 ? '\n...' : ''}\n\n注意：物理删除后无法撤销，但代码已安全合入主干。`
-      const isConfirmed = window.confirm(confirmMsg)
-      if (!isConfirmed) return
+      setUnmergedCleanupModalBranches(branchNames)
+      setUnmergedCleanupConfirmInput('')
+      return
     }
 
-    setIsCleaningBranches(true)
-    fetch(`${apiBase}/managed-repos/${activeRepo.id}/branches/cleanup`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${token}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({ branch_names: branchNames })
+    const confirmMsg = `确定要在远程平台物理删除以下 ${branchNames.length} 个分支吗？\n\n${branchNames.slice(0, 8).join('\n')}${branchNames.length > 8 ? '\n...' : ''}\n\n注意：物理删除后无法撤销，但代码已安全合入主干。`
+    const isConfirmed = await confirmDialog({
+      title: '确认物理删除分支',
+      content: confirmMsg,
+      type: 'danger',
+      confirmText: '确认删除',
     })
-    .then(res => {
-      if (!res.ok) return res.json().then(data => { throw new Error(data.error || '物理删除失败') })
-      return res.json()
-    })
-    .then(data => {
-      showToast('success', data.message || '物理删除分支成功！')
-      setSelectedBranchNames([])
-      fetchBranchAudits(activeRepo.id, branchStatusFilter)
-      fetchRepos(selectedGroup?.id)
-    })
-    .catch(err => showToast('error', `物理删除分支失败: ${err.message}`))
-    .finally(() => setIsCleaningBranches(false))
+    if (!isConfirmed) return
+
+    executeCleanupBranches(branchNames)
   }
 
+  const handleConfirmUnmergedCleanup = () => {
+    if (!unmergedCleanupModalBranches) return
+    if (unmergedCleanupConfirmInput !== 'DELETE') {
+      showToast('error', '二次确认输入不匹配，已取消物理删除')
+      return
+    }
+    const targetBranches = unmergedCleanupModalBranches
+    setUnmergedCleanupModalBranches(null)
+    setUnmergedCleanupConfirmInput('')
+    executeCleanupBranches(targetBranches)
+  }
 
   const handleToggleRepoArchive = (repo: ManagedRepository) => {
-    fetch(`${apiBase}/managed-repos/${repo.id}/toggle-archive`, {
-      method: 'POST',
-      headers: { 'Authorization': `Bearer ${token}` }
-    })
-    .then(res => res.json())
-    .then(data => {
-      if (data.error) {
-        showToast('error', data.error)
-      } else {
-        showToast('success', repo.is_archived ? '已成功解档代码仓' : '已成功归档代码仓（自动置为非活跃与隐藏）')
-        fetchRepos(selectedGroup?.id)
-      }
-    })
-    .catch(err => showToast('error', `更新归档状态失败: ${err.message}`))
+    toggleManagedRepoArchive(repo.id, { apiBase, token })
+      .then(data => {
+        if (data.error) {
+          showToast('error', data.error)
+        } else {
+          showToast('success', repo.is_archived ? '已成功解档代码仓' : '已成功归档代码仓（自动置为非活跃与隐藏）')
+          fetchRepos(selectedGroup?.id)
+        }
+      })
+      .catch(err => showToast('error', `更新归档状态失败: ${getErrorMessage(err)}`))
   }
 
   // 单个/批量纳管至 CodeBench
@@ -761,18 +777,7 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({
     else setIsBatchProcessing(true)
 
     try {
-      const res = await fetch(`${apiBase}/managed-repos/onboard-bench`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ repo_ids: repoIds }),
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) {
-        throw new Error(data.error || '纳管同步失败')
-      }
+      const data = await onboardManagedReposToBench(repoIds, { apiBase, token })
       if (data.sync_warning) {
         showToast('warning', data.sync_warning)
       } else {
@@ -780,8 +785,8 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({
       }
       if (!isSingle) setSelectedRepoIds([])
       fetchRepos(selectedGroup?.id)
-    } catch (err: any) {
-      showToast('error', err?.message || '纳管同步失败')
+    } catch (err) {
+      showToast('error', getErrorMessage(err, '纳管同步失败'))
     } finally {
       if (isSingle) setBusyActionRepoId(null)
       else setIsBatchProcessing(false)
@@ -795,7 +800,7 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({
       return sum + (linkageMap[String(id)]?.arch_modules?.length || 0)
     }, 0)
 
-    const ok = await confirm({
+    const ok = await confirmDialog({
       title: `确定取消纳管选中的 ${repoIds.length} 个代码仓吗？`,
       content: linkedModuleCount > 0
         ? `取消纳管后，CodeBench 共享台账中的对应代码仓将被软停用（不会删除历史任务与数据）。注意：当前共有 ${linkedModuleCount} 个架构模块仍绑定在这些代码仓上。`
@@ -810,18 +815,7 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({
     else setIsBatchProcessing(true)
 
     try {
-      const res = await fetch(`${apiBase}/managed-repos/offboard-bench`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ repo_ids: repoIds }),
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) {
-        throw new Error(data.error || '取消纳管失败')
-      }
+      const data = await offboardManagedReposFromBench(repoIds, { apiBase, token })
       if (data.sync_warning) {
         showToast('warning', data.sync_warning)
       } else {
@@ -829,8 +823,8 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({
       }
       if (!isSingle) setSelectedRepoIds([])
       fetchRepos(selectedGroup?.id)
-    } catch (err: any) {
-      showToast('error', err?.message || '取消纳管失败')
+    } catch (err) {
+      showToast('error', getErrorMessage(err, '取消纳管失败'))
     } finally {
       if (isSingle) setBusyActionRepoId(null)
       else setIsBatchProcessing(false)
@@ -841,18 +835,11 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({
   const handleRetrySync = async (repoId: number) => {
     setBusyActionRepoId(repoId)
     try {
-      const res = await fetch(`${apiBase}/managed-repos/${repoId}/retry-sync`, {
-        method: 'POST',
-        headers: { 'Authorization': `Bearer ${token}` },
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) {
-        throw new Error(data.error || '重试同步失败')
-      }
+      await retryManagedRepoSync(repoId, { apiBase, token })
       showToast('success', '已成功同步至 CodeBench 台账')
       fetchRepos(selectedGroup?.id)
-    } catch (err: any) {
-      showToast('error', err?.message || '重试同步失败')
+    } catch (err) {
+      showToast('error', getErrorMessage(err, '重试同步失败'))
       fetchRepos(selectedGroup?.id)
     } finally {
       setBusyActionRepoId(null)
@@ -887,18 +874,7 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({
     if (!editingRepo) return
     setIsSavingEdit(true)
     try {
-      const res = await fetch(`${apiBase}/managed-repos/${editingRepo.id}`, {
-        method: 'PATCH',
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(buildEditRepoPayload(editForm)),
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) {
-        throw new Error(data.error || '保存元数据失败')
-      }
+      const data = await updateManagedRepo(editingRepo.id, buildEditRepoPayload(editForm), { apiBase, token })
       if (data.sync_warning) {
         showToast('warning', `本地已保存，但同步 CodeBench 失败：${data.sync_warning}`)
       } else {
@@ -906,8 +882,8 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({
       }
       setEditingRepo(null)
       fetchRepos(selectedGroup?.id)
-    } catch (err: any) {
-      showToast('error', err?.message || '保存元数据失败')
+    } catch (err) {
+      showToast('error', getErrorMessage(err, '保存元数据失败'))
     } finally {
       setIsSavingEdit(false)
     }
@@ -945,18 +921,7 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({
     setIsSavingBatchEdit(true)
     try {
       const payload = buildBatchEditPayload(selectedRepoIds, batchEditForm)
-      const res = await fetch(`${apiBase}/managed-repos/batch`, {
-        method: 'PATCH',
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(payload),
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) {
-        throw new Error(data.error || '批量修订失败')
-      }
+      const data = await batchUpdateManagedRepos(payload, { apiBase, token })
       if (data.sync_warning) {
         showToast('warning', `批量保存成功，但部分推送 CodeBench 失败：${data.sync_warning}`)
       } else {
@@ -965,8 +930,8 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({
       setShowBatchEditDrawer(false)
       setSelectedRepoIds([])
       fetchRepos(selectedGroup?.id)
-    } catch (err: any) {
-      showToast('error', err?.message || '批量修订失败')
+    } catch (err) {
+      showToast('error', getErrorMessage(err, '批量修订失败'))
     } finally {
       setIsSavingBatchEdit(false)
     }
@@ -981,23 +946,15 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({
         if (!archBindTargetId) {
           throw new Error('请选择要绑定的架构功能组或模块')
         }
-        const res = await fetch(`/api/arch-elements/${archBindTargetId}`, {
-          method: 'PATCH',
-          headers: {
-            'Authorization': `Bearer ${token}`,
-            'Content-Type': 'application/json',
-            'X-Portal-Request': 'true',
-          },
-          body: JSON.stringify({
+        await updateArchElement(
+          Number(archBindTargetId),
+          {
             repo_id: benchRepoId,
             subdirectory: archBindSubdir.trim(),
             build_dir: archBindBuildDir.trim(),
-          }),
-        })
-        const data = await res.json().catch(() => ({}))
-        if (!res.ok) {
-          throw new Error(data.error || '绑定架构模块失败')
-        }
+          },
+          { token },
+        )
         showToast('success', '已成功将架构元素绑定至当前代码仓')
         setArchBindTargetId('')
         setArchBindSubdir('')
@@ -1010,14 +967,8 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({
         if (!archNewParentId || !archNewNameCn.trim() || !archNewNameEn.trim()) {
           throw new Error('请填写父级节点与模块中英文名称')
         }
-        const res = await fetch('/api/arch-elements', {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${token}`,
-            'Content-Type': 'application/json',
-            'X-Portal-Request': 'true',
-          },
-          body: JSON.stringify({
+        await createArchElement(
+          {
             identifier: cleanIdentifier,
             name_cn: archNewNameCn.trim(),
             name_en: archNewNameEn.trim(),
@@ -1027,12 +978,9 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({
             fd_code: archNewFdCode.trim().toUpperCase(),
             subdirectory: archBindSubdir.trim(),
             build_dir: archBindBuildDir.trim(),
-          }),
-        })
-        const data = await res.json().catch(() => ({}))
-        if (!res.ok) {
-          throw new Error(data.error || '创建并绑定架构模块失败')
-        }
+          },
+          { token },
+        )
         showToast('success', `已创建模块 "${cleanIdentifier}" 并绑定至当前代码仓`)
         setArchNewIdentifier('')
         setArchNewNameCn('')
@@ -1043,120 +991,96 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({
       }
       fetchLinkageSummary()
       fetchArchElementsForDrawer()
-    } catch (err: any) {
-      showToast('error', err?.message || '架构绑定操作失败')
+    } catch (err) {
+      showToast('error', getErrorMessage(err, '架构绑定操作失败'))
     } finally {
       setIsBindingArch(false)
     }
   }
 
   // Sync Group subgroups & repos from remote CodeHub
-  const handleSyncGroup = () => {
+  const handleSyncGroup = async () => {
     if (!selectedGroup) return
 
-    const confirmSync = window.confirm(
-      `确定要同步组 "${selectedGroup.name}" 吗？\n系统将在后台进行递归同步，差量更新所有子组和代码仓，并更新其对应的分支数据。`
-    )
+    const confirmSync = await confirmDialog({
+      title: `同步组 "${selectedGroup.name}"`,
+      content: `确定要同步组 "${selectedGroup.name}" 吗？\n系统将在后台进行递归同步，差量更新所有子组和代码仓，并更新其对应的分支数据。`,
+      type: 'info',
+      confirmText: '确认同步',
+    })
     if (!confirmSync) return
 
     setIsSyncingGroup(true)
-    fetch(`${apiBase}/managed-groups/${selectedGroup.id}/sync`, {
-      method: 'POST',
-      headers: { 'Authorization': `Bearer ${token}` }
-    })
-    .then(res => {
-      if (!res.ok) throw new Error('同步请求失败')
-      return res.json()
-    })
-    .then(data => {
-      showToast('success', data.message || '同步任务已成功提交到后台处理队列，系统正在同步中...')
-      fetchGroups()
-    })
-    .catch(err => showToast('error', `同步组失败: ${err.message}`))
-    .finally(() => setIsSyncingGroup(false))
+    syncManagedGroup(selectedGroup.id, { apiBase, token })
+      .then(data => {
+        showToast('success', data.message || '同步任务已成功提交到后台处理队列，系统正在同步中...')
+        fetchGroups()
+      })
+      .catch(err => showToast('error', `同步组失败: ${getErrorMessage(err, '同步请求失败')}`))
+      .finally(() => setIsSyncingGroup(false))
   }
 
   const handleToggleGroupHide = (group: ManagedGroup) => {
-    fetch(`${apiBase}/managed-groups/${group.id}/toggle-hide`, {
-      method: 'POST',
-      headers: { 'Authorization': `Bearer ${token}` }
-    })
-    .then(res => {
-      if (!res.ok) throw new Error('操作失败')
-      return res.json()
-    })
-    .then((data) => {
-      const nextHide = !!data.is_hidden
-      showToast('success', nextHide ? `已隐藏组 "${group.name}"` : `已取消隐藏组 "${group.name}"`)
-      if (selectedGroup?.id === group.id) {
-        setSelectedGroup({
-          ...selectedGroup,
-          is_hidden: nextHide
-        })
-      }
-      setGroups(prev => prev.map(g => g.id === group.id ? { ...g, is_hidden: nextHide } : g))
-      fetchGroups()
-    })
-    .catch(err => showToast('error', `操作失败: ${err.message}`))
+    toggleManagedGroupHide(group.id, { apiBase, token })
+      .then((data) => {
+        const nextHide = !!data.is_hidden
+        showToast('success', nextHide ? `已隐藏组 "${group.name}"` : `已取消隐藏组 "${group.name}"`)
+        if (selectedGroup?.id === group.id) {
+          setSelectedGroup({
+            ...selectedGroup,
+            is_hidden: nextHide
+          })
+        }
+        setGroups(prev => prev.map(g => g.id === group.id ? { ...g, is_hidden: nextHide } : g))
+        fetchGroups()
+      })
+      .catch(err => showToast('error', `操作失败: ${getErrorMessage(err)}`))
   }
 
-  const handleDeleteGroup = (group: ManagedGroup) => {
-    if (!window.confirm(`⚠️ 确定要从系统移除根组 "${group.name}" 及其下属的所有子组、代码仓和监控数据吗？此操作无法撤销！`)) {
+  const handleDeleteGroup = async (group: ManagedGroup) => {
+    const ok = await confirmDialog({
+      title: '移除根组',
+      content: `⚠️ 确定要从系统移除根组 "${group.name}" 及其下属的所有子组、代码仓和监控数据吗？此操作无法撤销！`,
+      type: 'danger',
+      confirmText: '确认移除',
+    })
+    if (!ok) {
       return
     }
 
-    fetch(`${apiBase}/managed-groups/${group.id}`, {
-      method: 'DELETE',
-      headers: { 'Authorization': `Bearer ${token}` }
-    })
-    .then(res => {
-      if (!res.ok) throw new Error('移除根组失败')
-      return res.json()
-    })
-    .then(() => {
-      showToast('success', `已成功移除根组 "${group.name}"`)
-      if (selectedGroup?.id === group.id) {
-        setSelectedGroup(null)
-      }
-      fetchGroups()
-      fetchRepos()
-    })
-    .catch(err => showToast('error', `移除失败: ${err.message}`))
+    deleteManagedGroup(group.id, { apiBase, token })
+      .then(() => {
+        showToast('success', `已成功移除根组 "${group.name}"`)
+        if (selectedGroup?.id === group.id) {
+          setSelectedGroup(null)
+        }
+        fetchGroups()
+        fetchRepos()
+      })
+      .catch(err => showToast('error', `移除失败: ${getErrorMessage(err, '移除根组失败')}`))
   }
-
 
   // Create Group
   const handleCreateGroup = (e: React.FormEvent) => {
     e.preventDefault()
     if (!newGroupName || !newGroupPath) return
 
-    fetch(`${apiBase}/managed-groups`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${token}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
+    createManagedGroup(
+      {
         name: newGroupName,
         path: newGroupPath,
-        parent_id: null
+        parent_id: null,
+      },
+      { apiBase, token },
+    )
+      .then(() => {
+        showToast('success', `根组 "${newGroupName}" 引入成功！`)
+        setShowGroupModal(false)
+        setNewGroupName('')
+        setNewGroupPath('')
+        fetchGroups()
       })
-    })
-    .then(async res => {
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}))
-        throw new Error(errData.error || '引入组失败')
-      }
-      return res.json()
-    })
-    .then(() => {
-      showToast('success', `根组 "${newGroupName}" 引入成功！`)
-      setShowGroupModal(false)
-      setNewGroupName('')
-      setNewGroupPath('')
-      fetchGroups()
-    })
-    .catch(err => showToast('error', err.message))
+      .catch(err => showToast('error', getErrorMessage(err, '引入组失败')))
   }
 
   // Create Repository Approval Request
@@ -1182,28 +1106,13 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({
       reason: newRepoDescription || '申请新建被管代码仓'
     }
 
-
     // 所有角色（即便是管理员）统一提交审批申请单
-    fetch(`${apiBase}/managed-approvals`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${token}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(payload)
-    })
-    .then(async res => {
-      if (!res.ok) {
-        const errData = await res.json()
-        throw new Error(errData.error || '提交申请单失败')
-      }
-      return res.json()
-    })
-    .then(() => {
-      showToast('success', `代码仓 "${newRepoName}" 创建申请单已成功提交！等待审批核准。`)
-      resetRepoForm()
-    })
-    .catch(err => showToast('error', err.message))
+    createManagedApproval(payload, { apiBase, token })
+      .then(() => {
+        showToast('success', `代码仓 "${newRepoName}" 创建申请单已成功提交！等待审批核准。`)
+        resetRepoForm()
+      })
+      .catch(err => showToast('error', getErrorMessage(err, '提交申请单失败')))
   }
 
   // Create Feature Branch
@@ -1219,33 +1128,26 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({
     setBranchNameError('')
     setIsCreatingBranch(true)
 
-    fetch(`${apiBase}/managed-repos/${activeRepo.id}/branches`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${token}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
+    createManagedRepoBranch(
+      activeRepo.id,
+      {
         branch_name: newBranchName,
-        source_branch: newBranchSource
+        source_branch: newBranchSource,
+      },
+      { apiBase, token },
+    )
+      .then(data => {
+        if (data.warning) {
+          showToast('warning', `分支已拉取，但分支保护规则自动下发失败: ${data.warning}`)
+        } else {
+          showToast('success', `分支 "${newBranchName}" 创建并锁定保护规则成功！`)
+        }
+        setShowBranchModal(false)
+        setNewBranchName('')
+        fetchBranchAudits(activeRepo.id, branchStatusFilter)
       })
-    })
-    .then(async res => {
-      const data = await res.json()
-      if (!res.ok) {
-        throw new Error(data.error || '分支拉取失败')
-      }
-      if (data.warning) {
-        showToast('warning', `分支已拉取，但分支保护规则自动下发失败: ${data.warning}`)
-      } else {
-        showToast('success', `分支 "${newBranchName}" 创建并锁定保护规则成功！`)
-      }
-      setShowBranchModal(false)
-      setNewBranchName('')
-      fetchBranchAudits(activeRepo.id, branchStatusFilter)
-    })
-    .catch(err => showToast('error', err.message))
-    .finally(() => setIsCreatingBranch(false))
+      .catch(err => showToast('error', getErrorMessage(err, '分支拉取失败')))
+      .finally(() => setIsCreatingBranch(false))
   }
 
   // Configure ACL
@@ -1253,34 +1155,26 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({
     e.preventDefault()
     if (!newAclPrincipalID || !newAclPrincipalName) return
 
-    fetch(`${apiBase}/managed-acl`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${token}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
+    grantManagedAcl(
+      {
         target_type: aclTargetType,
         target_id: aclTargetID,
         principal_type: newAclPrincipalType,
         principal_id: newAclPrincipalID,
         principal_name: newAclPrincipalName,
-        access_level: newAclLevel
+        access_level: newAclLevel,
+      },
+      { apiBase, token },
+    )
+      .then(() => {
+        showToast('success', `授权成功！已将角色配置下发至 Git 平台。`)
+        setShowAddAclModal(false)
+        setNewAclPrincipalID(0)
+        setNewAclPrincipalName('')
+        // 重新加载本地 ACL 缓存以供展示
+        fetchAcls(aclTargetType, aclTargetID)
       })
-    })
-    .then(async res => {
-      const data = await res.json()
-      if (!res.ok) {
-        throw new Error(data.error || '授权同步失败')
-      }
-      showToast('success', `授权成功！已将角色配置下发至 Git 平台。`)
-      setShowAddAclModal(false)
-      setNewAclPrincipalID(0)
-      setNewAclPrincipalName('')
-      // 重新加载本地 ACL 缓存以供展示
-      fetchAcls(aclTargetType, aclTargetID)
-    })
-    .catch(err => showToast('error', err.message))
+      .catch(err => showToast('error', getErrorMessage(err, '授权同步失败')))
   }
 
   // Filters group list based on search and sort as a tree DFS
@@ -2021,7 +1915,7 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({
           {/* Pagination Footer */}
           {totalItems > 0 && (
             <div style={{ marginTop: 16 }}>
-              <Pagination totalItems={totalItems} defaultPageSize={15} />
+              <Pagination totalItems={totalItems} defaultPageSize={25} />
             </div>
           )}
         </div>
@@ -3920,6 +3814,65 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({
           </div>
         </form>
       </Drawer>
+
+      {/* 未合并僵尸分支物理删除强二次确认弹窗 */}
+      <Modal
+        open={Boolean(unmergedCleanupModalBranches)}
+        onClose={() => {
+          setUnmergedCleanupModalBranches(null)
+          setUnmergedCleanupConfirmInput('')
+        }}
+        title="警告：包含未合并的僵尸分支"
+        width="md"
+        footer={
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setUnmergedCleanupModalBranches(null)
+                setUnmergedCleanupConfirmInput('')
+              }}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger"
+              disabled={unmergedCleanupConfirmInput !== 'DELETE' || isCleaningBranches}
+              onClick={handleConfirmUnmergedCleanup}
+            >
+              确认物理删除
+            </button>
+          </div>
+        }
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <p style={{ margin: 0, fontSize: 13, color: 'var(--color-danger)' }}>
+            要清理的分支中包含【未合并的僵尸分支】！物理删除会导致未合并的代码提交永久丢失。
+          </p>
+          {unmergedCleanupModalBranches && (
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', fontFamily: 'monospace' }}>
+              <div>待删除分支：</div>
+              {unmergedCleanupModalBranches.slice(0, 5).map(name => (
+                <div key={name}>{name}</div>
+              ))}
+              {unmergedCleanupModalBranches.length > 5 && <div>... 共 {unmergedCleanupModalBranches.length} 个分支</div>}
+            </div>
+          )}
+          <div>
+            <label style={{ display: 'block', fontSize: 13, marginBottom: 6 }}>
+              请输入 <strong>DELETE</strong> 以确认进行物理删除：
+            </label>
+            <input
+              type="text"
+              value={unmergedCleanupConfirmInput}
+              onChange={(e) => setUnmergedCleanupConfirmInput(e.target.value)}
+              placeholder="请输入 DELETE"
+            />
+          </div>
+        </div>
+      </Modal>
     </div>
   )
 }

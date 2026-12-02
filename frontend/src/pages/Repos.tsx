@@ -7,6 +7,15 @@ import {
   ExternalLink, Eye, Play, Zap
 } from 'lucide-react'
 import { ExecutionScheme, Subsystem } from '../types'
+import {
+  getErrorMessage,
+  getRepoFilterOptions,
+  getRepoWebhookStatus,
+  listExecutionSchemes,
+  listRepos,
+  registerRepoWebhook,
+  runExecutionScheme,
+} from '../api'
 
 interface ReposProps {
   isAdmin?: boolean
@@ -59,7 +68,7 @@ interface FilterOptions {
   subsystems?: SubsystemFilterOption[]
 }
 
-const PAGE_SIZE = 20
+const PAGE_SIZE = 25
 
 export const Repos: React.FC<ReposProps> = ({
   isAdmin = true,
@@ -113,43 +122,32 @@ export const Repos: React.FC<ReposProps> = ({
     if (runningSchemes[schemeId]) return
     setRunningSchemes(prev => ({ ...prev, [schemeId]: true }))
 
-    fetch(`${apiBase}/execution-schemes/${schemeId}/run`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${token}`
-      }
-    })
-    .then(async (res) => {
-      const data = await res.json()
-      if (!res.ok) {
-        throw new Error(data.error || '启动流水线失败')
-      }
-      const msg = data.job_id ? `流水线启动成功！任务 ID: ${data.job_id}` : (data.message || '流水线启动成功！')
-      showToast(msg, 'success')
-    })
-    .catch(err => {
-      showToast(err.message || '启动流水线失败，网络错误', 'error')
-    })
-    .finally(() => {
-      setRunningSchemes(prev => ({ ...prev, [schemeId]: false }))
-    })
+    runExecutionScheme(schemeId, { apiBase, token })
+      .then((data) => {
+        const jobId = typeof data?.job_id === 'string' || typeof data?.job_id === 'number' ? data.job_id : ''
+        const msg = jobId ? `流水线启动成功！任务 ID: ${jobId}` : (data?.message || '流水线启动成功！')
+        showToast(msg, 'success')
+      })
+      .catch(err => {
+        showToast(getErrorMessage(err, '启动流水线失败，网络错误'), 'error')
+      })
+      .finally(() => {
+        setRunningSchemes(prev => ({ ...prev, [schemeId]: false }))
+      })
   }
 
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
     if (!token) return
-    fetch(`${apiBase}/repos/filter-options`, {
-      headers: { Authorization: `Bearer ${token}` },
-    })
-      .then(r => r.ok ? r.json() : null)
+    getRepoFilterOptions({ apiBase, token })
       .then(data => {
         if (data && (Array.isArray(data.service_groups) || Array.isArray(data.owner_names) || Array.isArray(data.products) || Array.isArray(data.subsystems))) {
           setFilterOpts({
             service_groups: Array.isArray(data.service_groups) ? data.service_groups : [],
             owner_names: Array.isArray(data.owner_names) ? data.owner_names : [],
-            products: Array.isArray(data.products) ? data.products : [],
-            subsystems: Array.isArray(data.subsystems) ? data.subsystems : [],
+            products: Array.isArray(data.products) ? data.products.map(p => ({ id: p.id, identifier: p.identifier || '', name: p.name })) : [],
+            subsystems: Array.isArray(data.subsystems) ? data.subsystems.map(s => ({ id: s.id, parent_id: s.parent_id, identifier: s.identifier || '', name: s.name, product_name: s.product_name })) : [],
           })
         }
       })
@@ -160,24 +158,28 @@ export const Repos: React.FC<ReposProps> = ({
     if (!token) return
     setLoading(true)
     const finalSearch = searchParams.get('search') || ''
-    const params = new URLSearchParams({
-      page: String(page),
-      page_size: String(pageSize),
-      pageSize: String(pageSize),
-      search: finalSearch,
-      product_id: productId,
-      subsystem_id: subsystemId,
-      service_group: subsystemId ? '' : serviceGroup,
-      owner_name: ownerName,
-      has_scheme: hasScheme,
-    })
-    fetch(`${apiBase}/repos?${params}`, {
-      headers: { Authorization: `Bearer ${token}` },
-    })
-      .then(r => r.ok ? r.json() : null)
-      .then((data: PagedResult | null) => {
+    listRepos<Repo>(
+      {
+        page,
+        page_size: pageSize,
+        pageSize,
+        search: finalSearch,
+        product_id: productId,
+        subsystem_id: subsystemId,
+        service_group: subsystemId ? '' : serviceGroup,
+        owner_name: ownerName,
+        has_scheme: hasScheme,
+      },
+      { apiBase, token },
+    )
+      .then((data) => {
         if (data && Array.isArray(data.items)) {
-          setResult(data)
+          setResult({
+            items: data.items,
+            total: data.total || 0,
+            page: data.page || page,
+            page_size: data.page_size || pageSize,
+          })
         } else {
           setResult({ items: [], total: 0, page: 1, page_size: PAGE_SIZE })
         }
@@ -208,10 +210,7 @@ export const Repos: React.FC<ReposProps> = ({
   const fetchSchemesForRepo = useCallback((repoId: number) => {
     if (!token) return
     setSchemesLoading(prev => ({ ...prev, [repoId]: true }))
-    fetch(`${apiBase}/execution-schemes?repository_id=${repoId}`, {
-      headers: { Authorization: `Bearer ${token}` },
-    })
-      .then(r => r.json())
+    listExecutionSchemes({ repository_id: repoId }, { apiBase, token })
       .then((data: ExecutionScheme[]) =>
         setRepoSchemes(prev => ({ ...prev, [repoId]: data || [] }))
       )
@@ -431,10 +430,7 @@ const RepoRow: React.FC<RepoRowProps> = ({
     e.stopPropagation()
     if (webhookStatus !== 'idle') return
     setWebhookStatus('checking')
-    fetch(`${apiBase}/repos/${repo.id}/webhook`, {
-      headers: { Authorization: `Bearer ${token}` },
-    })
-      .then(res => res.json())
+    getRepoWebhookStatus(repo.id, { apiBase, token })
       .then(data => setWebhookRegistered(!!data.registered))
       .catch(err => console.error('check webhook failed', err))
       .finally(() => setWebhookStatus('idle'))
@@ -444,17 +440,12 @@ const RepoRow: React.FC<RepoRowProps> = ({
     e.stopPropagation()
     if (webhookStatus !== 'idle') return
     setWebhookStatus('registering')
-    fetch(`${apiBase}/repos/${repo.id}/webhook`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-    })
-      .then(async res => {
-        const data = await res.json()
-        if (!res.ok) throw new Error(data.error || '注册 Webhook 失败')
+    registerRepoWebhook(repo.id, { apiBase, token })
+      .then(() => {
         setWebhookRegistered(true)
         showToast('Webhook 注册成功！', 'success')
       })
-      .catch(err => showToast(err.message || '注册 Webhook 失败', 'error'))
+      .catch(err => showToast(getErrorMessage(err, '注册 Webhook 失败'), 'error'))
       .finally(() => setWebhookStatus('idle'))
   }
   const schemeCount = schemes?.length ?? null

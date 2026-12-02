@@ -1,7 +1,14 @@
 import React, { useState, useEffect } from 'react'
 import { Activity, RefreshCw, Send, Trash2, AlertTriangle, CheckCircle2, Server, GitBranch } from 'lucide-react'
-import { ManagedRepository } from '../types'
-import { useToast } from '@code/common'
+import { BranchAuditItem, ManagedRepository } from '../types'
+import { useConfirm, useToast } from '@code/common'
+import {
+  cleanupManagedRepoBranches,
+  getErrorMessage,
+  getManagedRepoBranchesAudit,
+  listManagedRepos,
+  notifyManagedRepoBranchOwner,
+} from '../api'
 
 interface ManagedBranchHealthProps {
   isAdmin?: boolean
@@ -11,13 +18,14 @@ interface ManagedBranchHealthProps {
 
 export const ManagedBranchHealth: React.FC<ManagedBranchHealthProps> = ({ isAdmin = true, apiBase, token }) => {
   const { showToast } = useToast()
+  const confirmDialog = useConfirm()
   
   const [repos, setRepos] = useState<ManagedRepository[]>([])
   const [loading, setLoading] = useState(false)
 
   // Active Audit Details
   const [activeRepoID, setActiveRepoID] = useState<number | null>(null)
-  const [branches, setBranches] = useState<any[]>([])
+  const [branches, setBranches] = useState<BranchAuditItem[]>([])
   const [loadingBranches, setLoadingBranches] = useState(false)
   const [selectedBranchNames, setSelectedBranchNames] = useState<string[]>([])
   const [isCleaning, setIsCleaning] = useState(false)
@@ -25,15 +33,11 @@ export const ManagedBranchHealth: React.FC<ManagedBranchHealthProps> = ({ isAdmi
   const fetchRepos = async () => {
     setLoading(true)
     try {
-      const res = await fetch(`${apiBase}/managed-repos?include_hidden=false`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      })
-      if (res.ok) {
-        const data = await res.json()
-        setRepos(data)
-        if (data.length > 0 && !activeRepoID) {
-          setActiveRepoID(data[0].id)
-        }
+      const data = await listManagedRepos({ include_hidden: false }, { apiBase, token })
+      const list = Array.isArray(data) ? data : []
+      setRepos(list)
+      if (list.length > 0 && !activeRepoID) {
+        setActiveRepoID(list[0].id)
       }
     } catch (err) {
       console.error('Failed to fetch repos:', err)
@@ -45,13 +49,8 @@ export const ManagedBranchHealth: React.FC<ManagedBranchHealthProps> = ({ isAdmi
   const fetchBranchAudit = async (repoID: number) => {
     setLoadingBranches(true)
     try {
-      const res = await fetch(`${apiBase}/managed-repos/${repoID}/branches_audit`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      })
-      if (res.ok) {
-        const data = await res.json()
-        setBranches(data)
-      }
+      const data = await getManagedRepoBranchesAudit(repoID, undefined, { apiBase, token })
+      setBranches(Array.isArray(data) ? data : [])
     } catch (err) {
       console.error('Failed to fetch branch audit:', err)
     } finally {
@@ -71,47 +70,33 @@ export const ManagedBranchHealth: React.FC<ManagedBranchHealthProps> = ({ isAdmi
 
   const handleNotifyOwner = async (repoID: number) => {
     try {
-      const res = await fetch(`${apiBase}/managed-repos/${repoID}/branches_audit/notify`, {
-        method: 'POST',
-        headers: { 'Authorization': `Bearer ${token}` }
-      })
-      if (res.ok) {
-        showToast('已向代码仓负责人发送沉淀分支清理催办通知', 'success')
-      } else {
-        showToast('催办通知发送失败', 'error')
-      }
+      await notifyManagedRepoBranchOwner(repoID, undefined, { apiBase, token })
+      showToast('已向代码仓负责人发送沉淀分支清理催办通知', 'success')
     } catch (err) {
-      showToast('网络请求失败', 'error')
+      showToast(getErrorMessage(err, '催办通知发送失败'), 'error')
     }
   }
 
   const handleCleanupSelected = async () => {
     if (!activeRepoID || selectedBranchNames.length === 0) return
 
-    if (!window.confirm(`确定要物理清理这 ${selectedBranchNames.length} 个已合并分支吗？此操作不可逆！`)) return
+    const ok = await confirmDialog({
+      title: '确认物理清理分支',
+      content: `确定要物理清理这 ${selectedBranchNames.length} 个已合并分支吗？此操作不可逆！`,
+      type: 'danger',
+      confirmText: '确认清理',
+    })
+    if (!ok) return
 
     setIsCleaning(true)
     try {
-      const res = await fetch(`${apiBase}/managed-repos/${activeRepoID}/branches/cleanup`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({ branch_names: selectedBranchNames })
-      })
-
-      if (res.ok) {
-        showToast(`成功清理 ${selectedBranchNames.length} 个分支`, 'success')
-        setSelectedBranchNames([])
-        fetchBranchAudit(activeRepoID)
-        fetchRepos()
-      } else {
-        const errData = await res.json()
-        showToast(`清理失败: ${errData.error || '未知错误'}`, 'error')
-      }
+      await cleanupManagedRepoBranches(activeRepoID, selectedBranchNames, { apiBase, token })
+      showToast(`成功清理 ${selectedBranchNames.length} 个分支`, 'success')
+      setSelectedBranchNames([])
+      fetchBranchAudit(activeRepoID)
+      fetchRepos()
     } catch (err) {
-      showToast('网络请求失败', 'error')
+      showToast(`清理失败: ${getErrorMessage(err, '未知错误')}`, 'error')
     } finally {
       setIsCleaning(false)
     }
@@ -255,7 +240,7 @@ export const ManagedBranchHealth: React.FC<ManagedBranchHealthProps> = ({ isAdmi
                       </tr>
                     </thead>
                     <tbody>
-                      {branches.map((b: any) => {
+                      {branches.map((b) => {
                         const isChecked = selectedBranchNames.includes(b.branch_name)
                         return (
                           <tr key={b.id}>

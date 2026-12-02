@@ -1,18 +1,60 @@
 import React from 'react'
-import { AUTH_TOKEN_KEY, Drawer } from '@code/common'
+import { Drawer } from '@code/common'
 import { Trash2, CheckCircle2, XCircle, Loader2, Copy, Check, ClipboardPaste, HelpCircle, FileCode, GitBranch, GitMerge, Clock, RefreshCw, Lock, AlertTriangle, ChevronDown, ChevronRight, Sparkles } from 'lucide-react'
-import { PipelineGroup } from '../types'
+import { ExecutionScheme, Pipeline, PipelineGroup, Repository } from '../types'
+import { getSupportedLanguages, listExecutionSchemes, listRepoBranches } from '../api'
+
+export interface SchemeRepoCandidate {
+  id: number
+  name: string
+  url?: string
+  http_url?: string
+  service_group?: string
+  owner_name?: string
+  code_checker_task_id?: string
+  schemes?: ExecutionScheme[]
+}
+
+interface BuildParameterItem {
+  name?: string
+  value?: string | number | boolean | null
+  [key: string]: unknown
+}
+
+interface CustomAttributesPayload {
+  buildParameters?: BuildParameterItem[]
+  [key: string]: unknown
+}
+
+function parseCustomAttributesPayload(rawStr?: string): CustomAttributesPayload {
+  try {
+    let parsed: unknown = JSON.parse(rawStr || '{}')
+    if (typeof parsed === 'string') {
+      try {
+        parsed = JSON.parse(parsed)
+      } catch {
+        // ignore nested parse error
+      }
+    }
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as CustomAttributesPayload
+    }
+  } catch {
+    // ignore parse error
+  }
+  return {}
+}
 
 interface ExecutionSchemeModalProps {
   isAdmin?: boolean
   visible: boolean
-  activeScheme: any | null
-  onChange: (scheme: any) => void
+  activeScheme: ExecutionScheme | null
+  onChange: (scheme: ExecutionScheme) => void
   onSave: (e: React.FormEvent) => void
   onClose: () => void
   apiBase: string
-  repos: any[]
-  pipelines: any[]
+  repos: (Repository | SchemeRepoCandidate)[]
+  pipelines: Pipeline[]
   pipelineGroups?: PipelineGroup[]
   saving?: boolean
   saveError?: string | null
@@ -127,7 +169,7 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
   const [dailyBuildTime, setDailyBuildTime] = React.useState(getRandomDailyBuildTime);
   const [buildTypes, setBuildTypes] = React.useState<string[]>(['SCH']);
   const lastCustomAttrsRef = React.useRef('');  
-  const [searchedRepos, setSearchedRepos] = React.useState<any[]>(repos);
+  const [searchedRepos, setSearchedRepos] = React.useState<(Repository | SchemeRepoCandidate)[]>(repos);
   // 打开弹窗时记录的原始编程语言，用于区分"清空已有语言"与"旧方案原本就没有语言"
   const originalLanguagesRef = React.useRef('');
   // 记录 baseline 已初始化的方案标识，避免编辑构建参数触发 effect 重跑时把新增语言误锁
@@ -138,7 +180,7 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
   const userInteractedRef = React.useRef<boolean>(false);
 
   const getFormSnapshot = (
-    scheme: any,
+    scheme: ExecutionScheme | null,
     attrs: { key: string; value: string }[],
     types: string[],
     mr: boolean,
@@ -186,13 +228,7 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
   // 从后端下发可用编程语言候选集（来源为配置 pipeline_system.rule_sets）
   React.useEffect(() => {
     if (!visible) return;
-    const token = localStorage.getItem(AUTH_TOKEN_KEY);
-    fetch(`${apiBase}/execution-schemes/supported-languages`, {
-      headers: {
-        ...(token ? { 'Authorization': `Bearer ${token}` } : {})
-      }
-    })
-      .then(res => (res.ok ? res.json() : null))
+    getSupportedLanguages({ apiBase })
       .then(data => {
         if (data && Array.isArray(data.langs)) {
           setSupportedLangs(data.langs);
@@ -245,36 +281,26 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
       const parsedAttrs = activeScheme.custom_attributes;
       if (parsedAttrs !== lastCustomAttrsRef.current) {
         lastCustomAttrsRef.current = parsedAttrs || '';
-        try {
-          let parsed: any = JSON.parse(parsedAttrs || '{}');
-          if (typeof parsed === 'string') {
-            try {
-              parsed = JSON.parse(parsed);
-            } catch (_) { /* ignore */ }
-          }
-          const buildParams = Array.isArray(parsed?.buildParameters) ? parsed.buildParameters : [];
-          
-          const buildTypeParam = buildParams.find((item: any) => item.name && String(item.name).trim().toLowerCase() === 'build_type');
-          if (buildTypeParam && buildTypeParam.value !== undefined && buildTypeParam.value !== null) {
-            const codes = String(buildTypeParam.value).split(',').map((s: string) => s.trim()).filter(Boolean);
-            currentBuildTypes = codes.length > 0 ? codes : ['SCH'];
-          } else {
-            currentBuildTypes = ['SCH'];
-          }
-          setBuildTypes(currentBuildTypes);
+        const parsed = parseCustomAttributesPayload(parsedAttrs);
+        const buildParams: BuildParameterItem[] = Array.isArray(parsed.buildParameters) ? parsed.buildParameters : [];
 
-          const list = buildParams
-            .filter((item: any) => item.name && !isReservedAttrKey(String(item.name)))
-            .map((item: any) => ({
-              key: String(item.name || '').trim(),
-              value: String(item.value !== undefined && item.value !== null ? item.value : '')
-            }));
-          currentCustomAttrs = list;
-          setCustomAttrs(list);
-        } catch (e) {
-          currentCustomAttrs = [];
-          setCustomAttrs([]);
+        const buildTypeParam = buildParams.find(item => item.name && String(item.name).trim().toLowerCase() === 'build_type');
+        if (buildTypeParam && buildTypeParam.value !== undefined && buildTypeParam.value !== null) {
+          const codes = String(buildTypeParam.value).split(',').map((s: string) => s.trim()).filter(Boolean);
+          currentBuildTypes = codes.length > 0 ? codes : ['SCH'];
+        } else {
+          currentBuildTypes = ['SCH'];
         }
+        setBuildTypes(currentBuildTypes);
+
+        const list = buildParams
+          .filter(item => item.name && !isReservedAttrKey(String(item.name)))
+          .map(item => ({
+            key: String(item.name || '').trim(),
+            value: String(item.value !== undefined && item.value !== null ? item.value : '')
+          }));
+        currentCustomAttrs = list;
+        setCustomAttrs(list);
       }
 
       // 原子补齐初始化缺少的基础字段，防止并发 onChange 互相覆盖
@@ -297,8 +323,8 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
 
       if (!updatedScheme.id && !updatedScheme.languages) {
         const repoObj = repos.find(r => r.id === updatedScheme.repository_id) || searchedRepos.find(r => r.id === updatedScheme.repository_id) || updatedScheme.repository;
-        const existingSchemes = (repoObj?.schemes || []).filter((s: any) => s.id);
-        const existingWithLangs = existingSchemes.find((s: any) => (s.languages || '').trim());
+        const existingSchemes = (repoObj?.schemes || []).filter(s => s.id);
+        const existingWithLangs = existingSchemes.find(s => (s.languages || '').trim());
         const inheritLangs = existingWithLangs?.languages || repoObj?.schemes?.[0]?.languages || '';
         if (inheritLangs) {
           updatedScheme.languages = inheritLangs;
@@ -343,18 +369,7 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
   React.useEffect(() => {
     if (activeScheme && activeScheme.repository_id) {
       setLoadingBranches(true);
-      const token = localStorage.getItem(AUTH_TOKEN_KEY);
-      fetch(`${apiBase}/repos/${activeScheme.repository_id}/branches`, {
-        headers: {
-          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
-        }
-      })
-      .then(res => {
-        if (!res.ok) {
-          throw new Error('Failed to fetch branches');
-        }
-        return res.json();
-      })
+      listRepoBranches(activeScheme.repository_id, { apiBase })
       .then(data => {
         if (Array.isArray(data)) {
           setBranches(data);
@@ -374,24 +389,18 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
       }
     }, [activeScheme?.repository_id, apiBase])
 
-  const [repoExistingSchemes, setRepoExistingSchemes] = React.useState<any[]>([])
+  const [repoExistingSchemes, setRepoExistingSchemes] = React.useState<ExecutionScheme[]>([])
 
   React.useEffect(() => {
     if (visible && activeScheme && activeScheme.repository_id) {
-      const token = localStorage.getItem(AUTH_TOKEN_KEY);
-      fetch(`${apiBase}/execution-schemes?repository_id=${activeScheme.repository_id}`, {
-        headers: {
-          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
-        }
-      })
-      .then(res => res.ok ? res.json() : [])
+      listExecutionSchemes({ repository_id: activeScheme.repository_id }, { apiBase })
       .then(data => {
         if (Array.isArray(data)) {
           setRepoExistingSchemes(data);
           // 如果是新建方案模式，且当前方案尚未填入语言，且已有方案中存在语言配置，自动继承
           if (!activeScheme.id) {
-            const otherSchemes = data.filter((s: any) => s.id !== activeScheme.id);
-            const schemeWithLangs = otherSchemes.find((s: any) => (s.languages || '').trim());
+            const otherSchemes = data.filter(s => s.id !== activeScheme.id);
+            const schemeWithLangs = otherSchemes.find(s => (s.languages || '').trim());
             const inheritLangs = schemeWithLangs?.languages || otherSchemes[0]?.languages || '';
             if (inheritLangs && (!activeScheme.languages || activeScheme.languages !== inheritLangs)) {
               const updated = {
@@ -535,12 +544,12 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
   }, [visible, saving, showDiscardConfirm, showPasteModal, isFormDirty, saveSuccess]);
 
   const selectedRepo = searchedRepos.find(r => r.id === activeScheme?.repository_id) || activeScheme?.repository
-  const existingRepoSchemes = (selectedRepo?.schemes || []).filter((s: any) => s.id && s.id !== activeScheme?.id)
+  const existingRepoSchemes = (selectedRepo?.schemes || []).filter(s => s.id && s.id !== activeScheme?.id)
   const allExistingSchemes = repoExistingSchemes.length > 0 
-    ? repoExistingSchemes.filter((s: any) => s.id && s.id !== activeScheme?.id) 
+    ? repoExistingSchemes.filter(s => s.id && s.id !== activeScheme?.id) 
     : existingRepoSchemes
-  const existingSchemeWithLangs = allExistingSchemes.find((s: any) => (s.languages || '').trim())
-  const existingCheckerTaskId = selectedRepo?.code_checker_task_id || allExistingSchemes.find((s: any) => s.code_checker_task_id)?.code_checker_task_id
+  const existingSchemeWithLangs = allExistingSchemes.find(s => (s.languages || '').trim())
+  const existingCheckerTaskId = selectedRepo?.code_checker_task_id || allExistingSchemes.find(s => s.code_checker_task_id)?.code_checker_task_id
   const hasExistingChecker = Boolean(existingCheckerTaskId || existingSchemeWithLangs || allExistingSchemes.length > 0)
   const isInheritedMode = !isView ? hasExistingChecker : false
 
@@ -548,14 +557,7 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
     const cleanList = newList.filter(item => !isReservedAttrKey(item.key));
     setCustomAttrs(cleanList);
     if (!activeScheme) return;
-    let parsed: Record<string, any> = {};
-    try {
-      let raw = JSON.parse(activeScheme.custom_attributes || '{}');
-      if (typeof raw === 'string') raw = JSON.parse(raw);
-      parsed = raw || {};
-    } catch (e) {
-      parsed = {};
-    }
+    const parsed = parseCustomAttributesPayload(activeScheme.custom_attributes);
 
     const buildParameters = cleanList
       .filter(item => item.key.trim())
@@ -1112,15 +1114,10 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
                           .filter(Boolean)
                           .join(',');
                         
-                        let parsed: Record<string, any> = {};
-                        try {
-                          parsed = JSON.parse(activeScheme.custom_attributes || '{}');
-                        } catch (err) {
-                          parsed = {};
-                        }
-                        let buildParameters = Array.isArray(parsed.buildParameters) ? parsed.buildParameters : [];
+                        const parsed = parseCustomAttributesPayload(activeScheme.custom_attributes);
+                        let buildParameters: BuildParameterItem[] = Array.isArray(parsed.buildParameters) ? parsed.buildParameters : [];
                         let found = false;
-                        buildParameters = buildParameters.map((item: any) => {
+                        buildParameters = buildParameters.map(item => {
                           if (item.name === 'selectedBranchs') {
                             found = true;
                             return { ...item, value: cleanBranchs };
@@ -1188,15 +1185,10 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
                                     const updatedBranchs = current.join(',');
                                     setManualBranchText(updatedBranchs);
                                     
-                                    let parsed: Record<string, any> = {};
-                                    try {
-                                      parsed = JSON.parse(activeScheme.custom_attributes || '{}');
-                                    } catch (err) {
-                                      parsed = {};
-                                    }
-                                    let buildParameters = Array.isArray(parsed.buildParameters) ? parsed.buildParameters : [];
+                                    const parsed = parseCustomAttributesPayload(activeScheme.custom_attributes);
+                                    let buildParameters: BuildParameterItem[] = Array.isArray(parsed.buildParameters) ? parsed.buildParameters : [];
                                     let found = false;
-                                    buildParameters = buildParameters.map((item: any) => {
+                                    buildParameters = buildParameters.map(item => {
                                       if (item.name === 'selectedBranchs') {
                                         found = true;
                                         return { ...item, value: updatedBranchs };

@@ -1,5 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { Pagination, usePagination, EmptyState, useToast } from '@code/common';
+import { getErrorMessage, listRealtimeMrList, listRepos } from '../api';
+import type { GitMr } from '../types';
 
 
 // Premium SVG Icons
@@ -17,28 +19,10 @@ const ExternalLinkIcon = () => (
   </svg>
 );
 
-interface GitMr {
-  id: string | number;
-  iid: number;
-  title: string;
-  state: string;
-  description: string;
-  target_branch: string;
-  source_branch: string;
-  web_url: string;
-  repo_name: string;
-  author: {
-    name: string;
-    username: string;
-  };
-  created_at: string;
-  updated_at: string;
-}
-
-interface Repository {
+interface RepoOption {
   id: number;
   name: string;
-  project_id: string;
+  project_id?: string;
 }
 
 interface RealtimeMrListProps {
@@ -49,25 +33,17 @@ interface RealtimeMrListProps {
 export default function RealtimeMrList({ apiBase, token }: RealtimeMrListProps) {
   const { showToast } = useToast();
   const [mrs, setMrs] = useState<GitMr[]>([]);
-  const [repos, setRepos] = useState<Repository[]>([]);
+  const [repos, setRepos] = useState<RepoOption[]>([]);
   const [selectedRepoId, setSelectedRepoId] = useState<string>('');
   const [selectedState, setSelectedState] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [hasSynced, setHasSynced] = useState(false);
-  const { page, pageSize, setPage } = usePagination({ defaultPageSize: 15 });
+  const { page, pageSize, setPage } = usePagination({ defaultPageSize: 25 });
 
   // 获取所有仓库列表，以用于下拉筛选
   const fetchRepos = useCallback(() => {
-    fetch(`${apiBase}/repos?page_size=500`, {
-      headers: {
-        'Authorization': `Bearer ${token}`
-      }
-    })
-      .then(res => {
-        if (!res.ok) throw new Error('获取仓库列表失败');
-        return res.json();
-      })
+    listRepos<RepoOption>({ page_size: 500 }, { apiBase, token })
       .then(data => {
         setRepos(data.items || []);
       })
@@ -79,28 +55,16 @@ export default function RealtimeMrList({ apiBase, token }: RealtimeMrListProps) 
   // 从后端实时向 Git 平台拉取合并请求数据
   const fetchMRs = useCallback((repoIdFilter: string = '') => {
     setLoading(true);
-    let url = `${apiBase}/mr/list`;
-    if (repoIdFilter) {
-      url += `?repo_id=${repoIdFilter}`;
-    }
-    fetch(url, {
-      headers: {
-        'Authorization': `Bearer ${token}`
-      }
-    })
-      .then(res => {
-        if (!res.ok) throw new Error('从 Git 系统拉取 MR 数据失败');
-        return res.json();
-      })
+    listRealtimeMrList(repoIdFilter || undefined, { apiBase, token })
       .then(data => {
-        setMrs(data || []);
+        setMrs(Array.isArray(data) ? data : []);
         setPage(1); // 重置页码
         setHasSynced(true);
         showToast('已从 Git 托管平台同步最新 MR 数据', 'success');
       })
       .catch(err => {
         console.error('Failed to fetch MRs from Git:', err);
-        showToast(err.message || '拉取 MR 数据失败', 'error');
+        showToast(getErrorMessage(err, '拉取 MR 数据失败'), 'error');
       })
       .finally(() => {
         setLoading(false);
@@ -442,7 +406,7 @@ export default function RealtimeMrList({ apiBase, token }: RealtimeMrListProps) 
 
       {/* Pagination Footer */}
       {!loading && totalItems > 0 && (
-        <Pagination totalItems={totalItems} defaultPageSize={15} />
+        <Pagination totalItems={totalItems} defaultPageSize={25} />
       )}
     </div>
   );

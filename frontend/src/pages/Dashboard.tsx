@@ -70,9 +70,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
     return webUrl.replace(/\.git$/i, '')
   }
 
-  const parseCodeCheckDetails = (details: any): CodeCheckDetails | null => {
+  const parseCodeCheckDetails = (details?: CodeCheckDetails | string | null): CodeCheckDetails | null => {
     if (!details) return null
-    if (typeof details === 'object') return details as CodeCheckDetails
+    if (typeof details === 'object') return details
     try {
       return JSON.parse(details) as CodeCheckDetails
     } catch {

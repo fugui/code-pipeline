@@ -4,6 +4,13 @@ import {
 } from 'lucide-react'
 import { ComplianceBaseline, ComplianceRule } from '../types'
 import { useToast } from '@code/common'
+import {
+  getComplianceBaseline,
+  getComplianceDefaultRules,
+  getErrorMessage,
+  triggerComplianceAudit,
+  updateComplianceBaseline,
+} from '../api'
 
 interface ManagedComplianceProps {
   isAdmin?: boolean
@@ -95,8 +102,6 @@ export const ManagedCompliance: React.FC<ManagedComplianceProps> = ({ isAdmin = 
   const [auditing, setAuditing] = useState(false)
   const [isDirty, setIsDirty] = useState(false)
 
-  const headers = { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' }
-
   const ensureMergeGateRule = (ruleList: ComplianceRule[]): ComplianceRule[] => {
     if (!ruleList.some(r => r.check_key === 'merge_gate_registered')) {
       return [
@@ -117,14 +122,11 @@ export const ManagedCompliance: React.FC<ManagedComplianceProps> = ({ isAdmin = 
   const fetchBaseline = async () => {
     setLoading(true)
     try {
-      const res = await fetch(`${apiBase}/managed-repos/compliance/baseline`, { headers })
-      if (res.ok) {
-        const data: ComplianceBaseline = await res.json()
-        setBaseline(data)
-        setRules(ensureMergeGateRule(data.rules || []))
-        setDescription(data.description || '')
-        setIsDirty(false)
-      }
+      const data = await getComplianceBaseline({ apiBase, token })
+      setBaseline(data)
+      setRules(ensureMergeGateRule(data.rules || []))
+      setDescription(data.description || '')
+      setIsDirty(false)
     } catch (err) {
       console.error('获取全局合规基线失败:', err)
       showToast('获取全局合规基线失败', 'error')
@@ -140,28 +142,19 @@ export const ManagedCompliance: React.FC<ManagedComplianceProps> = ({ isAdmin = 
   const handleSave = async () => {
     setSubmitting(true)
     try {
-      const body = JSON.stringify({
-        name: baseline?.name || '全局合规基线',
-        description,
-        rules,
-      })
-
-      const res = await fetch(`${apiBase}/managed-repos/compliance/baseline`, {
-        method: 'PUT',
-        headers,
-        body,
-      })
-
-      if (res.ok) {
-        showToast('全局合规基线配置已保存', 'success')
-        setIsDirty(false)
-        fetchBaseline()
-      } else {
-        const data = await res.json()
-        showToast(data.error || '保存失败', 'error')
-      }
+      await updateComplianceBaseline(
+        {
+          name: baseline?.name || '全局合规基线',
+          description,
+          rules,
+        },
+        { apiBase, token },
+      )
+      showToast('全局合规基线配置已保存', 'success')
+      setIsDirty(false)
+      fetchBaseline()
     } catch (err) {
-      showToast('网络错误', 'error')
+      showToast(getErrorMessage(err, '保存失败'), 'error')
     } finally {
       setSubmitting(false)
     }
@@ -169,14 +162,11 @@ export const ManagedCompliance: React.FC<ManagedComplianceProps> = ({ isAdmin = 
 
   const resetToDefault = async () => {
     try {
-      const res = await fetch(`${apiBase}/managed-repos/compliance/default-rules`, { headers })
-      if (res.ok) {
-        const defaultRules = await res.json()
-        setRules(ensureMergeGateRule(defaultRules || []))
-        setIsDirty(true)
-        showToast('已重置为系统内置默认规则（点击保存后生效）', 'info')
-      }
-    } catch (err) {
+      const defaultRules = await getComplianceDefaultRules({ apiBase, token })
+      setRules(ensureMergeGateRule(defaultRules || []))
+      setIsDirty(true)
+      showToast('已重置为系统内置默认规则（点击保存后生效）', 'info')
+    } catch {
       showToast('重置失败', 'error')
     }
   }
@@ -184,18 +174,10 @@ export const ManagedCompliance: React.FC<ManagedComplianceProps> = ({ isAdmin = 
   const triggerAudit = async () => {
     setAuditing(true)
     try {
-      const res = await fetch(`${apiBase}/managed-repos/compliance/audit`, {
-        method: 'POST',
-        headers,
-      })
-      if (res.ok) {
-        const data = await res.json()
-        showToast(`全量合规巡检完成：成功 ${data.success} 仓，失败 ${data.fail} 仓`, 'success')
-      } else {
-        showToast('巡检失败', 'error')
-      }
+      const data = await triggerComplianceAudit({ apiBase, token })
+      showToast(`全量合规巡检完成：成功 ${data.success} 仓，失败 ${data.fail} 仓`, 'success')
     } catch (err) {
-      showToast('网络错误', 'error')
+      showToast(getErrorMessage(err, '巡检失败'), 'error')
     } finally {
       setAuditing(false)
     }

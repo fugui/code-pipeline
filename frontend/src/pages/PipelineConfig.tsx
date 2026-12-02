@@ -19,9 +19,18 @@ import {
   FolderTree,
   Unlink
 } from 'lucide-react'
-import { Pipeline, ExecutionScheme, PipelineGroup } from '../types'
+import { Pipeline, ExecutionScheme, PipelineGroup, SyncSchemeData } from '../types'
 import { SyncDiffModal, CalculateDiffResponse } from '../components/SyncDiffModal'
-import { Modal } from '@code/common'
+import { Modal, useConfirm, useToast } from '@code/common'
+import {
+  confirmSyncExecutionSchemes,
+  deletePipelineGroup,
+  diffExecutionSchemes,
+  getErrorMessage,
+  listExecutionSchemes,
+  savePipelineGroup,
+  updatePipelineGroupMembers,
+} from '../api'
 
 export interface PipelineConfigProps {
   isAdmin?: boolean
@@ -60,6 +69,8 @@ export const PipelineConfig: React.FC<PipelineConfigProps> = ({
   onEditPipeline,
   onDeletePipeline
 }) => {
+  const { showToast } = useToast()
+  const confirmDialog = useConfirm()
   const [selectedType, setSelectedType] = useState<string>('ALL')
   const [allSchemes, setAllSchemes] = useState<ExecutionScheme[]>([])
 
@@ -91,13 +102,8 @@ export const PipelineConfig: React.FC<PipelineConfigProps> = ({
   // 获取所有执行方案
   const fetchAllSchemes = async () => {
     try {
-      const res = await fetch(`${apiBase}/execution-schemes`, {
-        headers: token ? { 'Authorization': `Bearer ${token}` } : {}
-      })
-      if (res.ok) {
-        const data = await res.json()
-        setAllSchemes(Array.isArray(data) ? data : [])
-      }
+      const data = await listExecutionSchemes(undefined, { apiBase, token })
+      setAllSchemes(Array.isArray(data) ? data : [])
     } catch (err) {
       console.error('Failed to fetch all execution schemes', err)
     }
@@ -275,33 +281,24 @@ export const PipelineConfig: React.FC<PipelineConfigProps> = ({
     if (!activeGroup || !activeGroup.group_key || !activeGroup.name) return
     setSavingGroup(true)
     try {
-      const method = activeGroup.id ? 'PUT' : 'POST'
-      const url = activeGroup.id ? `${apiBase}/pipeline-groups/${activeGroup.id}` : `${apiBase}/pipeline-groups`
-      const res = await fetch(url, {
-        method,
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
-        },
-        body: JSON.stringify({
+      await savePipelineGroup(
+        {
+          id: activeGroup.id,
           group_key: activeGroup.group_key,
           name: activeGroup.name,
           is_active: activeGroup.is_active ?? true,
-          description: activeGroup.description || ''
-        })
-      })
-      if (res.ok) {
-        setShowGroupModal(false)
-        setActiveGroup(null)
-        onRefreshGroups && onRefreshGroups()
-        onRefreshPipelines && onRefreshPipelines()
-      } else {
-        const err = await res.json().catch(() => ({}))
-        alert(`保存流水线组失败: ${err.error || res.statusText}`)
-      }
+          description: activeGroup.description || '',
+        },
+        { apiBase, token },
+      )
+      setShowGroupModal(false)
+      setActiveGroup(null)
+      onRefreshGroups && onRefreshGroups()
+      onRefreshPipelines && onRefreshPipelines()
+      showToast('流水线组保存成功', 'success')
     } catch (err) {
       console.error(err)
-      alert('保存流水线组请求异常')
+      showToast(`保存流水线组失败: ${getErrorMessage(err, '保存流水线组请求异常')}`, 'error')
     } finally {
       setSavingGroup(false)
     }
@@ -311,29 +308,28 @@ export const PipelineConfig: React.FC<PipelineConfigProps> = ({
   const handleDeleteGroup = async (group: PipelineGroup) => {
     const pipelinesInThisGroup = pipelines.filter(p => p.group_id === group.id)
     if (pipelinesInThisGroup.length > 0) {
-      alert(`无法删除流水线组 "${group.name}": 组内仍有 ${pipelinesInThisGroup.length} 条物理流水线，请先将流水线移出组后再删除。`)
+      showToast(`无法删除流水线组 "${group.name}": 组内仍有 ${pipelinesInThisGroup.length} 条物理流水线，请先将流水线移出组后再删除。`, 'warning')
       return
     }
 
-    if (!confirm(`确定要删除流水线组 "${group.name}" 吗？此操作不可撤销。`)) {
+    const ok = await confirmDialog({
+      title: '删除流水线组',
+      content: `确定要删除流水线组 "${group.name}" 吗？此操作不可撤销。`,
+      type: 'danger',
+      confirmText: '确认删除',
+    })
+    if (!ok) {
       return
     }
 
     try {
-      const res = await fetch(`${apiBase}/pipeline-groups/${group.id}`, {
-        method: 'DELETE',
-        headers: token ? { 'Authorization': `Bearer ${token}` } : {}
-      })
-      if (res.ok) {
-        onRefreshGroups && onRefreshGroups()
-        onRefreshPipelines && onRefreshPipelines()
-      } else {
-        const err = await res.json().catch(() => ({}))
-        alert(`删除流水线组失败: ${err.error || res.statusText}`)
-      }
+      await deletePipelineGroup(group.id, { apiBase, token })
+      onRefreshGroups && onRefreshGroups()
+      onRefreshPipelines && onRefreshPipelines()
+      showToast('流水线组已删除', 'success')
     } catch (err) {
       console.error(err)
-      alert('删除流水线组请求异常')
+      showToast(`删除流水线组失败: ${getErrorMessage(err, '删除流水线组请求异常')}`, 'error')
     }
   }
 
@@ -348,30 +344,22 @@ export const PipelineConfig: React.FC<PipelineConfigProps> = ({
     if (!attachModalGroup || selectedPipelineIdsToAttach.length === 0) return
     setAttaching(true)
     try {
-      const res = await fetch(`${apiBase}/pipeline-groups/${attachModalGroup.id}/pipelines`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
-        },
-        body: JSON.stringify({
+      await updatePipelineGroupMembers(
+        attachModalGroup.id,
+        {
           pipeline_ids: selectedPipelineIdsToAttach,
-          action: 'attach'
-        })
-      })
-
-      if (res.ok) {
-        setAttachModalGroup(null)
-        setSelectedPipelineIdsToAttach([])
-        onRefreshGroups && onRefreshGroups()
-        onRefreshPipelines && onRefreshPipelines()
-      } else {
-        const err = await res.json().catch(() => ({}))
-        alert(`关联流水线入组失败: ${err.error || res.statusText}`)
-      }
+          action: 'attach',
+        },
+        { apiBase, token },
+      )
+      setAttachModalGroup(null)
+      setSelectedPipelineIdsToAttach([])
+      onRefreshGroups && onRefreshGroups()
+      onRefreshPipelines && onRefreshPipelines()
+      showToast('关联流水线入组成功', 'success')
     } catch (err) {
       console.error(err)
-      alert('关联流水线请求异常')
+      showToast(`关联流水线入组失败: ${getErrorMessage(err, '关联流水线请求异常')}`, 'error')
     } finally {
       setAttaching(false)
     }
@@ -379,34 +367,32 @@ export const PipelineConfig: React.FC<PipelineConfigProps> = ({
 
   // 移出流水线出组
   const handleDetachPipeline = async (pipeline: Pipeline) => {
-    if (!pipeline.group_id) return
-    if (!confirm(`确定要将流水线 "${pipeline.name}" 移出当前流水线组吗？移出后它将变为未纳入分组状态。`)) {
+    if (!pipeline.group_id || !pipeline.id) return
+    const ok = await confirmDialog({
+      title: '移出流水线组',
+      content: `确定要将流水线 "${pipeline.name}" 移出当前流水线组吗？移出后它将变为未纳入分组状态。`,
+      type: 'warning',
+      confirmText: '确认移出',
+    })
+    if (!ok) {
       return
     }
 
     try {
-      const res = await fetch(`${apiBase}/pipeline-groups/${pipeline.group_id}/pipelines`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
-        },
-        body: JSON.stringify({
+      await updatePipelineGroupMembers(
+        pipeline.group_id,
+        {
           pipeline_ids: [pipeline.id],
-          action: 'detach'
-        })
-      })
-
-      if (res.ok) {
-        onRefreshGroups && onRefreshGroups()
-        onRefreshPipelines && onRefreshPipelines()
-      } else {
-        const err = await res.json().catch(() => ({}))
-        alert(`移出流水线失败: ${err.error || res.statusText}`)
-      }
+          action: 'detach',
+        },
+        { apiBase, token },
+      )
+      onRefreshGroups && onRefreshGroups()
+      onRefreshPipelines && onRefreshPipelines()
+      showToast('流水线已移出分组', 'success')
     } catch (err) {
       console.error(err)
-      alert('移出流水线请求异常')
+      showToast(`移出流水线失败: ${getErrorMessage(err, '移出流水线请求异常')}`, 'error')
     }
   }
 
@@ -417,33 +403,25 @@ export const PipelineConfig: React.FC<PipelineConfigProps> = ({
   }
 
   const handleConfirmJoin = async () => {
-    if (!joinModalPipeline || !targetGroupIdToJoin) return
+    if (!joinModalPipeline || !joinModalPipeline.id || !targetGroupIdToJoin) return
     setJoining(true)
     try {
-      const res = await fetch(`${apiBase}/pipeline-groups/${targetGroupIdToJoin}/pipelines`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
-        },
-        body: JSON.stringify({
+      await updatePipelineGroupMembers(
+        Number(targetGroupIdToJoin),
+        {
           pipeline_ids: [joinModalPipeline.id],
-          action: 'attach'
-        })
-      })
-
-      if (res.ok) {
-        setJoinModalPipeline(null)
-        setTargetGroupIdToJoin('')
-        onRefreshGroups && onRefreshGroups()
-        onRefreshPipelines && onRefreshPipelines()
-      } else {
-        const err = await res.json().catch(() => ({}))
-        alert(`加入流水线组失败: ${err.error || res.statusText}`)
-      }
+          action: 'attach',
+        },
+        { apiBase, token },
+      )
+      setJoinModalPipeline(null)
+      setTargetGroupIdToJoin('')
+      onRefreshGroups && onRefreshGroups()
+      onRefreshPipelines && onRefreshPipelines()
+      showToast('流水线加入分组成功', 'success')
     } catch (err) {
       console.error(err)
-      alert('加入流水线组请求异常')
+      showToast(`加入流水线组失败: ${getErrorMessage(err, '加入流水线组请求异常')}`, 'error')
     } finally {
       setJoining(false)
     }
@@ -457,22 +435,14 @@ export const PipelineConfig: React.FC<PipelineConfigProps> = ({
     setDiffResult(null)
 
     try {
-      const res = await fetch(`${apiBase}/execution-schemes/diff?pipeline_id=${encodeURIComponent(p.pipeline_id || p.id || '')}`, {
-        method: 'POST',
-        headers: token ? { 'Authorization': `Bearer ${token}` } : {}
-      })
-
-      if (res.ok) {
-        const data = await res.json()
-        setDiffResult(data)
-      } else {
-        const errData = await res.json().catch(() => ({}))
-        alert(`差异计算失败: ${errData.error || res.statusText}`)
-        setDiffModalVisible(false)
-      }
+      const data = await diffExecutionSchemes<CalculateDiffResponse>(
+        p.pipeline_id || p.id || '',
+        { apiBase, token },
+      )
+      setDiffResult(data)
     } catch (err) {
       console.error('Failed to calculate diff', err)
-      alert('计算流水线同步差异失败')
+      showToast(`差异计算失败: ${getErrorMessage(err, '计算流水线同步差异失败')}`, 'error')
       setDiffModalVisible(false)
     } finally {
       setDiffLoading(false)
@@ -482,27 +452,13 @@ export const PipelineConfig: React.FC<PipelineConfigProps> = ({
   // 提交同步确认
   const handleConfirmSync = async (payload: {
     pipeline_id: number
-    add_schemes: any[]
-    update_schemes: any[]
+    add_schemes: SyncSchemeData[]
+    update_schemes: SyncSchemeData[]
     delete_local_ids: number[]
   }) => {
-    const res = await fetch(`${apiBase}/execution-schemes/sync-confirm`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token ? { 'Authorization': `Bearer ${token}` } : {})
-      },
-      body: JSON.stringify(payload)
-    })
-
-    if (res.ok) {
-      const data = await res.json()
-      alert(data.message || '同步更新已成功应用！')
-      await fetchAllSchemes()
-    } else {
-      const errData = await res.json().catch(() => ({}))
-      throw new Error(errData.error || '同步应用失败')
-    }
+    const data = await confirmSyncExecutionSchemes(payload, { apiBase, token })
+    showToast(data.message || '同步更新已成功应用！', 'success')
+    await fetchAllSchemes()
   }
 
   // 类型 Badge 样式

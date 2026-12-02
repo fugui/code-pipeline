@@ -10,6 +10,7 @@ import {
   getDepartmentDisplayPath,
   getShortDepartmentPath,
   resolveRepoWebUrl,
+  useConfirm,
   useToast,
   type Department as CommonDepartment,
 } from '@code/common'
@@ -18,7 +19,21 @@ import {
   CheckCircle2, XCircle, Clock, History, ExternalLink,
   ChevronUp, ChevronDown
 } from 'lucide-react'
-import { ManagedCommitter, MergeGateLog, ChangeLogEntry, SyncResult } from '../types'
+import { ManagedCommitter, MergeGateLog, ChangeLogEntry } from '../types'
+import {
+  ApiError,
+  cleanupMergeGateLogs,
+  createAuthFetch,
+  createCommitter,
+  deleteCommitter,
+  getCommitterFilterOptions,
+  getErrorMessage,
+  listCommitters,
+  listMergeGateLogs,
+  syncCommitters,
+  toggleCommitterStatus,
+  updateCommitter,
+} from '../api'
 import { useSearchParams } from 'react-router-dom'
 
 interface ManagedCommittersProps {
@@ -35,6 +50,7 @@ export const ManagedCommitters: React.FC<ManagedCommittersProps> = ({
   token
 }) => {
   const { showToast } = useToast()
+  const confirmDialog = useConfirm()
   const [searchParams, setSearchParams] = useSearchParams()
   const [activeTab, setActiveTab] = useState<TabType>(() => {
     const tab = searchParams.get('tab')
@@ -97,32 +113,30 @@ export const ManagedCommitters: React.FC<ManagedCommittersProps> = ({
  // ── Create/Edit form state ──
   const [formData, setFormData] = useState<{ account: string; role: string; position_type: string; user_id: number | '' }>({ account: '', role: '', position_type: '', user_id: '' })
 
-  const authHeaders = { 'Authorization': `Bearer ${token}` }
-
-  const authFetch = useCallback((url: string, options: RequestInit = {}) => {
-    return fetch(url, { ...options, headers: { ...options.headers, 'Authorization': `Bearer ${token}` } })
-  }, [token])
+  const authFetch = useCallback(
+    (url: string, options: RequestInit = {}) => createAuthFetch(token)(url, options),
+    [token],
+  )
 
 // ═══ Fetch committers ═══
  const fetchCommitters = useCallback(async () => {
    setLoading(true)
    try {
-     const params = new URLSearchParams()
-     params.append('page', String(currentPage))
-     params.append('page_size', String(pageSize))
-     if (searchQuery) params.append('q', searchQuery)
-     if (statusFilter !== 'all') params.append('status', statusFilter)
-     if (positionTypeFilter !== 'all') params.append('position_type', positionTypeFilter)
-     if (departmentFilter !== null) params.append('department_id', String(departmentFilter))
-     params.append('sort', sortField)
-     params.append('order', sortOrder)
-
-     const res = await fetch(`${apiBase}/managed-repos/committers?${params.toString()}`, { headers: authHeaders })
-     if (res.ok) {
-       const data = await res.json()
-       setCommitters(data.items || [])
-       setTotal(data.total || 0)
-     }
+     const data = await listCommitters(
+       {
+         page: currentPage,
+         page_size: pageSize,
+         q: searchQuery || undefined,
+         status: statusFilter,
+         position_type: positionTypeFilter,
+         department_id: departmentFilter,
+         sort: sortField,
+         order: sortOrder,
+       },
+       { apiBase, token },
+     )
+     setCommitters(data.items || [])
+     setTotal(data.total || 0)
    } catch (err) {
      console.error('Failed to fetch committers:', err)
    } finally {
@@ -132,9 +146,11 @@ export const ManagedCommitters: React.FC<ManagedCommittersProps> = ({
 
  // ═══ Fetch filter options (position types + departments) ═══
  useEffect(() => {
-   fetch(`${apiBase}/managed-repos/committers/filter-options`, { headers: authHeaders })
-     .then(res => res.json())
-     .then(data => setFilterOptions({ position_types: data.position_types || [], departments: data.departments || [] }))
+   getCommitterFilterOptions({ apiBase, token })
+     .then(data => setFilterOptions({
+       position_types: data.position_types || [],
+       departments: (data.departments || []) as CommonDepartment[],
+     }))
      .catch(err => console.error('Failed to fetch filter options:', err))
  }, [apiBase, token])
 
@@ -142,19 +158,18 @@ export const ManagedCommitters: React.FC<ManagedCommittersProps> = ({
   const fetchGateLogs = useCallback(async () => {
     setGateLogLoading(true)
     try {
-      const params = new URLSearchParams()
-      params.append('page', String(logPage))
-      params.append('page_size', String(logPageSize))
-      if (gateLogFilter.username) params.append('username', gateLogFilter.username)
-      if (gateLogFilter.passed !== 'all') params.append('passed', gateLogFilter.passed)
-      if (gateLogFilter.project_id) params.append('project_id', gateLogFilter.project_id)
-
-      const res = await fetch(`${apiBase}/managed-repos/merge-gate-logs?${params.toString()}`, { headers: authHeaders })
-      if (res.ok) {
-        const data = await res.json()
-        setGateLogs(data.items || [])
-        setGateLogTotal(data.total || 0)
-      }
+      const data = await listMergeGateLogs(
+        {
+          page: logPage,
+          page_size: logPageSize,
+          username: gateLogFilter.username || undefined,
+          passed: gateLogFilter.passed,
+          project_id: gateLogFilter.project_id || undefined,
+        },
+        { apiBase, token },
+      )
+      setGateLogs(data.items || [])
+      setGateLogTotal(data.total || 0)
     } catch (err) {
       console.error('Failed to fetch gate logs:', err)
     } finally {
@@ -189,24 +204,17 @@ export const ManagedCommitters: React.FC<ManagedCommittersProps> = ({
   const handleSync = async () => {
     setSyncing(true)
     try {
-      const res = await fetch(`${apiBase}/managed-repos/committers/sync`, {
-        method: 'POST',
-        headers: { ...authHeaders, 'Content-Type': 'application/json' }
-      })
-      if (res.ok) {
-        const result: SyncResult = await res.json()
-        showToast(`同步完成: 新增 ${result.new}, 更新 ${result.updated}, 免职 ${result.dismissed}, 自动建用户 ${result.auto_created_users}`, 'success')
-        fetchCommitters()
-      } else if (res.status === 401) {
+      const result = await syncCommitters({ apiBase, token })
+      showToast(`同步完成: 新增 ${result.new}, 更新 ${result.updated}, 免职 ${result.dismissed}, 自动建用户 ${result.auto_created_users}`, 'success')
+      fetchCommitters()
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
         showToast('SSO 会话已过期，请重新登录', 'error')
-      } else if (res.status === 403) {
+      } else if (err instanceof ApiError && err.status === 403) {
         showToast('仅超级管理员可执行同步操作', 'error')
       } else {
-        const err = await res.json().catch(() => ({ error: '同步失败' }))
-        showToast(`同步失败: ${err.error}`, 'error')
+        showToast(`同步失败: ${getErrorMessage(err, '同步失败')}`, 'error')
       }
-    } catch (err) {
-      showToast('同步请求失败', 'error')
     } finally {
       setSyncing(false)
     }
@@ -226,22 +234,13 @@ export const ManagedCommitters: React.FC<ManagedCommittersProps> = ({
       }
       if (formData.user_id) body.user_id = formData.user_id
 
-      const res = await fetch(`${apiBase}/managed-repos/committers`, {
-        method: 'POST',
-        headers: { ...authHeaders, 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
-      })
-      if (res.ok) {
-        showToast('任命成功', 'success')
-        setCreateFormOpen(false)
-        setFormData({ account: '', role: '', position_type: '', user_id: '' })
-        fetchCommitters()
-      } else {
-        const err = await res.json().catch(() => ({ error: '任命失败' }))
-        showToast(`任命失败: ${err.error}`, 'error')
-      }
+      await createCommitter(body, { apiBase, token })
+      showToast('任命成功', 'success')
+      setCreateFormOpen(false)
+      setFormData({ account: '', role: '', position_type: '', user_id: '' })
+      fetchCommitters()
     } catch (err) {
-      showToast('请求失败', 'error')
+      showToast(`任命失败: ${getErrorMessage(err, '任命失败')}`, 'error')
     }
   }
 
@@ -256,21 +255,12 @@ export const ManagedCommitters: React.FC<ManagedCommittersProps> = ({
       }
       if (editingCommitter.user_id) body.user_id = editingCommitter.user_id
 
-      const res = await fetch(`${apiBase}/managed-repos/committers/${editingCommitter.id}`, {
-        method: 'PUT',
-        headers: { ...authHeaders, 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
-      })
-      if (res.ok) {
-        showToast('更新成功', 'success')
-        setEditingCommitter(null)
-        fetchCommitters()
-      } else {
-        const err = await res.json().catch(() => ({ error: '更新失败' }))
-        showToast(`更新失败: ${err.error}`, 'error')
-      }
+      await updateCommitter(editingCommitter.id, body, { apiBase, token })
+      showToast('更新成功', 'success')
+      setEditingCommitter(null)
+      fetchCommitters()
     } catch (err) {
-      showToast('请求失败', 'error')
+      showToast(`更新失败: ${getErrorMessage(err, '更新失败')}`, 'error')
     }
   }
 
@@ -279,39 +269,29 @@ export const ManagedCommitters: React.FC<ManagedCommittersProps> = ({
     const action = committer.status === 'active' ? 'dismiss' : 'reactivate'
     const label = action === 'dismiss' ? '免职' : '复任'
     try {
-      const res = await fetch(`${apiBase}/managed-repos/committers/${committer.id}/${action}`, {
-        method: 'POST',
-        headers: authHeaders
-      })
-      if (res.ok) {
-        showToast(`${label}成功`, 'success')
-        fetchCommitters()
-      } else {
-        const err = await res.json().catch(() => ({ error: `${label}失败` }))
-        showToast(`${label}失败: ${err.error}`, 'error')
-      }
+      await toggleCommitterStatus(committer.id, action, { apiBase, token })
+      showToast(`${label}成功`, 'success')
+      fetchCommitters()
     } catch (err) {
-      showToast('请求失败', 'error')
+      showToast(`${label}失败: ${getErrorMessage(err, `${label}失败`)}`, 'error')
     }
   }
 
   // ═══ Delete ═══
   const handleDelete = async (committer: ManagedCommitter) => {
-    if (!confirm(`确认删除 Committer ${committer.account}？此操作不可恢复。`)) return
+    const ok = await confirmDialog({
+      title: '确认删除 Committer',
+      content: `确认删除 Committer ${committer.account}？此操作不可恢复。`,
+      type: 'danger',
+      confirmText: '确认删除',
+    })
+    if (!ok) return
     try {
-      const res = await fetch(`${apiBase}/managed-repos/committers/${committer.id}`, {
-        method: 'DELETE',
-        headers: authHeaders
-      })
-      if (res.ok) {
-        showToast('删除成功', 'success')
-        fetchCommitters()
-      } else {
-        const err = await res.json().catch(() => ({ error: '删除失败' }))
-        showToast(`删除失败: ${err.error}`, 'error')
-      }
+      await deleteCommitter(committer.id, { apiBase, token })
+      showToast('删除成功', 'success')
+      fetchCommitters()
     } catch (err) {
-      showToast('请求失败', 'error')
+      showToast(`删除失败: ${getErrorMessage(err, '删除失败')}`, 'error')
     }
   }
 
@@ -367,22 +347,13 @@ const deriveAccount = (name: string, employeeId: string): string => {
    }
    setCleaning(true)
    try {
-     const res = await fetch(`${apiBase}/managed-repos/merge-gate-logs?days=${cleanDays}`, {
-       method: 'DELETE',
-       headers: { 'Authorization': `Bearer ${token}` }
-     })
-     if (res.ok) {
-       const data = await res.json()
-       showToast(data.message || '门禁日志已成功清理', 'success')
-       setCleanModalOpen(false)
-       setLogPage(1)
-       fetchGateLogs()
-     } else {
-       const errData = await res.json().catch(() => ({}))
-       showToast(errData.error || '清理日志失败', 'error')
-     }
-   } catch {
-     showToast('网络请求失败', 'error')
+     const data = await cleanupMergeGateLogs(cleanDays, { apiBase, token })
+     showToast(data.message || '门禁日志已成功清理', 'success')
+     setCleanModalOpen(false)
+     setLogPage(1)
+     fetchGateLogs()
+   } catch (err) {
+     showToast(getErrorMessage(err, '清理日志失败'), 'error')
    } finally {
      setCleaning(false)
    }

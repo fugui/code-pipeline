@@ -51,7 +51,7 @@ export interface ExecutionLog {
   end_time?: string | null
   duration_sec: number
   code_check_details?: CodeCheckDetails | string
-  build_details?: any
+  build_details?: Record<string, unknown> | string | null
   log_content?: string
   external_log_url?: string
   build_log?: string
@@ -394,5 +394,133 @@ export interface SyncResult {
   auto_created_users: number
   total_synced: number
 }
+
+// 系统公共选项
+export interface SystemOptionsResponse {
+  users?: User[]
+  departments?: Department[]
+  subsystems?: Subsystem[]
+  products?: ProductOption[]
+}
+
+// Portal 架构元素
+export interface ArchElement {
+  id: number
+  name: string
+  name_cn?: string
+  name_en?: string
+  identifier?: string
+  type?: string
+  parent_id?: number | null
+  description?: string
+  repo_urls?: string[] | string
+  repos?: Array<{ url?: string; http_url?: string; ssh_url?: string }>
+  [key: string]: unknown
+}
+
+// 远端拉取流水线元数据响应
+export interface RemotePipelineInfo {
+  name?: string
+  type?: string
+  group_name?: string
+  description?: string
+  service_id?: string
+  workspace_id?: string
+  owner_id?: string
+  owner_name?: string
+  service_name?: string
+  is_mock?: boolean
+}
+
+// 分支审计条目
+export interface BranchAuditItem {
+  id?: number
+  branch_name: string
+  last_commit_id?: string
+  last_commit_hash?: string
+  last_commit_time?: string
+  last_commit_author?: string
+  last_author?: string
+  last_commit_message?: string
+  is_protected?: boolean
+  is_merged?: boolean
+  status: 'active' | 'stale_merged' | 'stale_unmerged' | 'merged_stale' | string
+  stale_days?: number
+}
+
+// 代码仓分页查询结果
+export interface RepoFilterOptions {
+  service_groups: string[]
+  owner_names: string[]
+  products?: ProductOption[]
+  subsystems?: Subsystem[]
+}
+
+// 执行方案同步差异相关类型
+export interface SyncSchemeData extends Partial<ExecutionScheme> {
+  [key: string]: unknown
+}
+
+// 通用分页响应
+export interface PagedResponse<T> {
+  items: T[]
+  total: number
+  page?: number
+  page_size?: number
+  pageSize?: number
+  totalPages?: number
+}
+
+// 实时 MR Hook 事件
+export interface MrEvent {
+  id: number
+  mr_id: number
+  mr_num: number
+  repo_name: string
+  repo_url: string
+  title: string
+  source_branch: string
+  target_branch: string
+  author: string
+  action: string
+  mr_url: string
+  payload: string
+  is_proto_change: boolean
+  interface_files: string
+  created_at: string
+}
+
+// 实时拉取 Git MR 列表项
+export interface GitMr {
+  id: string | number
+  iid: number
+  title: string
+  state: string
+  description: string
+  target_branch: string
+  source_branch: string
+  web_url: string
+  repo_name: string
+  author: {
+    name: string
+    username: string
+  }
+  created_at: string
+  updated_at: string
+}
+
+// Committer 筛选选项
+export interface CommitterFilterOptions {
+  position_types: string[]
+  departments: Department[]
+}
+
+// 通用简单消息响应
+export interface MessageResponse {
+  message?: string
+  error?: string
+  [key: string]: unknown
+}
+
 
 

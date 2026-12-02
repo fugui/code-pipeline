@@ -5,6 +5,7 @@ import {
   ArrowRight, Package, Webhook, FileText, TrendingDown
 } from 'lucide-react'
 import { ManagedDashboardStats } from '../types'
+import { getManagedDashboardStats, triggerComplianceAudit } from '../api'
 
 interface ManagedDashboardProps {
   apiBase: string
@@ -35,13 +36,8 @@ export const ManagedDashboard: React.FC<ManagedDashboardProps> = ({ apiBase, tok
   const fetchStats = async () => {
     setLoading(true)
     try {
-      const res = await fetch(`${apiBase}/managed-repos/dashboard/stats`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      })
-      if (res.ok) {
-        const data = await res.json()
-        setStats(data)
-      }
+      const data = await getManagedDashboardStats({ apiBase, token })
+      setStats(data)
     } catch (err) {
       console.error('获取 Dashboard 统计失败:', err)
     } finally {
@@ -52,13 +48,8 @@ export const ManagedDashboard: React.FC<ManagedDashboardProps> = ({ apiBase, tok
   const triggerAudit = async () => {
     setAuditing(true)
     try {
-      const res = await fetch(`${apiBase}/managed-repos/compliance/audit`, {
-        method: 'POST',
-        headers: { 'Authorization': `Bearer ${token}` }
-      })
-      if (res.ok) {
-        await fetchStats()
-      }
+      await triggerComplianceAudit({ apiBase, token })
+      await fetchStats()
     } catch (err) {
       console.error('合规巡检触发失败:', err)
     } finally {

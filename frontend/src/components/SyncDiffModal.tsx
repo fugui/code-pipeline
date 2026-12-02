@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react'
-import { AUTH_TOKEN_KEY, Drawer } from '@code/common'
+import { Drawer } from '@code/common'
 import { 
   PlusCircle, 
   AlertTriangle, 
@@ -12,7 +12,8 @@ import {
   Trash2,
   Check
 } from 'lucide-react'
-import { Pipeline } from '../types'
+import { Pipeline, SyncSchemeData } from '../types'
+import { getErrorMessage, syncExecutionSchemeItem } from '../api'
 
 export interface DiffItemChange {
   category: 'scheme' | 'mr_binding' | 'execution_plan'
@@ -29,7 +30,7 @@ export interface AddDiffItem {
   branchs: string
   mr_trigger: boolean
   daily_build: boolean
-  scheme_data: any
+  scheme_data: SyncSchemeData
 }
 
 export interface UpdateDiffItem {
@@ -39,7 +40,7 @@ export interface UpdateDiffItem {
   repository_name: string
   branchs: string
   changes: DiffItemChange[]
-  new_scheme_data: any
+  new_scheme_data: SyncSchemeData
 }
 
 export interface DeleteDiffItem {
@@ -88,8 +89,8 @@ interface SyncDiffModalProps {
   onRefreshDiff?: () => Promise<void> | void
   onConfirmSync?: (payload: {
     pipeline_id: number
-    add_schemes: any[]
-    update_schemes: any[]
+    add_schemes: SyncSchemeData[]
+    update_schemes: SyncSchemeData[]
     delete_local_ids: number[]
   }) => Promise<void>
 }
@@ -144,55 +145,35 @@ export const SyncDiffModal: React.FC<SyncDiffModalProps> = ({
     action?: string
     local_id?: number
     remote_scheme_id?: string
-    scheme_data?: any
+    scheme_data?: SyncSchemeData
   }) => {
     if (!diffResult && !pipeline) return
     setSyncingKey(params.key)
     setMsgNotice(null)
 
-    const token = localStorage.getItem(AUTH_TOKEN_KEY)
-    
-    // 动态判断 apiBase 前缀，完美兼容微前端环境下的 /pipeline 前缀与独立部署模式
     const isEmbedded = window.location.pathname.startsWith('/pipeline')
-    let apiBase = propApiBase
-    if (!apiBase) {
-      if (window.location.origin.includes('localhost') || window.location.origin.includes('127.0.0.1')) {
-        apiBase = isEmbedded ? 'http://192.168.56.18:8000/pipeline/api' : 'http://192.168.56.18:8000/api'
-      } else {
-        apiBase = isEmbedded ? '/pipeline/api' : '/api'
-      }
-    }
+    const resolvedApiBase = propApiBase || (isEmbedded ? '/pipeline/api' : '/api')
 
     try {
-      const res = await fetch(`${apiBase}/execution-schemes/sync-item`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
-        },
-        body: JSON.stringify({
+      const data = await syncExecutionSchemeItem(
+        {
           pipeline_id: diffResult?.pipeline_id || pipeline?.id || 0,
           direction: params.direction,
           category: params.category || 'full',
           action: params.action || 'upsert',
           local_id: params.local_id || 0,
           remote_scheme_id: params.remote_scheme_id || '',
-          scheme_data: params.scheme_data || {}
-        })
-      })
-
-      const data = await res.json()
-      if (res.ok) {
-        setMsgNotice({ type: 'success', text: data.message || '定向同步成功！' })
-        if (onRefreshDiff) {
-          await onRefreshDiff()
-        }
-      } else {
-        setMsgNotice({ type: 'error', text: data.error || '定向同步失败' })
+          scheme_data: params.scheme_data || {},
+        },
+        { apiBase: resolvedApiBase },
+      )
+      setMsgNotice({ type: 'success', text: data.message || '定向同步成功！' })
+      if (onRefreshDiff) {
+        await onRefreshDiff()
       }
-    } catch (err: any) {
+    } catch (err) {
       console.error('Failed to sync single item', err)
-      setMsgNotice({ type: 'error', text: err.message || '网络请求发生错误' })
+      setMsgNotice({ type: 'error', text: getErrorMessage(err, '定向同步失败') })
     } finally {
       setSyncingKey(null)
     }

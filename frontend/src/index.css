@@ -1,5 +1,4 @@
 @import '@code/common/src/styles/theme.css';
-@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700&family=Fira+Code:wght@400;500&display=swap');
 
 :root {
   --bg-primary: var(--bg-color);
@@ -15,14 +14,14 @@
   --accent-pending: var(--color-info);
   
   --text-main: var(--text-color);
-  --text-secondary: var(--text-secondary);
+  --text-secondary: var(--color-text-secondary);
   --text-muted: var(--color-text-muted);
 
   --terminal-bg: var(--color-bg-app);
   --terminal-text: var(--color-text-secondary);
   
-  --font-sans: 'Plus Jakarta Sans', var(--font-family-sans);
-  --font-mono: 'Fira Code', var(--font-family-mono);
+  --font-sans: var(--font-family-sans);
+  --font-mono: var(--font-family-mono);
   
   --transition: var(--transition-normal);
   --shadow: var(--shadow-md);
@@ -284,17 +283,6 @@
   from {
     opacity: 0;
     transform: translateY(-6px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@keyframes fadeSlideUp {
-  from {
-    opacity: 0;
-    transform: translateY(12px);
   }
   to {
     opacity: 1;
