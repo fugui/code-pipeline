@@ -87,7 +87,7 @@ export const RepoTable: React.FC<RepoTableProps> = ({
 
   return (
     <>
-      <div className="flex-1 overflow-y-auto code-mrepo-table-wrap">
+      <div className="code-mrepo-table-wrap">
         <table className="code-table code-mrepo-table">
           <thead>
             <tr>

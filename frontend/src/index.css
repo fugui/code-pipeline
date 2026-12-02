@@ -26,9 +26,13 @@
   --transition: var(--transition-normal);
   --shadow: var(--shadow-md);
   --radius: var(--radius-lg, 12px);
+  --pipeline-main-pad-y: 24px;
+  --pipeline-main-pad-x: 32px;
 }
 
 .pipeline-app {
+  display: flex;
+  flex-direction: column;
   font-family: var(--font-sans);
   background-color: var(--bg-primary);
   background-image: 
@@ -38,6 +42,20 @@
   color: var(--text-main);
   min-height: 100vh;
   -webkit-font-smoothing: antialiased;
+}
+
+.pipeline-app--embedded {
+  min-height: 100%;
+}
+
+.pipeline-app:has(.code-mrepo-layout) {
+  height: 100vh;
+  overflow: hidden;
+}
+
+.pipeline-app--embedded:has(.code-mrepo-layout) {
+  height: 100%;
+  overflow: hidden;
 }
 
 .pipeline-app * {
@@ -359,17 +377,28 @@
    ========================================================================== */
 .code-pipeline-shell {
   display: flex;
-  min-height: 100vh;
+  flex: 1;
+  min-height: 0;
 }
 
 .code-pipeline-main {
   flex: 1;
   min-width: 0;
-  padding: 32px 40px;
+  min-height: 0;
+  padding: var(--pipeline-main-pad-y, 24px) var(--pipeline-main-pad-x, 32px);
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 24px;
+}
+
+.pipeline-app--embedded .code-pipeline-main {
+  overflow-y: visible;
+}
+
+.pipeline-app:has(.code-mrepo-layout) .code-pipeline-main,
+.pipeline-app--embedded:has(.code-mrepo-layout) .code-pipeline-main {
+  overflow: hidden;
 }
 
 .code-pipeline-fullscreen-loader {
@@ -379,6 +408,10 @@
   justify-content: center;
   align-items: center;
   height: 100vh;
+}
+
+.code-pipeline-fullscreen-loader--embedded {
+  height: calc(100vh - var(--portal-header-height, 80px));
 }
 
 .code-pipeline-loader-icon {

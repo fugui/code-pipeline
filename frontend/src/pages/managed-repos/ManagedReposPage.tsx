@@ -110,7 +110,7 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
     : []
 
   return (
-    <div className="flex-1 flex-row code-mrepo-layout">
+    <div className={`code-mrepo-layout${isEmbedded ? ' code-mrepo-layout--embedded' : ''}`}>
       <GroupTreeSidebar
         isAdmin={isAdmin}
         groups={data.groups}
@@ -127,7 +127,7 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         onToggleGroupExpand={data.toggleGroupExpand}
       />
 
-      <div className="flex-1 flex-col overflow-hidden code-mrepo-main-col">
+      <div className="flex-1 flex-col code-mrepo-main-col">
         {/* 当前组信息与快捷操作 */}
         <div className="code-card flex-between code-mrepo-header-card">
           <div className="code-mrepo-header-main">
@@ -225,7 +225,7 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         </div>
 
         {/* 仓库列表主卡片 */}
-        <div className="code-card flex-1 flex-col overflow-hidden code-mrepo-table-card">
+        <div className="code-card flex-col code-mrepo-table-card">
           <RepoFilterToolbar
             isAdmin={isAdmin}
             totalItems={data.totalItems}
