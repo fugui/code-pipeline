@@ -204,6 +204,17 @@ export const CustomAttributesSection: React.FC<CustomAttributesSectionProps> = (
         </table>
       </div>
 
+      {isAdmin && customAttrs.length > 0 && (
+        <button
+          type="button"
+          className="code-scheme-modal-attrs-add-row"
+          onClick={onAddAttr}
+        >
+          <Plus size={13} />
+          <span>添加一行参数</span>
+        </button>
+      )}
+
       {/* 批量粘贴参数弹窗 */}
       <Modal
         open={showPasteModal}
