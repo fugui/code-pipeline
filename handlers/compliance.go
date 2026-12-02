@@ -2,22 +2,20 @@ package handlers
 
 import (
 	"context"
-	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
-	"time"
 
-	"code-pipeline/database"
+	commonAudit "code-common/backend/audit"
 	"code-pipeline/models"
 	"code-pipeline/services"
 
 	"github.com/gin-gonic/gin"
-	"gorm.io/datatypes"
 )
 
 // GetGlobalComplianceBaseline 获取全局唯一的合规基线配置
-func GetGlobalComplianceBaseline(c *gin.Context) {
-	baseline, err := services.GetGlobalBaseline()
+func (h *Handlers) GetGlobalComplianceBaseline(c *gin.Context) {
+	baseline, err := h.svc.Compliance.GetGlobalBaseline(c.Request.Context())
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "获取全局合规基线失败"})
 		return
@@ -26,55 +24,38 @@ func GetGlobalComplianceBaseline(c *gin.Context) {
 }
 
 // UpdateGlobalComplianceBaseline 更新全局合规基线配置
-func UpdateGlobalComplianceBaseline(c *gin.Context) {
-	baseline, err := services.GetGlobalBaseline()
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "获取全局合规基线失败"})
-		return
-	}
-
+func (h *Handlers) UpdateGlobalComplianceBaseline(c *gin.Context) {
 	var req struct {
 		Name        string                  `json:"name"`
 		Description string                  `json:"description"`
 		Rules       []models.ComplianceRule `json:"rules"`
 	}
-
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的请求格式"})
 		return
 	}
 
-	updates := map[string]interface{}{
-		"updated_at": time.Now(),
-	}
-
-	if req.Name != "" {
-		updates["name"] = req.Name
-	}
-	if req.Description != "" {
-		updates["description"] = req.Description
-	}
-	if len(req.Rules) > 0 {
-		rulesJSON, err := json.Marshal(req.Rules)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "序列化规则失败"})
-			return
-		}
-		updates["rules"] = datatypes.JSON(rulesJSON)
-	}
-
-	if err := database.DB.Model(baseline).Updates(updates).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "更新合规基线失败"})
+	before, updated, err := h.svc.Compliance.UpdateGlobalBaseline(c.Request.Context(), services.ComplianceBaselineUpdateInput{
+		Name:        req.Name,
+		Description: req.Description,
+		Rules:       req.Rules,
+	})
+	if err != nil {
+		respondServiceError(c, err)
 		return
 	}
 
-	database.DB.First(baseline, baseline.ID)
-	c.JSON(http.StatusOK, baseline)
+	commonAudit.SetAuditContext(c, "compliance", "update_global_baseline", models.AuditLevelP1,
+		fmt.Sprintf("更新全局合规基线: %s (ID: %d)", updated.Name, updated.ID),
+		"compliance_baseline", strconv.FormatUint(uint64(updated.ID), 10), updated.Name,
+		before, updated)
+
+	c.JSON(http.StatusOK, updated)
 }
 
 // GetComplianceBaselines 获取所有合规基线模板
-func GetComplianceBaselines(c *gin.Context) {
-	baseline, err := services.GetGlobalBaseline()
+func (h *Handlers) GetComplianceBaselines(c *gin.Context) {
+	baseline, err := h.svc.Compliance.GetGlobalBaseline(c.Request.Context())
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "获取合规基线失败"})
 		return
@@ -83,8 +64,8 @@ func GetComplianceBaselines(c *gin.Context) {
 }
 
 // GetComplianceBaseline 获取单个合规基线模板
-func GetComplianceBaseline(c *gin.Context) {
-	baseline, err := services.GetGlobalBaseline()
+func (h *Handlers) GetComplianceBaseline(c *gin.Context) {
+	baseline, err := h.svc.Compliance.GetGlobalBaseline(c.Request.Context())
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "获取合规基线失败"})
 		return
@@ -93,7 +74,7 @@ func GetComplianceBaseline(c *gin.Context) {
 }
 
 // CreateComplianceBaseline 创建合规基线模板
-func CreateComplianceBaseline(c *gin.Context) {
+func (h *Handlers) CreateComplianceBaseline(c *gin.Context) {
 	var req struct {
 		Name        string                  `json:"name" binding:"required"`
 		Description string                  `json:"description"`
@@ -101,70 +82,38 @@ func CreateComplianceBaseline(c *gin.Context) {
 		Rules       []models.ComplianceRule `json:"rules"`
 		GroupIDs    []uint                  `json:"group_ids"`
 	}
-
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的请求格式"})
 		return
 	}
 
-	// 如果没有传入规则，使用默认规则
-	if len(req.Rules) == 0 {
-		req.Rules = services.DefaultComplianceRules()
-	}
-
-	rulesJSON, err := json.Marshal(req.Rules)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "序列化规则失败"})
-		return
-	}
-
-	if req.GroupIDs == nil {
-		req.GroupIDs = []uint{}
-	}
-	groupIDsJSON, err := json.Marshal(req.GroupIDs)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "序列化 GroupIDs 失败"})
-		return
-	}
-
-	// 如果设置为默认，取消其他模板的默认状态
-	if req.IsDefault {
-		database.DB.Model(&models.ComplianceBaseline{}).Where("is_default = ?", true).Update("is_default", false)
-	}
-
-	userID := c.GetUint("user_id")
-	now := time.Now()
-
-	baseline := models.ComplianceBaseline{
+	// 保持既有行为：从 c.GetUint("user_id") 读取 CreatorID
+	baseline, err := h.svc.Compliance.CreateBaseline(c.Request.Context(), services.ComplianceBaselineCreateInput{
 		Name:        req.Name,
 		Description: req.Description,
 		IsDefault:   req.IsDefault,
-		Rules:       rulesJSON,
-		GroupIDs:    groupIDsJSON,
-		CreatorID:   userID,
-		CreatedAt:   now,
-		UpdatedAt:   now,
-	}
-
-	if err := database.DB.Create(&baseline).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "创建合规基线失败"})
+		Rules:       req.Rules,
+		GroupIDs:    req.GroupIDs,
+		CreatorID:   c.GetUint("user_id"),
+	})
+	if err != nil {
+		respondServiceError(c, err)
 		return
 	}
+
+	commonAudit.SetAuditContext(c, "compliance", "create_baseline", models.AuditLevelP1,
+		fmt.Sprintf("创建合规基线模板: %s (ID: %d)", baseline.Name, baseline.ID),
+		"compliance_baseline", strconv.FormatUint(uint64(baseline.ID), 10), baseline.Name,
+		nil, baseline)
 
 	c.JSON(http.StatusCreated, baseline)
 }
 
 // UpdateComplianceBaseline 更新合规基线模板
-func UpdateComplianceBaseline(c *gin.Context) {
+func (h *Handlers) UpdateComplianceBaseline(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的 ID"})
-		return
-	}
-
-	var existing models.ComplianceBaseline
-	if err := database.DB.First(&existing, id).Error; err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "合规基线不存在"})
 		return
 	}
 
@@ -175,274 +124,139 @@ func UpdateComplianceBaseline(c *gin.Context) {
 		Rules       []models.ComplianceRule `json:"rules"`
 		GroupIDs    []uint                  `json:"group_ids"`
 	}
-
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的请求格式"})
 		return
 	}
 
-	updates := map[string]interface{}{
-		"updated_at": time.Now(),
-	}
-
-	if req.Name != "" {
-		updates["name"] = req.Name
-	}
-	if req.Description != "" {
-		updates["description"] = req.Description
-	}
-	if req.IsDefault != nil {
-		if *req.IsDefault {
-			database.DB.Model(&models.ComplianceBaseline{}).Where("is_default = ? AND id != ?", true, id).Update("is_default", false)
-		}
-		updates["is_default"] = *req.IsDefault
-	}
-	if len(req.Rules) > 0 {
-		rulesJSON, err := json.Marshal(req.Rules)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "序列化规则失败"})
-			return
-		}
-		updates["rules"] = rulesJSON
-	}
-	if req.GroupIDs != nil {
-		groupIDsJSON, err := json.Marshal(req.GroupIDs)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "序列化 GroupIDs 失败"})
-			return
-		}
-		updates["group_ids"] = groupIDsJSON
-	}
-
-	if err := database.DB.Model(&existing).Updates(updates).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "更新合规基线失败"})
+	before, updated, err := h.svc.Compliance.UpdateBaseline(c.Request.Context(), uint(id), services.ComplianceBaselineUpdateInput{
+		Name:        req.Name,
+		Description: req.Description,
+		IsDefault:   req.IsDefault,
+		Rules:       req.Rules,
+		GroupIDs:    req.GroupIDs,
+	})
+	if err != nil {
+		respondServiceError(c, err)
 		return
 	}
 
-	database.DB.First(&existing, id)
-	c.JSON(http.StatusOK, existing)
+	commonAudit.SetAuditContext(c, "compliance", "update_baseline", models.AuditLevelP1,
+		fmt.Sprintf("更新合规基线模板: %s (ID: %d)", updated.Name, updated.ID),
+		"compliance_baseline", strconv.FormatUint(uint64(updated.ID), 10), updated.Name,
+		before, updated)
+
+	c.JSON(http.StatusOK, updated)
 }
 
 // DeleteComplianceBaseline 删除合规基线模板
-func DeleteComplianceBaseline(c *gin.Context) {
+func (h *Handlers) DeleteComplianceBaseline(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的 ID"})
 		return
 	}
 
-	var baseline models.ComplianceBaseline
-	if err := database.DB.First(&baseline, id).Error; err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "合规基线不存在"})
+	deleted, err := h.svc.Compliance.DeleteBaseline(c.Request.Context(), uint(id))
+	if err != nil {
+		respondServiceError(c, err)
 		return
 	}
 
-	if baseline.IsDefault {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "不允许删除默认合规基线模板"})
-		return
-	}
-
-	if err := database.DB.Delete(&baseline).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "删除合规基线失败"})
-		return
-	}
+	commonAudit.SetAuditContext(c, "compliance", "delete_baseline", models.AuditLevelP0,
+		fmt.Sprintf("删除合规基线模板: %s (ID: %d)", deleted.Name, deleted.ID),
+		"compliance_baseline", strconv.FormatUint(uint64(deleted.ID), 10), deleted.Name,
+		deleted, nil)
 
 	c.JSON(http.StatusOK, gin.H{"message": "已删除"})
 }
 
 // TriggerComplianceAudit 触发全量合规巡检
-func TriggerComplianceAudit(c *gin.Context) {
-	ctx := context.Background()
-	success, fail, err := services.AuditAllReposCompliance(ctx)
+func (h *Handlers) TriggerComplianceAudit(c *gin.Context) {
+	success, fail, err := h.svc.Compliance.AuditAllReposCompliance(context.Background())
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error(), "success": success, "fail": fail})
 		return
 	}
+
+	commonAudit.SetAuditContext(c, "compliance", "audit_all", models.AuditLevelP2,
+		fmt.Sprintf("触发全量合规巡检: 成功 %d, 失败 %d", success, fail),
+		"compliance_audit", "all", "全量合规巡检",
+		nil, map[string]interface{}{"success": success, "fail": fail})
+
 	c.JSON(http.StatusOK, gin.H{"message": "合规巡检完成", "success": success, "fail": fail})
 }
 
 // TriggerSingleRepoComplianceAudit 触发单仓合规巡检
-func TriggerSingleRepoComplianceAudit(c *gin.Context) {
+func (h *Handlers) TriggerSingleRepoComplianceAudit(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的 ID"})
 		return
 	}
 
-	var repo models.ManagedRepository
-	if err := database.DB.First(&repo, id).Error; err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "仓库不存在"})
+	repo, report, err := h.svc.Compliance.AuditSingleRepoByID(c.Request.Context(), uint(id))
+	if err != nil {
+		respondServiceError(c, err)
 		return
 	}
 
-	baseline, err := services.ResolveBaselineForRepo(&repo)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-
-	report, err := services.AuditRepoCompliance(c.Request.Context(), &repo, baseline)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
+	commonAudit.SetAuditContext(c, "compliance", "audit_single", models.AuditLevelP2,
+		fmt.Sprintf("触发单仓合规巡检: %s (得分: %d, 等级: %s)", repo.Name, report.Score, report.Grade),
+		"managed_repository", strconv.FormatUint(uint64(repo.ID), 10), repo.Name,
+		nil, map[string]interface{}{"score": report.Score, "grade": report.Grade})
 
 	c.JSON(http.StatusOK, report)
 }
 
 // GetRepoComplianceReport 获取单仓最新合规报告
-func GetRepoComplianceReport(c *gin.Context) {
+func (h *Handlers) GetRepoComplianceReport(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的 ID"})
 		return
 	}
 
-	var report models.RepoComplianceReport
-	if err := database.DB.Where("managed_repository_id = ?", id).
-		Preload("Baseline").
-		Order("audited_at DESC").
-		First(&report).Error; err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "该仓库尚无合规报告，请先执行巡检"})
+	report, err := h.svc.Compliance.GetRepoComplianceReport(c.Request.Context(), uint(id))
+	if err != nil {
+		respondServiceError(c, err)
 		return
 	}
-
 	c.JSON(http.StatusOK, report)
 }
 
 // GetManagedDashboardStats 管控模块全局 Dashboard 统计接口
-func GetManagedDashboardStats(c *gin.Context) {
-	db := database.DB
-
-	// 基础统计
-	var totalRepos, activeRepos, archivedRepos, hiddenRepos int64
-	db.Model(&models.ManagedRepository{}).Count(&totalRepos)
-	db.Model(&models.ManagedRepository{}).Where("is_active = ? AND is_archived = ? AND is_hidden = ?", true, false, false).Count(&activeRepos)
-	db.Model(&models.ManagedRepository{}).Where("is_archived = ?", true).Count(&archivedRepos)
-	db.Model(&models.ManagedRepository{}).Where("is_hidden = ?", true).Count(&hiddenRepos)
-
-	// 分支统计
-	var totalStaleUnmerged, totalStaleMerged int64
-	db.Model(&models.ManagedBranchMonitor{}).Where("status = 'unmerged_stale'").Count(&totalStaleUnmerged)
-	db.Model(&models.ManagedBranchMonitor{}).Where("status = 'merged_stale'").Count(&totalStaleMerged)
-
-	// Webhook 覆盖率
-	var webhookRegistered int64
-	db.Model(&models.ManagedRepository{}).Where("is_active = ? AND is_archived = ? AND is_hidden = ? AND webhook_registered = ?", true, false, false, true).Count(&webhookRegistered)
-
-	// 保护分支覆盖率
-	var reposWithProtection int64
-	db.Model(&models.ManagedProtectedBranchRule{}).Distinct("managed_repository_id").Count(&reposWithProtection)
-
-	// 待审批
-	var pendingApprovals int64
-	db.Model(&models.ManagedRepoApproval{}).Where("status = 'pending'").Count(&pendingApprovals)
-
-	// 有明确负责人的仓库数
-	var reposWithOwner int64
-	db.Model(&models.ManagedRepository{}).Where("is_active = ? AND is_archived = ? AND is_hidden = ? AND owner_id > 0", true, false, false).Count(&reposWithOwner)
-
-	// 合规统计
-	var totalReports int64
-	db.Model(&models.RepoComplianceReport{}).Count(&totalReports)
-
-	var gradeA, gradeB, gradeC, gradeD int64
-	db.Model(&models.RepoComplianceReport{}).Where("grade = 'A'").Count(&gradeA)
-	db.Model(&models.RepoComplianceReport{}).Where("grade = 'B'").Count(&gradeB)
-	db.Model(&models.RepoComplianceReport{}).Where("grade = 'C'").Count(&gradeC)
-	db.Model(&models.RepoComplianceReport{}).Where("grade = 'D'").Count(&gradeD)
-
-	var avgScore float64
-	db.Model(&models.RepoComplianceReport{}).Select("COALESCE(AVG(score), 0)").Scan(&avgScore)
-
-	// 合规率 (B 级及以上视为合规)
-	complianceRate := float64(0)
-	if totalReports > 0 {
-		complianceRate = float64(gradeA+gradeB) * 100 / float64(totalReports)
+func (h *Handlers) GetManagedDashboardStats(c *gin.Context) {
+	stats, err := h.svc.Compliance.GetManagedDashboardStats(c.Request.Context())
+	if err != nil {
+		respondServiceError(c, err)
+		return
 	}
-
-	// 僵死分支 Top5 仓库
-	type StaleTop struct {
-		RepoID             uint   `json:"repo_id"`
-		RepoName           string `json:"repo_name"`
-		StaleUnmergedCount int    `json:"stale_unmerged_count"`
-	}
-	var staleTop5 []StaleTop
-	db.Model(&models.ManagedRepository{}).
-		Select("id as repo_id, name as repo_name, stale_unmerged_count").
-		Where("is_active = ? AND is_archived = ? AND is_hidden = ? AND stale_unmerged_count > 0", true, false, false).
-		Order("stale_unmerged_count DESC").
-		Limit(5).
-		Scan(&staleTop5)
-
-	// 合规评分最低 Top5 仓库
-	type ComplianceBottom struct {
-		RepoID   uint   `json:"repo_id"`
-		RepoName string `json:"repo_name"`
-		Score    int    `json:"score"`
-		Grade    string `json:"grade"`
-	}
-	var complianceBottom5 []ComplianceBottom
-	db.Table("repo_compliance_reports").
-		Select("repo_compliance_reports.managed_repository_id as repo_id, managed_repositories.name as repo_name, repo_compliance_reports.score, repo_compliance_reports.grade").
-		Joins("JOIN managed_repositories ON managed_repositories.id = repo_compliance_reports.managed_repository_id").
-		Where("managed_repositories.is_active = ? AND managed_repositories.is_archived = ?", true, false).
-		Order("repo_compliance_reports.score ASC").
-		Limit(5).
-		Scan(&complianceBottom5)
-
-	// 组统计
-	var totalGroups int64
-	db.Model(&models.ManagedGroup{}).Where("is_hidden = ?", false).Count(&totalGroups)
-
-	c.JSON(http.StatusOK, gin.H{
-		// 基础仓库统计
-		"total_repos":           totalRepos,
-		"active_repos":          activeRepos,
-		"archived_repos":        archivedRepos,
-		"hidden_repos":          hiddenRepos,
-		"total_groups":          totalGroups,
-		"repos_with_owner":      reposWithOwner,
-		"webhook_registered":    webhookRegistered,
-		"repos_with_protection": reposWithProtection,
-		"pending_approvals":     pendingApprovals,
-
-		// 分支统计
-		"total_stale_unmerged": totalStaleUnmerged,
-		"total_stale_merged":   totalStaleMerged,
-
-		// 合规统计
-		"compliance_total_reports": totalReports,
-		"compliance_avg_score":     avgScore,
-		"compliance_rate":          complianceRate,
-		"compliance_grade_a":       gradeA,
-		"compliance_grade_b":       gradeB,
-		"compliance_grade_c":       gradeC,
-		"compliance_grade_d":       gradeD,
-
-		// 排行榜
-		"stale_top5":         staleTop5,
-		"compliance_bottom5": complianceBottom5,
-	})
+	c.JSON(http.StatusOK, stats)
 }
 
-// GetDefaultComplianceRules 获取系统内置的默认合规规则集（供前端创建模板时参考）
-func GetDefaultComplianceRules(c *gin.Context) {
+// GetDefaultComplianceRules 获取系统内置的默认合规规则集
+func (h *Handlers) GetDefaultComplianceRules(c *gin.Context) {
 	c.JSON(http.StatusOK, services.DefaultComplianceRules())
 }
 
 // TriggerRepoRemoteProtectionCheck 管理员主动触发远程保护状态查询
-func TriggerRepoRemoteProtectionCheck(c *gin.Context) {
+func (h *Handlers) TriggerRepoRemoteProtectionCheck(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的 ID"})
 		return
 	}
 
-	if err := services.GetRemoteProtectionStatus(c.Request.Context(), uint(id)); err != nil {
+	if err := h.svc.Compliance.GetRemoteProtectionStatus(c.Request.Context(), uint(id)); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+
+	commonAudit.SetAuditContext(c, "compliance", "remote_protection_check", models.AuditLevelP2,
+		fmt.Sprintf("同步单仓远程保护分支状态 (仓库 ID: %d)", id),
+		"managed_repository", strconv.Itoa(id), fmt.Sprintf("repo-%d", id),
+		nil, nil)
 
 	c.JSON(http.StatusOK, gin.H{"message": "远程保护状态已同步"})
 }

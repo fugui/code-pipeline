@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,24 +12,26 @@ import (
 
 	commonAuth "code-common/backend/auth"
 	"code-common/backend/testdb"
-	"code-pipeline/database"
 	"code-pipeline/internal/testutil"
 	"code-pipeline/models"
 	"code-pipeline/services"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
-func setupCommitterTestDB(t *testing.T) {
+func setupCommitterTestEnv(t *testing.T) (*gorm.DB, *services.Container, *Handlers) {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
-	oldDB := database.DB
-	t.Cleanup(func() { database.DB = oldDB })
 
 	db := testdb.SetupIsolatedDB(t, "pipeline_committer", testutil.PipelineModels()...)
 	if db == nil {
-		return
+		t.Fatal("isolated test db must not be nil")
 	}
-	database.DB = db
+	cfg := &models.Config{}
+	svc := services.NewContainer(db, cfg, nil)
+	h := New(svc, cfg, db)
+	return db, svc, h
 }
 
 func injectSuperAdmin(c *gin.Context) {
@@ -39,7 +42,7 @@ func injectSuperAdmin(c *gin.Context) {
 }
 
 func TestManagedCommitterCRUDAndLifecycle(t *testing.T) {
-	setupCommitterTestDB(t)
+	db, svc, h := setupCommitterTestEnv(t)
 
 	// 0. 非超级管理员禁止创建 (403 Forbidden)
 	{
@@ -50,7 +53,7 @@ func TestManagedCommitterCRUDAndLifecycle(t *testing.T) {
 		c.Request.Header.Set("Content-Type", "application/json")
 		commonAuth.SetUserContext(c, &commonAuth.UserContext{UserID: 2, Roles: []string{"pipeline_admin"}})
 
-		CreateCommitter(c)
+		h.CreateCommitter(c)
 		if w.Code != http.StatusForbidden {
 			t.Fatalf("Expected 403 Forbidden for non-super_admin, got %d: %s", w.Code, w.Body.String())
 		}
@@ -71,14 +74,14 @@ func TestManagedCommitterCRUDAndLifecycle(t *testing.T) {
 		c.Request.Header.Set("Content-Type", "application/json")
 		injectSuperAdmin(c)
 
-		CreateCommitter(c)
+		h.CreateCommitter(c)
 		if w.Code != http.StatusCreated {
 			t.Fatalf("Expected status 201 Created, got %d: %s", w.Code, w.Body.String())
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
 			t.Fatalf("Failed to parse created response: %v", err)
 		}
-		if created.Account != "x00017108" || created.Status != "active" || !services.IsCommitterActive("x00017108") {
+		if created.Account != "x00017108" || created.Status != "active" || !svc.CommitterCache.IsActive("x00017108") {
 			t.Fatalf("Unexpected created committer: %+v", created)
 		}
 	}
@@ -92,7 +95,7 @@ func TestManagedCommitterCRUDAndLifecycle(t *testing.T) {
 		c.Request.Header.Set("Content-Type", "application/json")
 		injectSuperAdmin(c)
 
-		CreateCommitter(c)
+		h.CreateCommitter(c)
 		if w.Code != http.StatusConflict {
 			t.Fatalf("Expected 409 Conflict for duplicate account, got %d: %s", w.Code, w.Body.String())
 		}
@@ -103,7 +106,7 @@ func TestManagedCommitterCRUDAndLifecycle(t *testing.T) {
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		c.Request, _ = http.NewRequest(http.MethodGet, "/managed-repos/committers?q=x00017108&status=active", nil)
-		GetCommitters(c)
+		h.GetCommitters(c)
 		if w.Code != http.StatusOK {
 			t.Fatalf("GetCommitters failed: %d %s", w.Code, w.Body.String())
 		}
@@ -122,7 +125,7 @@ func TestManagedCommitterCRUDAndLifecycle(t *testing.T) {
 		c, _ = gin.CreateTestContext(w)
 		c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(int(created.ID))}}
 		c.Request, _ = http.NewRequest(http.MethodGet, "/managed-repos/committers/"+strconv.Itoa(int(created.ID)), nil)
-		GetCommitter(c)
+		h.GetCommitter(c)
 		if w.Code != http.StatusOK {
 			t.Fatalf("GetCommitter failed: %d %s", w.Code, w.Body.String())
 		}
@@ -130,7 +133,7 @@ func TestManagedCommitterCRUDAndLifecycle(t *testing.T) {
 		w = httptest.NewRecorder()
 		c, _ = gin.CreateTestContext(w)
 		c.Request, _ = http.NewRequest(http.MethodGet, "/managed-repos/committers/filter-options", nil)
-		GetCommitterFilterOptions(c)
+		h.GetCommitterFilterOptions(c)
 		if w.Code != http.StatusOK {
 			t.Fatalf("GetCommitterFilterOptions failed: %d %s", w.Code, w.Body.String())
 		}
@@ -149,7 +152,7 @@ func TestManagedCommitterCRUDAndLifecycle(t *testing.T) {
 		c.Request.Header.Set("Content-Type", "application/json")
 		injectSuperAdmin(c)
 
-		UpdateCommitter(c)
+		h.UpdateCommitter(c)
 		if w.Code != http.StatusOK {
 			t.Fatalf("UpdateCommitter failed: %d %s", w.Code, w.Body.String())
 		}
@@ -160,7 +163,7 @@ func TestManagedCommitterCRUDAndLifecycle(t *testing.T) {
 		}
 	}
 
-	// 4. 免职 (Dismiss) -> status=deactive, dismissed_at 非空, change_log 追加
+	// 4. 免职 (Dismiss)
 	{
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
@@ -168,13 +171,13 @@ func TestManagedCommitterCRUDAndLifecycle(t *testing.T) {
 		c.Request, _ = http.NewRequest(http.MethodPost, "/managed-repos/committers/"+strconv.Itoa(int(created.ID))+"/dismiss", nil)
 		injectSuperAdmin(c)
 
-		DismissCommitter(c)
+		h.DismissCommitter(c)
 		if w.Code != http.StatusOK {
 			t.Fatalf("DismissCommitter failed: %d %s", w.Code, w.Body.String())
 		}
 		var dismissed models.ManagedCommitter
 		_ = json.Unmarshal(w.Body.Bytes(), &dismissed)
-		if dismissed.Status != "deactive" || dismissed.DismissedAt == nil || services.IsCommitterActive("x00017108") {
+		if dismissed.Status != "deactive" || dismissed.DismissedAt == nil || svc.CommitterCache.IsActive("x00017108") {
 			t.Fatalf("Dismiss did not deactivate committer properly: %+v", dismissed)
 		}
 		var logs []changeLogEntry
@@ -184,7 +187,7 @@ func TestManagedCommitterCRUDAndLifecycle(t *testing.T) {
 		}
 	}
 
-	// 5. 复任 (Reactivate) -> status=active, dismissed_at=nil
+	// 5. 复任 (Reactivate)
 	{
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
@@ -192,13 +195,13 @@ func TestManagedCommitterCRUDAndLifecycle(t *testing.T) {
 		c.Request, _ = http.NewRequest(http.MethodPost, "/managed-repos/committers/"+strconv.Itoa(int(created.ID))+"/reactivate", nil)
 		injectSuperAdmin(c)
 
-		ReactivateCommitter(c)
+		h.ReactivateCommitter(c)
 		if w.Code != http.StatusOK {
 			t.Fatalf("ReactivateCommitter failed: %d %s", w.Code, w.Body.String())
 		}
 		var reactivated models.ManagedCommitter
 		_ = json.Unmarshal(w.Body.Bytes(), &reactivated)
-		if reactivated.Status != "active" || reactivated.DismissedAt != nil || !services.IsCommitterActive("x00017108") {
+		if reactivated.Status != "active" || reactivated.DismissedAt != nil || !svc.CommitterCache.IsActive("x00017108") {
 			t.Fatalf("Reactivate failed: %+v", reactivated)
 		}
 	}
@@ -211,37 +214,35 @@ func TestManagedCommitterCRUDAndLifecycle(t *testing.T) {
 		c.Request, _ = http.NewRequest(http.MethodDelete, "/managed-repos/committers/"+strconv.Itoa(int(created.ID)), nil)
 		injectSuperAdmin(c)
 
-		DeleteCommitter(c)
+		h.DeleteCommitter(c)
 		if w.Code != http.StatusOK {
 			t.Fatalf("DeleteCommitter failed: %d %s", w.Code, w.Body.String())
 		}
 		var check models.ManagedCommitter
-		if err := database.DB.First(&check, created.ID).Error; err == nil {
+		if err := db.First(&check, created.ID).Error; err == nil {
 			t.Fatalf("Expected record to be deleted")
 		}
 	}
 }
 
 func TestMergeGateHandlersAndLogs(t *testing.T) {
-	setupCommitterTestDB(t)
+	db, svc, h := setupCommitterTestEnv(t)
 
-	// 插入一名 active committer 并刷新缓存
-	database.DB.Create(&models.ManagedCommitter{
+	db.Create(&models.ManagedCommitter{
 		Account:     "g00020001",
 		AppointedAt: time.Now(),
 		Status:      "active",
 		Role:        "Committer",
 	})
-	if err := services.RefreshCommitterCache(); err != nil {
-		t.Fatalf("RefreshCommitterCache failed: %v", err)
+	if err := svc.Committers.RefreshCache(context.Background()); err != nil {
+		t.Fatalf("RefreshCache failed: %v", err)
 	}
 
-	// 1. 健康检查端点
 	{
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		c.Request, _ = http.NewRequest(http.MethodGet, "/merge-gate/verify", nil)
-		MergeGateVerify(c)
+		h.MergeGateVerify(c)
 		if w.Code != http.StatusOK {
 			t.Fatalf("MergeGateVerify status = %d", w.Code)
 		}
@@ -252,11 +253,9 @@ func TestMergeGateHandlersAndLogs(t *testing.T) {
 		}
 	}
 
-	// 2. 门禁放行 & 拦截并写日志
 	r := gin.New()
-	r.GET("/api/merge-gate/projects/:project_id/merge_requests/:mr_iid/username/:username", CheckMergeGate)
+	r.GET("/api/merge-gate/projects/:project_id/merge_requests/:mr_iid/username/:username", h.CheckMergeGate)
 
-	// 放行
 	w := httptest.NewRecorder()
 	req, _ := http.NewRequest(http.MethodGet, "/api/merge-gate/projects/42/merge_requests/7/username/g00020001", nil)
 	r.ServeHTTP(w, req)
@@ -266,7 +265,6 @@ func TestMergeGateHandlersAndLogs(t *testing.T) {
 		t.Fatalf("Expected active committer to pass, got %+v", passResp)
 	}
 
-	// 拦截
 	w = httptest.NewRecorder()
 	req, _ = http.NewRequest(http.MethodGet, "/api/merge-gate/projects/42/merge_requests/8/username/unknown_user", nil)
 	r.ServeHTTP(w, req)
@@ -276,12 +274,11 @@ func TestMergeGateHandlersAndLogs(t *testing.T) {
 		t.Fatalf("Expected unknown user to fail, got %+v", failResp)
 	}
 
-	// 3. 查询门禁日志
 	{
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		c.Request, _ = http.NewRequest(http.MethodGet, "/managed-repos/merge-gate-logs?passed=false", nil)
-		GetMergeGateLogs(c)
+		h.GetMergeGateLogs(c)
 		if w.Code != http.StatusOK {
 			t.Fatalf("GetMergeGateLogs failed: %d %s", w.Code, w.Body.String())
 		}
@@ -295,14 +292,13 @@ func TestMergeGateHandlersAndLogs(t *testing.T) {
 		}
 	}
 
-	// 4. 清理门禁日志 (将一条日志时间改到 40 天前)
-	database.DB.Model(&models.MergeGateLog{}).Where("username = ?", "unknown_user").
+	db.Model(&models.MergeGateLog{}).Where("username = ?", "unknown_user").
 		Update("created_at", time.Now().AddDate(0, 0, -40))
 	{
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		c.Request, _ = http.NewRequest(http.MethodDelete, "/managed-repos/merge-gate-logs?days=30", nil)
-		ClearMergeGateLogs(c)
+		h.ClearMergeGateLogs(c)
 		if w.Code != http.StatusOK {
 			t.Fatalf("ClearMergeGateLogs failed: %d %s", w.Code, w.Body.String())
 		}

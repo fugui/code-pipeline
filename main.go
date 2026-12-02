@@ -38,26 +38,23 @@ func main() {
 		log.Printf("[Server] Warning: Failed to ensure seed admin: %v", err)
 	}
 
+	// 3. 装配三层 DI 容器（Repositories -> Clients -> Services -> Handlers）
+	svcContainer := services.NewContainer(database.DB, &models.AppConfig, nil)
+
 	// 初始化默认合规基线模板
-	services.EnsureDefaultBaseline()
+	svcContainer.Compliance.EnsureDefaultBaseline(context.Background())
 
 	// 初始化 Committer 门禁缓存
-	if err := services.RefreshCommitterCache(); err != nil {
+	if err := svcContainer.Committers.RefreshCache(context.Background()); err != nil {
 		log.Printf("[Server] Warning: Failed to initialize committer cache: %v", err)
 	}
 
-	// 初始化 Git 平台基准地址配置
-	services.InitGitPlatform()
+	// 启动后台嵌套组同步队列（支持优雅停机）
+	svcContainer.GroupSyncQueue.Start(context.Background())
 
-	// 装配并启动后台嵌套组同步队列（支持优雅停机）
-	codehubClient := services.DefaultCodeHubClient()
-	benchSyncClient := services.DefaultBenchSyncClient()
-	branchAuditor := services.NewBranchAuditor(database.DB, codehubClient)
-	syncQueue := services.NewGroupSyncQueue(database.DB, codehubClient, benchSyncClient, branchAuditor, services.DefaultGroupSyncStepDelay)
-	services.SetDefaultGroupSyncQueue(syncQueue)
-	syncQueue.Start(context.Background())
+	appHandlers := handlers.New(svcContainer, &models.AppConfig, database.DB)
 
-	// 3. 启动统一服务器
+	// 4. 启动统一服务器
 	err := commonServer.Run(commonServer.Options{
 		ServiceName:  "code-pipeline",
 		Prefix:       "pipeline",
@@ -70,13 +67,15 @@ func main() {
 			commonAudit.Middleware("pipeline"),
 		},
 		OnShutdown: func(ctx context.Context) {
-			syncQueue.Stop()
-			syncQueue.Wait()
+			svcContainer.GroupSyncQueue.Stop()
+			svcContainer.GroupSyncQueue.Wait()
 			if closeErr := commonAudit.Close(ctx); closeErr != nil {
 				log.Printf("[Server] Warning: Failed to close audit engine: %v", closeErr)
 			}
 		},
-		RegisterRoutes: handlers.RegisterRoutes,
+		RegisterRoutes: func(r *gin.Engine) {
+			handlers.RegisterRoutes(r, appHandlers)
+		},
 	})
 	if err != nil {
 		log.Fatalf("[Server] Server error: %v", err)

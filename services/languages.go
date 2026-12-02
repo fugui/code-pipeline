@@ -16,11 +16,26 @@ type SupportedLanguagesResponse struct {
 	RawMapping map[string]string `json:"raw_mapping"`
 }
 
+// LanguageService 封装基于配置派生的编程语言候选集服务
+type LanguageService struct {
+	cfg *models.Config
+}
+
+// NewLanguageService 构造注入配置指针的语言配置服务
+func NewLanguageService(cfg *models.Config) *LanguageService {
+	return &LanguageService{cfg: cfg}
+}
+
 // GetSupportedLanguages 从 pipeline_system.rule_sets 配置派生可用语言候选集。
-// 作为唯一事实来源（Single Source of Truth）：前端复选框列表、远程 ruleSet 映射均由此驱动，
-// 从根源上消除“前端硬编码语言集”与“后端 rule_sets 配置”之间的不一致。
-func GetSupportedLanguages() (SupportedLanguagesResponse, error) {
-	ruleSets := models.AppConfig.PipelineSystem.RuleSets
+func (s *LanguageService) GetSupportedLanguages() (SupportedLanguagesResponse, error) {
+	if s.cfg == nil {
+		return SupportedLanguagesResponse{}, fmt.Errorf("pipeline_system.rule_sets is not configured")
+	}
+	return SupportedLanguagesFromRuleSets(s.cfg.PipelineSystem.RuleSets)
+}
+
+// SupportedLanguagesFromRuleSets 从指定 rule_sets 映射派生排序后的可用语言候选集
+func SupportedLanguagesFromRuleSets(ruleSets map[string]string) (SupportedLanguagesResponse, error) {
 	if len(ruleSets) == 0 {
 		return SupportedLanguagesResponse{}, fmt.Errorf("pipeline_system.rule_sets is not configured")
 	}

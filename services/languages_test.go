@@ -8,20 +8,19 @@ import (
 )
 
 func TestGetSupportedLanguages(t *testing.T) {
-	origRuleSets := models.AppConfig.PipelineSystem.RuleSets
-	t.Cleanup(func() { models.AppConfig.PipelineSystem.RuleSets = origRuleSets })
+	cfg := &models.Config{}
+	langSvc := NewLanguageService(cfg)
 
-	models.AppConfig.PipelineSystem.RuleSets = nil
-	if _, err := GetSupportedLanguages(); err == nil {
+	if _, err := langSvc.GetSupportedLanguages(); err == nil {
 		t.Fatalf("expected error when rule_sets is empty")
 	}
 
-	models.AppConfig.PipelineSystem.RuleSets = map[string]string{
+	cfg.PipelineSystem.RuleSets = map[string]string{
 		"PYTHON": "py_1",
 		"GO":     "go_1",
 		"CPP":    "cpp_1",
 	}
-	resp, err := GetSupportedLanguages()
+	resp, err := langSvc.GetSupportedLanguages()
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

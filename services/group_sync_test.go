@@ -10,31 +10,14 @@ import (
 	"testing"
 	"time"
 
-	"code-common/backend/testdb"
-	"code-pipeline/database"
-	"code-pipeline/internal/testutil"
 	"code-pipeline/models"
+	"code-pipeline/services/clients/codehub"
 )
 
-func setupGroupSyncTestDB(t *testing.T) {
-	oldDB := database.DB
-	t.Cleanup(func() { database.DB = oldDB })
-
-	db := testdb.SetupIsolatedDB(t, "pipeline_group_sync", testutil.PipelineModels()...)
-	if db == nil {
-		return
-	}
-	database.DB = db
-}
-
 func TestSyncGroupRecursiveSkipHidden(t *testing.T) {
-	setupGroupSyncTestDB(t)
+	db := setupIsolatedTestDB(t, "pipeline_group_sync_hidden")
 
-	// 1. 在本地数据库存入一个 is_hidden = true 的分组
 	t1 := time.Now()
-	// 先删除旧数据以防主键冲突
-	database.DB.Exec("DELETE FROM managed_groups WHERE id = 999")
-
 	hiddenGroup := models.ManagedGroup{
 		ID:        999,
 		Name:      "HiddenGroup",
@@ -45,144 +28,71 @@ func TestSyncGroupRecursiveSkipHidden(t *testing.T) {
 		IsHidden:  true,
 		CreatedAt: t1,
 	}
-	database.DB.Create(&hiddenGroup)
+	db.Create(&hiddenGroup)
 
-	// 2. 尝试对其执行 syncGroupRecursive（通过 DI 构造队列）
-	q := NewGroupSyncQueue(database.DB, DefaultCodeHubClient(), nil, nil, 1*time.Millisecond)
-	ctx := context.Background()
-	err := q.syncGroupRecursive(ctx, 999, 1)
-
-	// 3. 断言返回值应该为 nil 且没有任何网络请求或报错
-	if err != nil {
+	chClient := codehub.NewHTTPClient(models.CodeHubConfig{}, &http.Client{Timeout: 5 * time.Second})
+	q := NewGroupSyncQueue(db, chClient, nil, nil, 1*time.Millisecond)
+	if err := q.syncGroupRecursive(context.Background(), 999, 1); err != nil {
 		t.Fatalf("syncGroupRecursive returned error: %v", err)
 	}
-
-	// 4. 清理测试数据
-	database.DB.Delete(&hiddenGroup)
-	t.Log("syncGroupRecursive skipped hidden group successfully.")
 }
 
 func TestSyncGroupRecursiveUpdatesSubgroupTime(t *testing.T) {
-	setupGroupSyncTestDB(t)
-
-	// 1. 本地数据库中创建测试组
-	database.DB.Exec("DELETE FROM managed_groups WHERE id IN (9001, 9002)")
+	db := setupIsolatedTestDB(t, "pipeline_group_sync_sub")
 
 	parentID := uint(9001)
-	g1 := models.ManagedGroup{
-		ID:        9001,
-		Name:      "infra",
-		Path:      "infra",
-		FullPath:  "infra",
-		ParentID:  nil,
-		SyncedAt:  nil,
-		IsHidden:  false,
-		CreatedAt: time.Now(),
-	}
-	g2 := models.ManagedGroup{
-		ID:        9002,
-		Name:      "sub",
-		Path:      "sub",
-		FullPath:  "infra/sub",
-		ParentID:  &parentID,
-		SyncedAt:  nil,
-		IsHidden:  false,
-		CreatedAt: time.Now(),
-	}
-	database.DB.Create(&g1)
-	database.DB.Create(&g2)
+	g1 := models.ManagedGroup{ID: 9001, Name: "infra", Path: "infra", FullPath: "infra", CreatedAt: time.Now()}
+	g2 := models.ManagedGroup{ID: 9002, Name: "sub", Path: "sub", FullPath: "infra/sub", ParentID: &parentID, CreatedAt: time.Now()}
+	db.Create(&g1)
+	db.Create(&g2)
 
-	// 2. Mock 接口返回
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path := r.URL.Path
-		if r.Method == "GET" && path == "/api/v1/groups/9001/subgroups" {
-			w.WriteHeader(http.StatusOK)
-			w.Write([]byte(`[{"id":9002,"name":"sub","path":"sub","full_path":"infra/sub"}]`))
-			return
+		switch r.URL.Path {
+		case "/api/v1/groups/9001/subgroups":
+			_, _ = w.Write([]byte(`[{"id":9002,"name":"sub","path":"sub","full_path":"infra/sub"}]`))
+		case "/api/v1/groups/9001/projects":
+			_, _ = w.Write([]byte(`{"status":"success","result":[]}`))
+		case "/api/v1/groups/9002/subgroups":
+			_, _ = w.Write([]byte(`[]`))
+		case "/api/v1/groups/9002/projects":
+			_, _ = w.Write([]byte(`{"status":"success","result":[]}`))
+		default:
+			w.WriteHeader(http.StatusBadRequest)
 		}
-		if r.Method == "GET" && path == "/api/v1/groups/9001/projects" {
-			w.WriteHeader(http.StatusOK)
-			w.Write([]byte(`{"status":"success","result":[]}`))
-			return
-		}
-		if r.Method == "GET" && path == "/api/v1/groups/9002/subgroups" {
-			w.WriteHeader(http.StatusOK)
-			w.Write([]byte(`[]`))
-			return
-		}
-		if r.Method == "GET" && path == "/api/v1/groups/9002/projects" {
-			w.WriteHeader(http.StatusOK)
-			w.Write([]byte(`{"status":"success","result":[]}`))
-			return
-		}
-		w.WriteHeader(http.StatusBadRequest)
 	}))
 	defer server.Close()
 
-	origBaseURL := GitPlatformBaseURL
-	GitPlatformBaseURL = server.URL + "/api/v1"
-	defer func() {
-		GitPlatformBaseURL = origBaseURL
-	}()
-
-	// 3. 执行同步
-	q := NewGroupSyncQueue(database.DB, DefaultCodeHubClient(), nil, nil, 1*time.Millisecond)
-	ctx := context.Background()
-	err := q.syncGroupRecursive(ctx, 9001, 1)
-	if err != nil {
+	chClient := codehub.NewHTTPClient(models.CodeHubConfig{BaseURL: server.URL + "/api/v1"}, server.Client())
+	q := NewGroupSyncQueue(db, chClient, nil, nil, 1*time.Millisecond)
+	if err := q.syncGroupRecursive(context.Background(), 9001, 1); err != nil {
 		t.Fatalf("syncGroupRecursive returned error: %v", err)
 	}
 
-	// 4. 断言父组和子组的 synced_at 均已被更新
-	var res1 models.ManagedGroup
-	var res2 models.ManagedGroup
-	database.DB.First(&res1, 9001)
-	database.DB.First(&res2, 9002)
-
+	var res1, res2 models.ManagedGroup
+	db.First(&res1, 9001)
+	db.First(&res2, 9002)
 	if res1.SyncedAt == nil {
 		t.Error("Expected root group synced_at to be non-nil")
 	}
 	if res2.SyncedAt == nil {
 		t.Error("Expected subgroup synced_at to be non-nil")
 	}
-
-	// 5. 清理测试数据
-	database.DB.Delete(&g1)
-	database.DB.Delete(&g2)
 }
 
 func TestGroupSyncIncrementalPush(t *testing.T) {
-	setupGroupSyncTestDB(t)
-	if database.DB == nil {
-		return
-	}
-
-	oldGit := GitPlatformBaseURL
-	oldBench := models.AppConfig.BenchSync
-	oldSecret := models.AppConfig.Auth.JWTSecret
-	t.Cleanup(func() {
-		GitPlatformBaseURL = oldGit
-		models.AppConfig.BenchSync = oldBench
-		models.AppConfig.Auth.JWTSecret = oldSecret
-	})
-
-	models.AppConfig.Auth.JWTSecret = "group-sync-inc-secret"
+	db := setupIsolatedTestDB(t, "pipeline_group_sync_inc")
 
 	grp := models.ManagedGroup{ID: 9501, Name: "inc", Path: "inc", FullPath: "org/inc"}
-	database.DB.Create(&grp)
+	db.Create(&grp)
 
-	// A: sync_to_bench=true，远端改名+归档
-	// B: sync_to_bench=true，无变化
-	// C: sync_to_bench=false，远端改名
-	// D: sync_to_bench=true，远端已删除
 	repoA := models.ManagedRepository{ID: 9601, ManagedGroupID: grp.ID, Name: "repo-a", SSHURL: "git@example.com:org/inc/repo-a.git", HTTPURL: "https://example.com/org/inc/repo-a.git", SyncToBench: true, IsActive: true}
 	repoB := models.ManagedRepository{ID: 9602, ManagedGroupID: grp.ID, Name: "repo-b", SSHURL: "git@example.com:org/inc/repo-b.git", HTTPURL: "https://example.com/org/inc/repo-b.git", SyncToBench: true, IsActive: true}
 	repoC := models.ManagedRepository{ID: 9603, ManagedGroupID: grp.ID, Name: "repo-c", SSHURL: "git@example.com:org/inc/repo-c.git", HTTPURL: "https://example.com/org/inc/repo-c.git", SyncToBench: false, IsActive: true}
 	repoD := models.ManagedRepository{ID: 9604, ManagedGroupID: grp.ID, Name: "repo-d", SSHURL: "git@example.com:org/inc/repo-d.git", HTTPURL: "https://example.com/org/inc/repo-d.git", SyncToBench: true, IsActive: true}
-	database.DB.Create(&repoA)
-	database.DB.Create(&repoB)
-	database.DB.Create(&repoC)
-	database.DB.Create(&repoD)
+	db.Create(&repoA)
+	db.Create(&repoB)
+	db.Create(&repoC)
+	db.Create(&repoD)
 
 	gitSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/groups/9501/projects" {
@@ -201,7 +111,6 @@ func TestGroupSyncIncrementalPush(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer gitSrv.Close()
-	GitPlatformBaseURL = gitSrv.URL + "/api/v1"
 
 	var mu sync.Mutex
 	var pushedIDs []string
@@ -242,10 +151,16 @@ func TestGroupSyncIncrementalPush(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer benchSrv.Close()
-	models.AppConfig.BenchSync.BaseURL = benchSrv.URL
-	models.AppConfig.BenchSync.Timeout = 3 * time.Second
 
-	q := NewGroupSyncQueue(database.DB, DefaultCodeHubClient(), DefaultBenchSyncClient(), nil, 1*time.Millisecond)
+	chClient := codehub.NewHTTPClient(models.CodeHubConfig{BaseURL: gitSrv.URL + "/api/v1"}, gitSrv.Client())
+	benchClient := NewBenchSyncClient(
+		models.BenchSyncConfig{BaseURL: benchSrv.URL, Timeout: 3 * time.Second},
+		models.AuthConfig{JWTSecret: "group-sync-inc-secret"},
+		NewGormBenchSyncStore(db),
+		benchSrv.Client(),
+	)
+
+	q := NewGroupSyncQueue(db, chClient, benchClient, nil, 1*time.Millisecond)
 	if err := q.syncSingleGroupDirect(context.Background(), 9501, 1); err != nil {
 		t.Fatalf("syncSingleGroupDirect failed: %v", err)
 	}
@@ -259,13 +174,10 @@ func TestGroupSyncIncrementalPush(t *testing.T) {
 }
 
 func TestGroupSyncQueue_GracefulShutdown(t *testing.T) {
-	setupGroupSyncTestDB(t)
-	if database.DB == nil {
-		return
-	}
+	db := setupIsolatedTestDB(t, "pipeline_group_sync_shutdown")
 
 	grp := models.ManagedGroup{ID: 9701, Name: "shutdown-grp", Path: "shutdown-grp", FullPath: "org/shutdown-grp"}
-	if err := database.DB.Create(&grp).Error; err != nil {
+	if err := db.Create(&grp).Error; err != nil {
 		t.Fatalf("create group failed: %v", err)
 	}
 
@@ -283,11 +195,8 @@ func TestGroupSyncQueue_GracefulShutdown(t *testing.T) {
 	}))
 	defer server.Close()
 
-	oldGit := GitPlatformBaseURL
-	GitPlatformBaseURL = server.URL + "/api/v1"
-	t.Cleanup(func() { GitPlatformBaseURL = oldGit })
-
-	q := NewGroupSyncQueue(database.DB, DefaultCodeHubClient(), nil, nil, 1*time.Millisecond)
+	chClient := codehub.NewHTTPClient(models.CodeHubConfig{BaseURL: server.URL + "/api/v1"}, server.Client())
+	q := NewGroupSyncQueue(db, chClient, nil, nil, 1*time.Millisecond)
 	q.Start(context.Background())
 
 	if err := q.Enqueue(grp.ID, 1); err != nil {

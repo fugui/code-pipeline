@@ -8,24 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"code-common/backend/testdb"
-	"code-pipeline/database"
-	"code-pipeline/internal/testutil"
 	"code-pipeline/models"
+	"code-pipeline/repositories"
+	"code-pipeline/services/clients/codehub"
 
 	"gorm.io/datatypes"
 )
-
-func setupComplianceTestDB(t *testing.T) {
-	oldDB := database.DB
-	t.Cleanup(func() { database.DB = oldDB })
-
-	db := testdb.SetupIsolatedDB(t, "pipeline_compliance", testutil.PipelineModels()...)
-	if db == nil {
-		return
-	}
-	database.DB = db
-}
 
 func TestDefaultComplianceRules(t *testing.T) {
 	rules := DefaultComplianceRules()
@@ -57,14 +45,15 @@ func TestDefaultComplianceRules(t *testing.T) {
 }
 
 func TestEnsureDefaultBaselineAndGetGlobalBaseline(t *testing.T) {
-	setupComplianceTestDB(t)
+	db := setupIsolatedTestDB(t, "pipeline_compliance")
+	store := repositories.NewStore(db)
+	svc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, nil, &models.Config{})
+	ctx := context.Background()
 
-	// 第一次调用生成默认基线
-	baseline, err := GetGlobalBaseline()
+	baseline, err := svc.GetGlobalBaseline(ctx)
 	if err != nil {
 		t.Fatalf("GetGlobalBaseline failed: %v", err)
 	}
-
 	if baseline == nil || baseline.Name != "通用合规基线" {
 		t.Fatalf("Expected baseline name '通用合规基线', got %v", baseline)
 	}
@@ -73,19 +62,17 @@ func TestEnsureDefaultBaselineAndGetGlobalBaseline(t *testing.T) {
 	if err := json.Unmarshal(baseline.Rules, &rules); err != nil {
 		t.Fatalf("Failed to unmarshal baseline rules: %v", err)
 	}
-
 	if len(rules) < 20 {
 		t.Errorf("Expected >= 20 rules, got %d", len(rules))
 	}
 
-	// 验证规则热迁移逻辑：当存量数据少规则时，再次 GetGlobalBaseline 会自动补齐
 	partialRules := []models.ComplianceRule{
 		{Dimension: "global_config", CheckKey: "private_repo_required", Label: "私有代码仓", Severity: "critical", Enabled: true},
 	}
 	partialJSON, _ := json.Marshal(partialRules)
-	database.DB.Model(&models.ComplianceBaseline{}).Where("id = ?", baseline.ID).Update("rules", datatypes.JSON(partialJSON))
+	db.Model(&models.ComplianceBaseline{}).Where("id = ?", baseline.ID).Update("rules", datatypes.JSON(partialJSON))
 
-	reloaded, err := GetGlobalBaseline()
+	reloaded, err := svc.GetGlobalBaseline(ctx)
 	if err != nil {
 		t.Fatalf("Reload failed: %v", err)
 	}
@@ -98,9 +85,9 @@ func TestEnsureDefaultBaselineAndGetGlobalBaseline(t *testing.T) {
 }
 
 func TestAuditRepoComplianceWithMockServer(t *testing.T) {
-	setupComplianceTestDB(t)
+	db := setupIsolatedTestDB(t, "pipeline_compliance_mock")
+	store := repositories.NewStore(db)
 
-	// Mock Remote Git Server
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/projects/101" {
@@ -119,7 +106,6 @@ func TestAuditRepoComplianceWithMockServer(t *testing.T) {
 			}`))
 			return
 		}
-
 		if r.URL.Path == "/projects/101/merge_requests/settings" {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{
@@ -142,7 +128,6 @@ func TestAuditRepoComplianceWithMockServer(t *testing.T) {
 			}`))
 			return
 		}
-
 		if r.URL.Path == "/projects/101/members" {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`[
@@ -174,19 +159,15 @@ func TestAuditRepoComplianceWithMockServer(t *testing.T) {
 			]`))
 			return
 		}
-
 		http.NotFound(w, r)
 	}))
 	defer mockServer.Close()
 
-	// 临时将 GitPlatformBaseURL 指向 Mock Server
-	origBaseURL := GitPlatformBaseURL
-	GitPlatformBaseURL = mockServer.URL
-	defer func() {
-		GitPlatformBaseURL = origBaseURL
-	}()
+	cfg := &models.Config{}
+	cfg.CodeHub.BaseURL = mockServer.URL
+	chClient := codehub.NewHTTPClient(cfg.CodeHub, mockServer.Client())
+	svc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, cfg)
 
-	// 准备本地被管代码仓及保护分支
 	depID := uint(1)
 	subID := uint(2)
 	repo := models.ManagedRepository{
@@ -204,21 +185,22 @@ func TestAuditRepoComplianceWithMockServer(t *testing.T) {
 		StaleMergedCount:   2,
 		CreatedAt:          time.Now(),
 	}
-	database.DB.Create(&repo)
+	db.Create(&repo)
 
-	database.DB.Create(&models.ManagedProtectedBranchRule{
+	db.Create(&models.ManagedProtectedBranchRule{
 		ManagedRepositoryID: 101,
 		BranchPattern:       "master",
 		AllowForcePush:      false,
 		RequireMrAudit:      true,
 	})
 
-	baseline, err := GetGlobalBaseline()
+	ctx := context.Background()
+	baseline, err := svc.GetGlobalBaseline(ctx)
 	if err != nil {
 		t.Fatalf("Failed to get baseline: %v", err)
 	}
 
-	report, err := AuditRepoCompliance(context.Background(), &repo, baseline)
+	report, err := svc.AuditRepoCompliance(ctx, &repo, baseline)
 	if err != nil {
 		t.Fatalf("AuditRepoCompliance returned error: %v", err)
 	}
@@ -237,23 +219,16 @@ func TestAuditRepoComplianceWithMockServer(t *testing.T) {
 		checkMap[r.CheckKey] = r
 	}
 
-	// 检查核心规则校验结果
-	if r, ok := checkMap["disable_merge_by_self"]; !ok || !r.Passed {
-		t.Errorf("Expected disable_merge_by_self to pass, got %+v", r)
-	}
-	if r, ok := checkMap["reset_approvals_on_push"]; !ok || !r.Passed {
-		t.Errorf("Expected reset_approvals_on_push to pass, got %+v", r)
-	}
-	if r, ok := checkMap["pipeline_succeed_required"]; !ok || !r.Passed {
-		t.Errorf("Expected pipeline_succeed_required to pass, got %+v", r)
-	}
-	if r, ok := checkMap["must_relate_issue"]; !ok || !r.Passed {
-		t.Errorf("Expected must_relate_issue to pass, got %+v", r)
-	}
-	if r, ok := checkMap["committer_group_required"]; !ok || !r.Passed {
-		t.Errorf("Expected committer_group_required to pass, got %+v", r)
-	}
-	if r, ok := checkMap["merge_gate_registered"]; !ok || !r.Passed {
-		t.Errorf("Expected merge_gate_registered to pass, got %+v", r)
+	for _, key := range []string{
+		"disable_merge_by_self",
+		"reset_approvals_on_push",
+		"pipeline_succeed_required",
+		"must_relate_issue",
+		"committer_group_required",
+		"merge_gate_registered",
+	} {
+		if r, ok := checkMap[key]; !ok || !r.Passed {
+			t.Errorf("Expected %s to pass, got %+v", key, r)
+		}
 	}
 }

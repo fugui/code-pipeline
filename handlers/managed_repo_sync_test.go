@@ -14,63 +14,48 @@ import (
 
 	commonAuth "code-common/backend/auth"
 	"code-common/backend/testdb"
-	"code-pipeline/database"
 	"code-pipeline/internal/testutil"
 	"code-pipeline/models"
 	"code-pipeline/services"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
-func setupManagedRepoSyncTestDB(t *testing.T) {
+func setupManagedRepoSyncTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	oldDB := database.DB
-	t.Cleanup(func() { database.DB = oldDB })
-
 	allModels := append(testutil.PipelineModels(), &models.Subsystem{})
 	db := testdb.SetupIsolatedDB(t, "pipeline_managed_sync", allModels...)
 	if db == nil {
-		return
+		t.Fatal("isolated test db must not be nil")
 	}
-	database.DB = db
+	return db
 }
 
-func savePipelineTestConfig(t *testing.T) {
-	t.Helper()
-	oldBench := models.AppConfig.BenchSync
-	oldSecret := models.AppConfig.Auth.JWTSecret
-	oldGit := services.GitPlatformBaseURL
-	oldCreateBody := models.AppConfig.CodeHub.CreateRepoBody
-	t.Cleanup(func() {
-		models.AppConfig.BenchSync = oldBench
-		models.AppConfig.Auth.JWTSecret = oldSecret
-		services.GitPlatformBaseURL = oldGit
-		models.AppConfig.CodeHub.CreateRepoBody = oldCreateBody
-	})
-}
-
-func buildManagedSyncRouter(secret string) *gin.Engine {
+func buildManagedSyncRouter(db *gorm.DB, cfg *models.Config) *gin.Engine {
 	gin.SetMode(gin.TestMode)
+	svc := services.NewContainer(db, cfg, nil)
+	h := New(svc, cfg, db)
 	r := gin.New()
 	api := r.Group("/api")
 	api.Use(commonAuth.AuthMiddleware(commonAuth.AuthConfig{
-		JWTSecretGetter: func() string { return secret },
-		DB:              database.DB,
+		JWTSecretGetter: func() string { return cfg.Auth.JWTSecret },
+		DB:              db,
 		MergeDBRoles:    true,
 	}))
 	{
-		api.GET("/managed-repos/linkage-summary", GetManagedReposLinkageSummary)
+		api.GET("/managed-repos/linkage-summary", h.GetManagedReposLinkageSummary)
 
 		admin := api.Group("")
 		admin.Use(commonAuth.RequireAdmin(commonAuth.RolePipelineAdmin))
 		{
-			admin.PATCH("/managed-repos/:id", UpdateManagedRepo)
-			admin.PATCH("/managed-repos/batch", BatchUpdateManagedRepos)
-			admin.POST("/managed-repos/onboard-bench", OnboardManagedReposToBench)
-			admin.POST("/managed-repos/offboard-bench", OffboardManagedReposFromBench)
-			admin.POST("/managed-repos/:id/retry-sync", RetrySyncManagedRepoToBench)
-			admin.POST("/managed-approvals/:id/approve", ApproveManagedApproval)
+			admin.PATCH("/managed-repos/:id", h.UpdateManagedRepo)
+			admin.PATCH("/managed-repos/batch", h.BatchUpdateManagedRepos)
+			admin.POST("/managed-repos/onboard-bench", h.OnboardManagedReposToBench)
+			admin.POST("/managed-repos/offboard-bench", h.OffboardManagedReposFromBench)
+			admin.POST("/managed-repos/:id/retry-sync", h.RetrySyncManagedRepoToBench)
+			admin.POST("/managed-approvals/:id/approve", h.ApproveManagedApproval)
 		}
 	}
 	return r
@@ -86,21 +71,14 @@ func signPipelineTestToken(t *testing.T, secret string, user models.User, roles 
 }
 
 func TestUpdateManagedRepo_AndFailureIsolation(t *testing.T) {
-	setupManagedRepoSyncTestDB(t)
-	if database.DB == nil {
-		return
-	}
-	savePipelineTestConfig(t)
-
-	secret := "pipeline-sync-handler-secret"
-	models.AppConfig.Auth.JWTSecret = secret
+	db := setupManagedRepoSyncTestDB(t)
 
 	dept := models.Department{Name: "基础平台部"}
-	database.DB.Create(&dept)
+	db.Create(&dept)
 	prod := models.Subsystem{Identifier: "PROD_A", NameCn: "产品A", NameEn: "ProdA", Type: "product"}
-	database.DB.Create(&prod)
+	db.Create(&prod)
 	sub := models.Subsystem{Identifier: "INFRA", NameCn: "基础设施", NameEn: "Infra", Type: "subsystem", ParentID: &prod.ID}
-	database.DB.Create(&sub)
+	db.Create(&sub)
 
 	admin := models.User{
 		Username: "padmin",
@@ -115,11 +93,11 @@ func TestUpdateManagedRepo_AndFailureIsolation(t *testing.T) {
 		Name:     "DevOne",
 		IsActive: true,
 	}
-	database.DB.Create(&admin)
-	database.DB.Create(&owner)
+	db.Create(&admin)
+	db.Create(&owner)
 
 	grp := models.ManagedGroup{ID: 10, Name: "infra", Path: "infra", FullPath: "tech/infra"}
-	database.DB.Create(&grp)
+	db.Create(&grp)
 
 	repo := models.ManagedRepository{
 		ID:             1001,
@@ -132,7 +110,7 @@ func TestUpdateManagedRepo_AndFailureIsolation(t *testing.T) {
 		SyncToBench:    true,
 		IsActive:       true,
 	}
-	database.DB.Create(&repo)
+	db.Create(&repo)
 
 	var benchShouldFail int32 = 1
 	var syncCalls int32
@@ -159,13 +137,14 @@ func TestUpdateManagedRepo_AndFailureIsolation(t *testing.T) {
 	}))
 	defer benchSrv.Close()
 
-	models.AppConfig.BenchSync.BaseURL = benchSrv.URL
-	models.AppConfig.BenchSync.RetryCount = 0
+	cfg := &models.Config{}
+	cfg.Auth.JWTSecret = "pipeline-sync-handler-secret"
+	cfg.BenchSync.BaseURL = benchSrv.URL
+	cfg.BenchSync.RetryCount = 0
 
-	r := buildManagedSyncRouter(secret)
-	tok := signPipelineTestToken(t, secret, admin, []string{commonAuth.RolePipelineAdmin})
+	r := buildManagedSyncRouter(db, cfg)
+	tok := signPipelineTestToken(t, cfg.Auth.JWTSecret, admin, []string{commonAuth.RolePipelineAdmin})
 
-	// 1. 非法分支名拦截 400
 	wBad := httptest.NewRecorder()
 	reqBad, _ := http.NewRequest("PATCH", "/api/managed-repos/1001", bytes.NewBufferString(`{"default_branch":"非法 分支"}`))
 	reqBad.Header.Set("Content-Type", "application/json")
@@ -175,7 +154,6 @@ func TestUpdateManagedRepo_AndFailureIsolation(t *testing.T) {
 		t.Fatalf("expected 400 for invalid branch, got %d", wBad.Code)
 	}
 
-	// 2. Bench 不可用时，本地修订仍然落库成功并标记 failed
 	patchBody, _ := json.Marshal(map[string]interface{}{
 		"owner_id":        owner.ID,
 		"department_id":   dept.ID,
@@ -203,12 +181,11 @@ func TestUpdateManagedRepo_AndFailureIsolation(t *testing.T) {
 	}
 
 	var reloaded models.ManagedRepository
-	database.DB.First(&reloaded, 1001)
+	db.First(&reloaded, 1001)
 	if reloaded.OwnerID != owner.ID || reloaded.DefaultBranch != "main" || reloaded.Language != "Go" || reloaded.BenchSyncStatus != "failed" {
 		t.Fatalf("unexpected reloaded repo after failed bench sync: %+v", reloaded)
 	}
 
-	// 3. 恢复 Bench 后调用 retry-sync 恢复 synced
 	atomic.StoreInt32(&benchShouldFail, 0)
 	wRetry := httptest.NewRecorder()
 	reqRetry, _ := http.NewRequest("POST", "/api/managed-repos/1001/retry-sync", nil)
@@ -217,12 +194,11 @@ func TestUpdateManagedRepo_AndFailureIsolation(t *testing.T) {
 	if wRetry.Code != http.StatusOK {
 		t.Fatalf("expected 200 on retry-sync, got %d: %s", wRetry.Code, wRetry.Body.String())
 	}
-	database.DB.First(&reloaded, 1001)
+	db.First(&reloaded, 1001)
 	if reloaded.BenchSyncStatus != "synced" || reloaded.BenchSyncError != "" || reloaded.BenchSyncedAt == nil {
 		t.Fatalf("expected synced after retry-sync, got %+v", reloaded)
 	}
 
-	// 4. 将 sync_to_bench 从 true 改为 false 时自动触发 deactivate-from-managed
 	wOff := httptest.NewRecorder()
 	reqOff, _ := http.NewRequest("PATCH", "/api/managed-repos/1001", bytes.NewBufferString(`{"sync_to_bench":false}`))
 	reqOff.Header.Set("Content-Type", "application/json")
@@ -234,38 +210,31 @@ func TestUpdateManagedRepo_AndFailureIsolation(t *testing.T) {
 	if atomic.LoadInt32(&deactivateCalls) != 1 {
 		t.Fatalf("expected 1 deactivate call, got %d", atomic.LoadInt32(&deactivateCalls))
 	}
-	database.DB.First(&reloaded, 1001)
+	db.First(&reloaded, 1001)
 	if reloaded.SyncToBench || reloaded.BenchSyncStatus != "" {
 		t.Fatalf("expected SyncToBench=false and status cleared, got %+v", reloaded)
 	}
 }
 
 func TestBatchUpdateAndOnboardOffboard(t *testing.T) {
-	setupManagedRepoSyncTestDB(t)
-	if database.DB == nil {
-		return
-	}
-	savePipelineTestConfig(t)
-
-	secret := "pipeline-batch-secret"
-	models.AppConfig.Auth.JWTSecret = secret
+	db := setupManagedRepoSyncTestDB(t)
 
 	admin := models.User{Username: "adm", Email: "adm@example.com", Name: "Admin", Roles: datatypes.JSON([]byte(`["pipeline_admin"]`)), IsActive: true}
 	normal := models.User{Username: "usr", Email: "usr@example.com", Name: "Normal", Roles: datatypes.JSON([]byte(`[]`)), IsActive: true}
-	database.DB.Create(&admin)
-	database.DB.Create(&normal)
+	db.Create(&admin)
+	db.Create(&normal)
 
 	prod := models.Subsystem{Identifier: "PROD", NameCn: "产品", NameEn: "Prod", Type: "product"}
-	database.DB.Create(&prod)
+	db.Create(&prod)
 	sub := models.Subsystem{Identifier: "SUB", NameCn: "子系统", NameEn: "Sub", Type: "subsystem", ParentID: &prod.ID}
-	database.DB.Create(&sub)
+	db.Create(&sub)
 
 	grp := models.ManagedGroup{ID: 20, Name: "g", Path: "g", FullPath: "g"}
-	database.DB.Create(&grp)
+	db.Create(&grp)
 	r1 := models.ManagedRepository{ID: 2001, ManagedGroupID: grp.ID, Name: "r1", SSHURL: "git@example.com:g/r1.git", OwnerID: admin.ID, SyncToBench: false, IsActive: true}
 	r2 := models.ManagedRepository{ID: 2002, ManagedGroupID: grp.ID, Name: "r2", SSHURL: "git@example.com:g/r2.git", OwnerID: admin.ID, SyncToBench: true, IsActive: true}
-	database.DB.Create(&r1)
-	database.DB.Create(&r2)
+	db.Create(&r1)
+	db.Create(&r2)
 
 	var syncedProjectIDs []string
 	benchSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -293,13 +262,15 @@ func TestBatchUpdateAndOnboardOffboard(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer benchSrv.Close()
-	models.AppConfig.BenchSync.BaseURL = benchSrv.URL
 
-	r := buildManagedSyncRouter(secret)
-	admTok := signPipelineTestToken(t, secret, admin, []string{commonAuth.RolePipelineAdmin})
-	usrTok := signPipelineTestToken(t, secret, normal, []string{})
+	cfg := &models.Config{}
+	cfg.Auth.JWTSecret = "pipeline-batch-secret"
+	cfg.BenchSync.BaseURL = benchSrv.URL
 
-	// 1. 普通用户越权拦截 403
+	r := buildManagedSyncRouter(db, cfg)
+	admTok := signPipelineTestToken(t, cfg.Auth.JWTSecret, admin, []string{commonAuth.RolePipelineAdmin})
+	usrTok := signPipelineTestToken(t, cfg.Auth.JWTSecret, normal, []string{})
+
 	w403 := httptest.NewRecorder()
 	req403, _ := http.NewRequest("POST", "/api/managed-repos/onboard-bench", bytes.NewBufferString(`{"repo_ids":[2001]}`))
 	req403.Header.Set("Content-Type", "application/json")
@@ -309,7 +280,6 @@ func TestBatchUpdateAndOnboardOffboard(t *testing.T) {
 		t.Fatalf("expected 403 for normal user, got %d", w403.Code)
 	}
 
-	// 2. 批量编辑仅推送 sync_to_bench=true 的 r2
 	batchBody, _ := json.Marshal(map[string]interface{}{
 		"repo_ids":     []uint{2001, 2002},
 		"subsystem_id": sub.ID,
@@ -326,7 +296,6 @@ func TestBatchUpdateAndOnboardOffboard(t *testing.T) {
 		t.Fatalf("expected only 2002 pushed during batch update, got %+v", syncedProjectIDs)
 	}
 
-	// 3. 纳管 2001 到 Bench
 	syncedProjectIDs = nil
 	wOn := httptest.NewRecorder()
 	reqOn, _ := http.NewRequest("POST", "/api/managed-repos/onboard-bench", bytes.NewBufferString(`{"repo_ids":[2001]}`))
@@ -336,12 +305,11 @@ func TestBatchUpdateAndOnboardOffboard(t *testing.T) {
 	if wOn.Code != http.StatusOK {
 		t.Fatalf("onboard failed: %d %s", wOn.Code, wOn.Body.String())
 	}
-	database.DB.First(&r1, 2001)
+	db.First(&r1, 2001)
 	if !r1.SyncToBench || r1.BenchSyncStatus != "synced" {
 		t.Fatalf("expected r1 onboarded and synced, got %+v", r1)
 	}
 
-	// 4. 取消纳管 2001
 	wOff := httptest.NewRecorder()
 	reqOff, _ := http.NewRequest("POST", "/api/managed-repos/offboard-bench", bytes.NewBufferString(`{"repo_ids":[2001]}`))
 	reqOff.Header.Set("Content-Type", "application/json")
@@ -353,27 +321,19 @@ func TestBatchUpdateAndOnboardOffboard(t *testing.T) {
 	if !strings.Contains(wOff.Body.String(), `"affected_arch_count":2`) {
 		t.Fatalf("expected affected_arch_count in offboard response, got %s", wOff.Body.String())
 	}
-	database.DB.First(&r1, 2001)
+	db.First(&r1, 2001)
 	if r1.SyncToBench {
 		t.Fatalf("expected r1 SyncToBench=false after offboard")
 	}
 }
 
 func TestApproveManagedApproval_AutoSyncToBench(t *testing.T) {
-	setupManagedRepoSyncTestDB(t)
-	if database.DB == nil {
-		return
-	}
-	savePipelineTestConfig(t)
-
-	secret := "pipeline-approval-secret"
-	models.AppConfig.Auth.JWTSecret = secret
-	models.AppConfig.CodeHub.CreateRepoBody = `{"name":"{REPO_NAME}"}`
+	db := setupManagedRepoSyncTestDB(t)
 
 	admin := models.User{Username: "approver", Email: "approver@example.com", Name: "Approver", Roles: datatypes.JSON([]byte(`["pipeline_admin"]`)), IsActive: true}
-	database.DB.Create(&admin)
+	db.Create(&admin)
 	grp := models.ManagedGroup{ID: 30, Name: "app", Path: "app", FullPath: "org/app"}
-	database.DB.Create(&grp)
+	db.Create(&grp)
 
 	approval := models.ManagedRepoApproval{
 		Type:           "repo_create",
@@ -384,7 +344,7 @@ func TestApproveManagedApproval_AutoSyncToBench(t *testing.T) {
 		SyncToBench:    true,
 		Status:         "pending",
 	}
-	database.DB.Create(&approval)
+	db.Create(&approval)
 
 	gitSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects" {
@@ -395,7 +355,6 @@ func TestApproveManagedApproval_AutoSyncToBench(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer gitSrv.Close()
-	services.GitPlatformBaseURL = gitSrv.URL + "/api/v1"
 
 	var benchSynced int32
 	benchSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -408,10 +367,15 @@ func TestApproveManagedApproval_AutoSyncToBench(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer benchSrv.Close()
-	models.AppConfig.BenchSync.BaseURL = benchSrv.URL
 
-	r := buildManagedSyncRouter(secret)
-	tok := signPipelineTestToken(t, secret, admin, []string{commonAuth.RolePipelineAdmin})
+	cfg := &models.Config{}
+	cfg.Auth.JWTSecret = "pipeline-approval-secret"
+	cfg.CodeHub.BaseURL = gitSrv.URL + "/api/v1"
+	cfg.CodeHub.CreateRepoBody = `{"name":"{REPO_NAME}"}`
+	cfg.BenchSync.BaseURL = benchSrv.URL
+
+	r := buildManagedSyncRouter(db, cfg)
+	tok := signPipelineTestToken(t, cfg.Auth.JWTSecret, admin, []string{commonAuth.RolePipelineAdmin})
 
 	w := httptest.NewRecorder()
 	req, _ := http.NewRequest("POST", "/api/managed-approvals/"+strconv.Itoa(int(approval.ID))+"/approve", bytes.NewBufferString(`{"comment":"ok"}`))
@@ -427,7 +391,7 @@ func TestApproveManagedApproval_AutoSyncToBench(t *testing.T) {
 	}
 
 	var created models.ManagedRepository
-	if err := database.DB.First(&created, 3001).Error; err != nil {
+	if err := db.First(&created, 3001).Error; err != nil {
 		t.Fatalf("load created managed repo: %v", err)
 	}
 	if !created.SyncToBench || created.BenchSyncStatus != "synced" {
@@ -436,47 +400,42 @@ func TestApproveManagedApproval_AutoSyncToBench(t *testing.T) {
 }
 
 func TestGetManagedReposLinkageSummary(t *testing.T) {
-	setupManagedRepoSyncTestDB(t)
-	if database.DB == nil {
-		return
-	}
+	db := setupManagedRepoSyncTestDB(t)
 
-	secret := "pipeline-linkage-secret"
 	user := models.User{Username: "reader", Email: "reader@example.com", Name: "Reader", IsActive: true}
-	database.DB.Create(&user)
+	db.Create(&user)
 
 	prod := models.Subsystem{Identifier: "PROD", NameCn: "产品A", NameEn: "ProdA", Type: "product"}
-	database.DB.Create(&prod)
+	db.Create(&prod)
 	sub1 := models.Subsystem{Identifier: "SUB1", NameCn: "子系统1", NameEn: "Sub1", Type: "subsystem", ParentID: &prod.ID}
 	sub2 := models.Subsystem{Identifier: "SUB2", NameCn: "子系统2", NameEn: "Sub2", Type: "subsystem", ParentID: &prod.ID}
-	database.DB.Create(&sub1)
-	database.DB.Create(&sub2)
+	db.Create(&sub1)
+	db.Create(&sub2)
 
 	grp := models.ManagedGroup{ID: 40, Name: "g", Path: "g", FullPath: "org/g"}
-	database.DB.Create(&grp)
+	db.Create(&grp)
 
-	// 1. 按 project_id 精确对齐且有字段漂移 + 绑定 2 个架构模块
 	m1 := models.ManagedRepository{ID: 4001, ManagedGroupID: grp.ID, Name: "m1", SSHURL: "git@example.com:org/g/m1.git", OwnerID: user.ID, SubsystemID: &sub1.ID, SyncToBench: true, BenchSyncStatus: "synced", IsActive: true}
-	// 2. 仅通过标准化 URL 路径命中 + 已归档但 Bench 仍活跃
 	m2 := models.ManagedRepository{ID: 4002, ManagedGroupID: grp.ID, Name: "m2", SSHURL: "git@example.com:org/g/m2.git", OwnerID: user.ID, IsArchived: true, IsActive: false}
-	// 3. 完全未纳管 + 同步失败记录
 	m3 := models.ManagedRepository{ID: 4003, ManagedGroupID: grp.ID, Name: "m3", SSHURL: "git@example.com:org/g/m3.git", OwnerID: user.ID, SyncToBench: true, BenchSyncStatus: "failed", BenchSyncError: "timeout", IsActive: true}
-	database.DB.Create(&m1)
-	database.DB.Create(&m2)
-	database.DB.Create(&m3)
+	db.Create(&m1)
+	db.Create(&m2)
+	db.Create(&m3)
 
 	b1 := models.Repository{Name: "m1", ProjectID: "4001", URL: "git@example.com:org/g/m1.git", OwnerID: user.ID, SubsystemID: &sub2.ID, IsActive: true, SourceType: "managed"}
 	b2 := models.Repository{Name: "m2-legacy", ProjectID: "", URL: "https://example.com/org/g/m2", OwnerID: user.ID, IsActive: true, SourceType: "manual"}
-	database.DB.Create(&b1)
-	database.DB.Create(&b2)
+	db.Create(&b1)
+	db.Create(&b2)
 
 	mod1 := models.Subsystem{Identifier: "MOD1", NameCn: "模块1", NameEn: "Mod1", Type: "module", ParentID: &sub1.ID, RepoID: &b1.ID, Subdirectory: "cmd/a"}
 	mod2 := models.Subsystem{Identifier: "MOD2", NameCn: "模块2", NameEn: "Mod2", Type: "module", ParentID: &sub1.ID, RepoID: &b1.ID, Subdirectory: "cmd/b"}
-	database.DB.Create(&mod1)
-	database.DB.Create(&mod2)
+	db.Create(&mod1)
+	db.Create(&mod2)
 
-	r := buildManagedSyncRouter(secret)
-	tok := signPipelineTestToken(t, secret, user, []string{})
+	cfg := &models.Config{}
+	cfg.Auth.JWTSecret = "pipeline-linkage-secret"
+	r := buildManagedSyncRouter(db, cfg)
+	tok := signPipelineTestToken(t, cfg.Auth.JWTSecret, user, []string{})
 
 	w := httptest.NewRecorder()
 	req, _ := http.NewRequest("GET", "/api/managed-repos/linkage-summary", nil)

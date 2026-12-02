@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,16 +11,25 @@ import (
 
 	commonAuth "code-common/backend/auth"
 	"code-common/backend/testdb"
-	"code-pipeline/database"
 	"code-pipeline/internal/testutil"
 	"code-pipeline/models"
 	"code-pipeline/services"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
-func setupContractBaselineRouter(t *testing.T) (*gin.Engine, string) {
+type baselineEnv struct {
+	r     *gin.Engine
+	db    *gorm.DB
+	cfg   *models.Config
+	svc   *services.Container
+	h     *Handlers
+	token string
+}
+
+func setupContractBaselineRouter(t *testing.T) *baselineEnv {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
@@ -30,17 +40,14 @@ func setupContractBaselineRouter(t *testing.T) (*gin.Engine, string) {
 			t.Fatalf("failed to load test config: %v / %v", err, fallbackErr)
 		}
 	}
-	models.AppConfig.Auth.JWTSecret = "contract-baseline-test-secret-123456"
-	models.AppConfig.Server.ExecutionLogDir = t.TempDir()
-
-	oldDB := database.DB
-	t.Cleanup(func() { database.DB = oldDB })
+	cfg := models.AppConfig
+	cfg.Auth.JWTSecret = "contract-baseline-test-secret-123456"
+	cfg.Server.ExecutionLogDir = t.TempDir()
 
 	db := testdb.SetupIsolatedDB(t, "pipeline_contract_baseline", testutil.PipelineModels()...)
 	if db == nil {
 		t.Fatal("isolated test db must not be nil")
 	}
-	database.DB = db
 
 	adminUser := models.User{
 		Username: "admin",
@@ -61,16 +68,18 @@ func setupContractBaselineRouter(t *testing.T) (*gin.Engine, string) {
 		"Admin",
 		true,
 		[]string{"super_admin", "pipeline_admin"},
-		models.AppConfig.Auth.JWTSecret,
+		cfg.Auth.JWTSecret,
 		time.Hour,
 	)
 	if err != nil {
 		t.Fatalf("failed to generate test token: %v", err)
 	}
 
+	svc := services.NewContainer(db, &cfg, nil)
+	h := New(svc, &cfg, db)
 	r := gin.New()
-	RegisterRoutes(r)
-	return r, token
+	RegisterRoutes(r, h)
+	return &baselineEnv{r: r, db: db, cfg: &cfg, svc: svc, h: h, token: token}
 }
 
 func performBaselineRequest(r *gin.Engine, method, path, token string, body []byte) *httptest.ResponseRecorder {
@@ -93,17 +102,17 @@ func performBaselineRequest(r *gin.Engine, method, path, token string, body []by
 }
 
 func TestContractBaseline_ExecutionSchemes(t *testing.T) {
-	r, token := setupContractBaselineRouter(t)
+	env := setupContractBaselineRouter(t)
 
-	models.AppConfig.PipelineSystem.PipelineLinkTemplate = "https://pipeline.example.com/p/{pipeline_id}?ws={workspace_id}"
-	models.AppConfig.PipelineSystem.LinkCheckerTaskURL = "https://checker.example.com/task/{task_id}"
+	env.cfg.PipelineSystem.PipelineLinkTemplate = "https://pipeline.example.com/p/{pipeline_id}?ws={workspace_id}"
+	env.cfg.PipelineSystem.LinkCheckerTaskURL = "https://checker.example.com/task/{task_id}"
 
 	repo := models.Repository{
 		Name:     "demo/contract-repo",
 		URL:      "git@example.com:demo/contract-repo.git",
 		IsActive: true,
 	}
-	if err := database.DB.Create(&repo).Error; err != nil {
+	if err := env.db.Create(&repo).Error; err != nil {
 		t.Fatalf("failed to seed repo: %v", err)
 	}
 
@@ -114,7 +123,7 @@ func TestContractBaseline_ExecutionSchemes(t *testing.T) {
 		Status:      "active",
 		WorkspaceID: "ws-1",
 	}
-	if err := database.DB.Create(&pipeline).Error; err != nil {
+	if err := env.db.Create(&pipeline).Error; err != nil {
 		t.Fatalf("failed to seed pipeline: %v", err)
 	}
 
@@ -127,11 +136,11 @@ func TestContractBaseline_ExecutionSchemes(t *testing.T) {
 		CodeCheckerTaskID: "ck_1",
 		CustomAttributes:  `{"k":"v"}`,
 	}
-	if err := database.DB.Create(&scheme).Error; err != nil {
+	if err := env.db.Create(&scheme).Error; err != nil {
 		t.Fatalf("failed to seed execution scheme: %v", err)
 	}
 
-	w := performBaselineRequest(r, http.MethodGet, "/api/execution-schemes", token, nil)
+	w := performBaselineRequest(env.r, http.MethodGet, "/api/execution-schemes", env.token, nil)
 	if w.Code != http.StatusOK {
 		t.Fatalf("GET /api/execution-schemes status = %d, body = %s", w.Code, w.Body.String())
 	}
@@ -167,10 +176,9 @@ func TestContractBaseline_ExecutionSchemes(t *testing.T) {
 }
 
 func TestContractBaseline_MergeGate(t *testing.T) {
-	r, _ := setupContractBaselineRouter(t)
+	env := setupContractBaselineRouter(t)
 
-	// 1. /api/merge-gate/verify 免密且返回大写 Status/Message
-	wVerify := performBaselineRequest(r, http.MethodGet, "/api/merge-gate/verify", "", nil)
+	wVerify := performBaselineRequest(env.r, http.MethodGet, "/api/merge-gate/verify", "", nil)
 	if wVerify.Code != http.StatusOK {
 		t.Fatalf("GET /api/merge-gate/verify status = %d, want 200", wVerify.Code)
 	}
@@ -188,8 +196,7 @@ func TestContractBaseline_MergeGate(t *testing.T) {
 		t.Fatalf("must not return lowercase status key: %v", verifyMap)
 	}
 
-	// 2. 非法 project_id 仍返回 HTTP 200 + Status=failed
-	wInvalid := performBaselineRequest(r, http.MethodGet, "/api/merge-gate/projects/not_int/merge_requests/1/username/u1", "", nil)
+	wInvalid := performBaselineRequest(env.r, http.MethodGet, "/api/merge-gate/projects/not_int/merge_requests/1/username/u1", "", nil)
 	if wInvalid.Code != http.StatusOK {
 		t.Fatalf("invalid project_id status = %d, want 200", wInvalid.Code)
 	}
@@ -201,20 +208,19 @@ func TestContractBaseline_MergeGate(t *testing.T) {
 		t.Fatalf("expected Status='failed' and non-empty Message, got %v", invalidMap)
 	}
 
-	// 3. 活跃 Committer 校验通过并返回 Status=success
 	committer := models.ManagedCommitter{
 		Account:     "z0001",
 		Status:      "active",
 		AppointedAt: time.Now(),
 	}
-	if err := database.DB.Create(&committer).Error; err != nil {
+	if err := env.db.Create(&committer).Error; err != nil {
 		t.Fatalf("failed to seed committer: %v", err)
 	}
-	if err := services.RefreshCommitterCache(); err != nil {
+	if err := env.svc.Committers.RefreshCache(context.Background()); err != nil {
 		t.Fatalf("failed to refresh committer cache: %v", err)
 	}
 
-	wPass := performBaselineRequest(r, http.MethodGet, "/api/merge-gate/projects/100/merge_requests/1/username/z0001", "", nil)
+	wPass := performBaselineRequest(env.r, http.MethodGet, "/api/merge-gate/projects/100/merge_requests/1/username/z0001", "", nil)
 	if wPass.Code != http.StatusOK {
 		t.Fatalf("check merge gate status = %d, want 200", wPass.Code)
 	}
@@ -223,15 +229,14 @@ func TestContractBaseline_MergeGate(t *testing.T) {
 		t.Fatalf("invalid json: %v", err)
 	}
 	if passMap["Status"] != "success" {
-		t.Fatalf("expected Status='success', got %v", passMap)
+		t.Fatalf("expected Status='success', got %v", passMap["Status"])
 	}
 }
 
 func TestContractBaseline_PaginationAndListShapes(t *testing.T) {
-	r, token := setupContractBaselineRouter(t)
+	env := setupContractBaselineRouter(t)
 
-	// 1. GET /api/repos
-	wRepos := performBaselineRequest(r, http.MethodGet, "/api/repos", token, nil)
+	wRepos := performBaselineRequest(env.r, http.MethodGet, "/api/repos", env.token, nil)
 	if wRepos.Code != http.StatusOK {
 		t.Fatalf("GET /api/repos status = %d", wRepos.Code)
 	}
@@ -245,8 +250,7 @@ func TestContractBaseline_PaginationAndListShapes(t *testing.T) {
 		}
 	}
 
-	// 2. GET /api/managed-repos (顶层数组)
-	wManaged := performBaselineRequest(r, http.MethodGet, "/api/managed-repos", token, nil)
+	wManaged := performBaselineRequest(env.r, http.MethodGet, "/api/managed-repos", env.token, nil)
 	if wManaged.Code != http.StatusOK {
 		t.Fatalf("GET /api/managed-repos status = %d", wManaged.Code)
 	}
@@ -255,8 +259,7 @@ func TestContractBaseline_PaginationAndListShapes(t *testing.T) {
 		t.Fatalf("GET /api/managed-repos must return JSON array, got error: %v, body: %s", err, wManaged.Body.String())
 	}
 
-	// 3. GET /api/managed-repos/committers
-	wCommitters := performBaselineRequest(r, http.MethodGet, "/api/managed-repos/committers", token, nil)
+	wCommitters := performBaselineRequest(env.r, http.MethodGet, "/api/managed-repos/committers", env.token, nil)
 	if wCommitters.Code != http.StatusOK {
 		t.Fatalf("GET /api/managed-repos/committers status = %d", wCommitters.Code)
 	}
@@ -270,8 +273,7 @@ func TestContractBaseline_PaginationAndListShapes(t *testing.T) {
 		}
 	}
 
-	// 4. GET /api/mr/hook (兼容 pageSize / totalPages)
-	wMrHook := performBaselineRequest(r, http.MethodGet, "/api/mr/hook", token, nil)
+	wMrHook := performBaselineRequest(env.r, http.MethodGet, "/api/mr/hook", env.token, nil)
 	if wMrHook.Code != http.StatusOK {
 		t.Fatalf("GET /api/mr/hook status = %d", wMrHook.Code)
 	}
@@ -287,7 +289,7 @@ func TestContractBaseline_PaginationAndListShapes(t *testing.T) {
 }
 
 func TestContractBaseline_DeprecatedRoutesReturn404(t *testing.T) {
-	r, token := setupContractBaselineRouter(t)
+	env := setupContractBaselineRouter(t)
 
 	cases := []struct {
 		method string
@@ -301,7 +303,7 @@ func TestContractBaseline_DeprecatedRoutesReturn404(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		w := performBaselineRequest(r, tc.method, tc.path, token, tc.body)
+		w := performBaselineRequest(env.r, tc.method, tc.path, env.token, tc.body)
 		if w.Code != http.StatusNotFound {
 			t.Fatalf("%s %s status = %d, want 404 (body: %s)", tc.method, tc.path, w.Code, w.Body.String())
 		}

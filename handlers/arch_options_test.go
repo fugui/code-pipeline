@@ -8,8 +8,8 @@ import (
 	"testing"
 
 	"code-common/backend/testdb"
-	"code-pipeline/database"
 	"code-pipeline/models"
+	"code-pipeline/services"
 
 	"github.com/gin-gonic/gin"
 )
@@ -28,11 +28,12 @@ func TestArchOptionsAndCascadeRepoFiltering(t *testing.T) {
 		&models.ManagedRepository{},
 	)
 	if db == nil {
-		return
+		t.Fatal("isolated test db must not be nil")
 	}
-	oldDB := database.DB
-	database.DB = db
-	defer func() { database.DB = oldDB }()
+
+	cfg := &models.Config{}
+	svc := services.NewContainer(db, cfg, nil)
+	h := New(svc, cfg, db)
 
 	prodA := models.Subsystem{Identifier: "PRODUCT_A", NameCn: "产品 A", NameEn: "Product A", Type: "product"}
 	prodB := models.Subsystem{Identifier: "PRODUCT_B", NameCn: "产品 B", NameEn: "Product B", Type: "product"}
@@ -80,12 +81,11 @@ func TestArchOptionsAndCascadeRepoFiltering(t *testing.T) {
 	}
 
 	r := gin.New()
-	r.GET("/api/system-options", GetSystemOptions)
-	r.GET("/api/repos/filter-options", GetRepoFilterOptions)
-	r.GET("/api/repos", GetRepos)
-	r.GET("/api/managed-repos", GetManagedRepos)
+	r.GET("/api/system-options", h.GetSystemOptions)
+	r.GET("/api/repos/filter-options", h.GetRepoFilterOptions)
+	r.GET("/api/repos", h.GetRepos)
+	r.GET("/api/managed-repos", h.GetManagedRepos)
 
-	// 1. 验证 GetSystemOptions 严禁将 product 混入 subsystems
 	wSys := httptest.NewRecorder()
 	r.ServeHTTP(wSys, httptest.NewRequest(http.MethodGet, "/api/system-options", nil))
 	if wSys.Code != http.StatusOK {
@@ -120,7 +120,6 @@ func TestArchOptionsAndCascadeRepoFiltering(t *testing.T) {
 		}
 	}
 
-	// 2. 验证 GetRepoFilterOptions 返回 products & subsystems
 	wFilter := httptest.NewRecorder()
 	r.ServeHTTP(wFilter, httptest.NewRequest(http.MethodGet, "/api/repos/filter-options", nil))
 	if wFilter.Code != http.StatusOK {
@@ -137,7 +136,6 @@ func TestArchOptionsAndCascadeRepoFiltering(t *testing.T) {
 		t.Fatalf("repos/filter-options 期望 2 产品与 2 子系统，实际 %d / %d", len(filterResp.Products), len(filterResp.Subsystems))
 	}
 
-	// 3. 验证 GetRepos 按 product_id 与 subsystem_id 隔离同名子系统
 	wRepoA := httptest.NewRecorder()
 	r.ServeHTTP(wRepoA, httptest.NewRequest(http.MethodGet, "/api/repos?product_id="+strconv.FormatUint(uint64(prodA.ID), 10), nil))
 	if wRepoA.Code != http.StatusOK {
@@ -154,7 +152,6 @@ func TestArchOptionsAndCascadeRepoFiltering(t *testing.T) {
 		t.Fatalf("按 product_id=%d 筛选应仅返回 repoA(%d)，实际 total=%d", prodA.ID, repoA.ID, repoList.Total)
 	}
 
-	// 4. 验证 GetManagedRepos 按 subsystem_id 过滤
 	wMRepoB := httptest.NewRecorder()
 	r.ServeHTTP(wMRepoB, httptest.NewRequest(http.MethodGet, "/api/managed-repos?subsystem_id="+strconv.FormatUint(uint64(subB.ID), 10), nil))
 	if wMRepoB.Code != http.StatusOK {

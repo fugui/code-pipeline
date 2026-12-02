@@ -4,17 +4,16 @@ import (
 	"testing"
 
 	"code-common/backend/testdb"
-	"code-pipeline/database"
 	"code-pipeline/internal/testutil"
+
+	"gorm.io/gorm"
 )
 
-func setupTestDB(t *testing.T) {
+func setupIsolatedTestDB(t *testing.T, prefix string) *gorm.DB {
 	t.Helper()
-	oldDB := database.DB
-	t.Cleanup(func() { database.DB = oldDB })
-
-	db := testdb.SetupIsolatedDB(t, "services_test", testutil.PipelineModels()...)
-	if db != nil {
-		database.DB = db
+	db := testdb.SetupIsolatedDB(t, prefix, testutil.PipelineModels()...)
+	if db == nil {
+		t.Fatal("isolated test db must not be nil")
 	}
+	return db
 }

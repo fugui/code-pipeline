@@ -5,20 +5,18 @@ import (
 	"testing"
 	"time"
 
-	"code-pipeline/database"
 	"code-pipeline/models"
+	"code-pipeline/repositories"
 )
 
 func TestMergeGateCacheAndEngine(t *testing.T) {
-	setupTestDB(t)
+	db := setupIsolatedTestDB(t, "services_merge_gate")
+	repo := repositories.NewGormCommitterRepository(db)
+	cache := NewCommitterCache()
+	engine := NewDefaultMergeGateEngine(cache)
 
 	// 测试未加载缓存时 fail-close 降级
-	origLoaded := cacheLoaded
-	t.Cleanup(func() {
-		cacheLoaded = origLoaded
-	})
-	cacheLoaded = false
-	passed, msg, interceptor := DefaultMergeGateEngine.Execute(context.Background(), MergeGateParams{
+	passed, msg, interceptor := engine.Execute(context.Background(), MergeGateParams{
 		ProjectID: 1,
 		MRIid:     1,
 		Username:  "a00010001",
@@ -29,31 +27,35 @@ func TestMergeGateCacheAndEngine(t *testing.T) {
 
 	// 插入 active 与 deactive 两条 Committer 记录
 	now := time.Now()
-	database.DB.Create(&models.ManagedCommitter{
+	if err := db.Create(&models.ManagedCommitter{
 		Account:     "a00010001",
 		AppointedAt: now,
 		Status:      "active",
 		Role:        "Committer",
-	})
-	database.DB.Create(&models.ManagedCommitter{
+	}).Error; err != nil {
+		t.Fatalf("create active committer failed: %v", err)
+	}
+	if err := db.Create(&models.ManagedCommitter{
 		Account:     "b00010002",
 		AppointedAt: now,
 		Status:      "deactive",
 		Role:        "Committer",
-	})
-
-	if err := RefreshCommitterCache(); err != nil {
-		t.Fatalf("RefreshCommitterCache failed: %v", err)
+	}).Error; err != nil {
+		t.Fatalf("create deactive committer failed: %v", err)
 	}
 
-	if !IsCommitterActive("a00010001") {
+	if err := cache.Refresh(context.Background(), repo); err != nil {
+		t.Fatalf("Refresh committer cache failed: %v", err)
+	}
+
+	if !cache.IsActive("a00010001") {
 		t.Fatalf("expected a00010001 to be active in cache")
 	}
-	if IsCommitterActive("b00010002") {
+	if cache.IsActive("b00010002") {
 		t.Fatalf("expected deactive committer b00010002 not to be active in cache")
 	}
 
-	passed, msg, interceptor = DefaultMergeGateEngine.Execute(context.Background(), MergeGateParams{
+	passed, msg, interceptor = engine.Execute(context.Background(), MergeGateParams{
 		ProjectID: 100,
 		MRIid:     12,
 		Username:  "a00010001",
@@ -62,7 +64,7 @@ func TestMergeGateCacheAndEngine(t *testing.T) {
 		t.Fatalf("expected active committer to pass, got passed=%v msg=%q interceptor=%q", passed, msg, interceptor)
 	}
 
-	passed, _, interceptor = DefaultMergeGateEngine.Execute(context.Background(), MergeGateParams{
+	passed, _, interceptor = engine.Execute(context.Background(), MergeGateParams{
 		ProjectID: 100,
 		MRIid:     12,
 		Username:  "b00010002",

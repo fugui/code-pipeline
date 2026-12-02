@@ -10,16 +10,16 @@ import (
 	"testing"
 
 	"code-common/backend/testdb"
-	"code-pipeline/database"
 	"code-pipeline/internal/testutil"
 	"code-pipeline/models"
+	"code-pipeline/services"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
-func setupTestDB(t *testing.T) {
-	// handlers 的部分逻辑依赖 config.yaml 中的默认配置（如三方系统 body 模板），
-	// 这里显式加载配置（若无 config.yaml 则回退 config.yaml.example）；数据库本身使用隔离临时库。
+func setupTestDB(t *testing.T) (*gorm.DB, *models.Config) {
+	t.Helper()
 	oldCfg := models.AppConfig
 	t.Cleanup(func() { models.AppConfig = oldCfg })
 	if err := models.LoadConfig("../config.yaml"); err != nil {
@@ -27,27 +27,26 @@ func setupTestDB(t *testing.T) {
 			t.Fatalf("failed to load test config: %v / %v", err, fallbackErr)
 		}
 	}
-	models.AppConfig.Server.ExecutionLogDir = t.TempDir()
-
-	oldDB := database.DB
-	t.Cleanup(func() { database.DB = oldDB })
+	cfg := models.AppConfig
+	cfg.Server.ExecutionLogDir = t.TempDir()
 
 	db := testdb.SetupIsolatedDB(t, "pipeline_execution", testutil.PipelineModels()...)
 	if db == nil {
-		return
+		t.Fatal("isolated test db must not be nil")
 	}
-	database.DB = db
+	return db, &cfg
 }
 
 func TestReportExecutionLogAndDashboardStats(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	setupTestDB(t)
+	db, cfg := setupTestDB(t)
+	h := New(services.NewContainer(db, cfg, nil), cfg, db)
 
 	r := gin.New()
 	api := r.Group("/api")
 	{
-		api.POST("/v1/report/code-check-log", ReportExecutionLog)
-		api.GET("/dashboard/stats", GetDashboardStats)
+		api.POST("/v1/report/code-check-log", h.ReportExecutionLog)
+		api.GET("/dashboard/stats", h.GetDashboardStats)
 	}
 
 	payload := map[string]interface{}{
@@ -93,7 +92,6 @@ func TestReportExecutionLogAndDashboardStats(t *testing.T) {
 		t.Fatalf("Expected response code 0, got %v", resp["code"])
 	}
 
-	// 校验 Dashboard 状态列表
 	reqStats, _ := http.NewRequest("GET", "/api/dashboard/stats", nil)
 	wStats := httptest.NewRecorder()
 	r.ServeHTTP(wStats, reqStats)
@@ -120,10 +118,10 @@ func TestReportExecutionLogAndDashboardStats(t *testing.T) {
 
 func TestReportExecutionLogAndWebhookAuditSkip(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	setupTestDB(t)
+	db, cfg := setupTestDB(t)
+	h := New(services.NewContainer(db, cfg, nil), cfg, db)
 
 	r := gin.New()
-	// 验证请求经过审计中间件后，会被 Skip(c) 成功跳过
 	skippedCheckLogged := false
 	r.Use(func(c *gin.Context) {
 		c.Next()
@@ -136,11 +134,10 @@ func TestReportExecutionLogAndWebhookAuditSkip(t *testing.T) {
 
 	api := r.Group("/api")
 	{
-		api.POST("/v1/report/code-check-log", ReportExecutionLog)
-		api.POST("/webhook", HandleWebhook)
+		api.POST("/v1/report/code-check-log", h.ReportExecutionLog)
+		api.POST("/webhook", h.HandleWebhook)
 	}
 
-	// 1. 测试 code-check-log 跳过审计
 	payload := map[string]interface{}{
 		"task_id":      "check_task_audit_skip_001",
 		"task_type":    "code_check",
@@ -160,7 +157,6 @@ func TestReportExecutionLogAndWebhookAuditSkip(t *testing.T) {
 		t.Errorf("expected audit_skip to be true for ReportExecutionLog, got false")
 	}
 
-	// 2. 测试 webhook 跳过审计
 	webhookPayload := map[string]interface{}{
 		"object_kind": "merge_request",
 		"project": map[string]string{
@@ -192,14 +188,14 @@ func TestReportExecutionLogAndWebhookAuditSkip(t *testing.T) {
 
 func TestReportExecutionLog_CustomLogDir(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	setupTestDB(t)
+	db, cfg := setupTestDB(t)
 
-	// 若当前目录存在历史遗留 logs/ 目录，先记录其状态；本用例聚焦验证写入指定 customDir
 	customDir := t.TempDir()
-	models.AppConfig.Server.ExecutionLogDir = customDir
+	cfg.Server.ExecutionLogDir = customDir
+	h := New(services.NewContainer(db, cfg, nil), cfg, db)
 
 	r := gin.New()
-	r.POST("/api/v1/report/build-log", ReportExecutionLog)
+	r.POST("/api/v1/report/build-log", h.ReportExecutionLog)
 
 	payload := map[string]interface{}{
 		"task_id":      "custom_dir_task_01",

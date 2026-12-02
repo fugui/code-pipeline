@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 
+	commonAuth "code-common/backend/auth"
 	"code-pipeline/utils"
 
 	"github.com/gin-gonic/gin"
@@ -17,7 +18,9 @@ func prepareRequestHeaders(c *gin.Context) map[string]string {
 	}
 	cftk := c.GetHeader("cftk")
 	if cftk == "" {
-		cftk, _ = c.Cookie("prod_cftk")
+		if cookieVal, err := c.Cookie("prod_cftk"); err == nil {
+			cftk = cookieVal
+		}
 	}
 	if cftk != "" {
 		headers["cftk"] = cftk
@@ -38,5 +41,35 @@ func HandleSSOExpired(c *gin.Context, err error) bool {
 		})
 		return true
 	}
+	return false
+}
+
+// getCurrentUserID 安全从 Gin Context 读取已鉴权用户 ID
+func getCurrentUserID(c *gin.Context) uint {
+	val, exists := c.Get("userID")
+	if !exists {
+		return 0
+	}
+	id, ok := val.(uint)
+	if !ok {
+		return 0
+	}
+	return id
+}
+
+// extractCallerBearerToken 从请求头提取调用方 Bearer Token
+func extractCallerBearerToken(c *gin.Context) string {
+	return commonAuth.ExtractToken(c)
+}
+
+// requireSuperAdmin 校验当前用户是否为超级管理员，非超级管理员返回 403
+func requireSuperAdmin(c *gin.Context) bool {
+	uc := commonAuth.GetUserContext(c)
+	for _, r := range uc.Roles {
+		if r == commonAuth.RoleSuperAdmin {
+			return true
+		}
+	}
+	c.JSON(http.StatusForbidden, gin.H{"error": "仅超级管理员可执行此操作"})
 	return false
 }

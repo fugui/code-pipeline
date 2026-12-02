@@ -3,14 +3,17 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
-	"code-pipeline/database"
 	"code-pipeline/models"
+	"code-pipeline/repositories"
+	"code-pipeline/services/clients/codehub"
 
 	"gorm.io/datatypes"
 )
@@ -18,7 +21,7 @@ import (
 // DefaultComplianceRules 系统内置的通用合规检查规则集 (6 大维度)
 func DefaultComplianceRules() []models.ComplianceRule {
 	return []models.ComplianceRule{
-		// 🌐 代码仓全局配置与安全边界
+		// 代码仓全局配置与安全边界
 		{Dimension: "global_config", CheckKey: "private_repo_required", Label: "私有代码仓", Severity: "critical", Enabled: true},
 		{Dimension: "global_config", CheckKey: "non_open_source_required", Label: "非开源受控仓", Severity: "critical", Enabled: true},
 		{Dimension: "global_config", CheckKey: "request_access_disabled", Label: "禁止随意申请权限", Severity: "important", Enabled: true},
@@ -26,34 +29,34 @@ func DefaultComplianceRules() []models.ComplianceRule {
 		{Dimension: "global_config", CheckKey: "has_language", Label: "仓库有语言标识", Severity: "suggestion", Enabled: true},
 		{Dimension: "global_config", CheckKey: "repo_storage_limit", Label: "仓库容量 ≤ 阈值(MB)", Severity: "suggestion", Enabled: true, Threshold: 2048},
 
-		// 🛡️ MR 评审防线与防绕过红线
+		// MR 评审防线与防绕过红线
 		{Dimension: "mr_review_security", CheckKey: "disable_merge_by_self", Label: "禁止自己合并自己的 MR", Severity: "critical", Enabled: true},
 		{Dimension: "mr_review_security", CheckKey: "can_force_merge_disabled", Label: "严禁开启特权强制合并", Severity: "critical", Enabled: true},
 		{Dimension: "mr_review_security", CheckKey: "reset_approvals_on_push", Label: "新代码推送重置 Approvals", Severity: "important", Enabled: true},
 		{Dimension: "mr_review_security", CheckKey: "discussions_resolved_required", Label: "合入前解决所有评审意见", Severity: "important", Enabled: true},
 		{Dimension: "mr_review_security", CheckKey: "approval_min_approvers", Label: "法定审核人门槛 ≥ 阈值", Severity: "important", Enabled: true, Threshold: 1},
 
-		// 🚦 质量红线与流水线自动化门禁
+		// 质量红线与流水线自动化门禁
 		{Dimension: "quality_gate", CheckKey: "pipeline_succeed_required", Label: "流水线成功才允许合入", Severity: "critical", Enabled: true},
 		{Dimension: "quality_gate", CheckKey: "must_pass_quality_gate", Label: "必须通过质量门禁", Severity: "important", Enabled: true},
 		{Dimension: "quality_gate", CheckKey: "mr_codecheck_enabled", Label: "必须开启代码静态检查", Severity: "important", Enabled: true},
 		{Dimension: "quality_gate", CheckKey: "forced_rebuild_required", Label: "合并前强制重新触发构建", Severity: "suggestion", Enabled: true},
 
-		// 📋 过程追溯与单据闭环
+		// 过程追溯与单据闭环
 		{Dimension: "traceability", CheckKey: "must_relate_issue", Label: "MR 必须关联需求/缺陷工作项", Severity: "important", Enabled: true},
 		{Dimension: "traceability", CheckKey: "issues_check_passed_required", Label: "关联工作项必须状态校验通过", Severity: "suggestion", Enabled: true},
 		{Dimension: "traceability", CheckKey: "auto_delete_source_branch", Label: "合入后自动删除源特性分支", Severity: "suggestion", Enabled: true},
 
-		// 🛡️ 分支保护配置
+		// 分支保护配置
 		{Dimension: "branch_protection", CheckKey: "default_branch_protected", Label: "默认分支已设置保护", Severity: "critical", Enabled: true},
 		{Dimension: "branch_protection", CheckKey: "force_push_disabled", Label: "禁止 Force Push", Severity: "critical", Enabled: true},
 		{Dimension: "branch_protection", CheckKey: "mr_audit_required", Label: "强制 MR 审核", Severity: "important", Enabled: true},
 
-		// 🌿 分支卫生健康
+		// 分支卫生健康
 		{Dimension: "branch_hygiene", CheckKey: "stale_unmerged_limit", Label: "僵死未合并分支数 ≤ 阈值", Severity: "important", Enabled: true, Threshold: 5},
 		{Dimension: "branch_hygiene", CheckKey: "stale_merged_limit", Label: "已合并待清理分支数 ≤ 阈值", Severity: "suggestion", Enabled: true, Threshold: 10},
 
-		// 👤 架构归属与工程接入
+		// 架构归属与工程接入
 		{Dimension: "ownership", CheckKey: "has_owner", Label: "有明确负责人", Severity: "critical", Enabled: true},
 		{Dimension: "ownership", CheckKey: "has_department", Label: "已归属部门", Severity: "important", Enabled: true},
 		{Dimension: "ownership", CheckKey: "has_subsystem", Label: "已归属子系统", Severity: "suggestion", Enabled: true},
@@ -63,10 +66,85 @@ func DefaultComplianceRules() []models.ComplianceRule {
 	}
 }
 
+// ComplianceBaselineUpdateInput 定义更新全局或指定基线的入参
+type ComplianceBaselineUpdateInput struct {
+	Name        string
+	Description string
+	IsDefault   *bool
+	Rules       []models.ComplianceRule
+	GroupIDs    []uint
+}
+
+// ComplianceBaselineCreateInput 定义创建合规基线模板的入参
+type ComplianceBaselineCreateInput struct {
+	Name        string
+	Description string
+	IsDefault   bool
+	Rules       []models.ComplianceRule
+	GroupIDs    []uint
+	CreatorID   uint
+}
+
+// ManagedDashboardStatsResult 封装管控模块大盘聚合结果
+type ManagedDashboardStatsResult struct {
+	TotalRepos             int64                               `json:"total_repos"`
+	ActiveRepos            int64                               `json:"active_repos"`
+	ArchivedRepos          int64                               `json:"archived_repos"`
+	HiddenRepos            int64                               `json:"hidden_repos"`
+	TotalGroups            int64                               `json:"total_groups"`
+	ReposWithOwner         int64                               `json:"repos_with_owner"`
+	WebhookRegistered      int64                               `json:"webhook_registered"`
+	ReposWithProtection    int64                               `json:"repos_with_protection"`
+	PendingApprovals       int64                               `json:"pending_approvals"`
+	TotalStaleUnmerged     int64                               `json:"total_stale_unmerged"`
+	TotalStaleMerged       int64                               `json:"total_stale_merged"`
+	ComplianceTotalReports int64                               `json:"compliance_total_reports"`
+	ComplianceAvgScore     float64                             `json:"compliance_avg_score"`
+	ComplianceRate         float64                             `json:"compliance_rate"`
+	ComplianceGradeA       int64                               `json:"compliance_grade_a"`
+	ComplianceGradeB       int64                               `json:"compliance_grade_b"`
+	ComplianceGradeC       int64                               `json:"compliance_grade_c"`
+	ComplianceGradeD       int64                               `json:"compliance_grade_d"`
+	StaleTop5              []repositories.StaleRepoTopItem     `json:"stale_top5"`
+	ComplianceBottom5      []repositories.ComplianceBottomItem `json:"compliance_bottom5"`
+}
+
+// ComplianceService 封装合规基线管理、单仓/全仓合规巡检与管控大盘统计服务
+type ComplianceService struct {
+	complianceRepo repositories.ComplianceRepository
+	managedRepo    repositories.ManagedRepoRepository
+	groupRepo      repositories.ManagedGroupRepository
+	approvalRepo   repositories.ApprovalRepository
+	codehubClient  codehub.Client
+	cfg            *models.Config
+}
+
+// NewComplianceService 构造注入仓储、CodeHub 客户端与配置的合规服务
+func NewComplianceService(
+	complianceRepo repositories.ComplianceRepository,
+	managedRepo repositories.ManagedRepoRepository,
+	groupRepo repositories.ManagedGroupRepository,
+	approvalRepo repositories.ApprovalRepository,
+	codehubClient codehub.Client,
+	cfg *models.Config,
+) *ComplianceService {
+	return &ComplianceService{
+		complianceRepo: complianceRepo,
+		managedRepo:    managedRepo,
+		groupRepo:      groupRepo,
+		approvalRepo:   approvalRepo,
+		codehubClient:  codehubClient,
+		cfg:            cfg,
+	}
+}
+
 // EnsureDefaultBaseline 确保系统存在默认合规基线模板，如果不存在则自动创建
-func EnsureDefaultBaseline() {
-	var count int64
-	database.DB.Model(&models.ComplianceBaseline{}).Where("is_default = ?", true).Count(&count)
+func (s *ComplianceService) EnsureDefaultBaseline(ctx context.Context) {
+	count, err := s.complianceRepo.CountDefaultBaselines(ctx)
+	if err != nil {
+		log.Printf("[Compliance] 查询默认合规基线数量失败: %v", err)
+		return
+	}
 	if count > 0 {
 		return
 	}
@@ -78,7 +156,11 @@ func EnsureDefaultBaseline() {
 		return
 	}
 
-	emptyGroupIDs, _ := json.Marshal([]uint{})
+	emptyGroupIDs, err := json.Marshal([]uint{})
+	if err != nil {
+		log.Printf("[Compliance] 序列化默认 GroupIDs 失败: %v", err)
+		return
+	}
 	baseline := models.ComplianceBaseline{
 		Name:        "通用合规基线",
 		Description: "系统内置的通用合规基线模板，涵盖安全边界、MR评审防线、质量门禁、过程追溯、分支治理与架构归属等 6 大核心维度。",
@@ -89,7 +171,7 @@ func EnsureDefaultBaseline() {
 		UpdatedAt:   time.Now(),
 	}
 
-	if err := database.DB.Create(&baseline).Error; err != nil {
+	if err := s.complianceRepo.CreateBaseline(ctx, &baseline); err != nil {
 		log.Printf("[Compliance] 创建默认合规基线失败: %v", err)
 	} else {
 		log.Printf("[Compliance] 已自动创建默认合规基线模板 (ID: %d)", baseline.ID)
@@ -124,19 +206,23 @@ func calculateGrade(score int) string {
 	}
 }
 
-// GetGlobalBaseline 获取或创建全局统一的合规基线模板
-func GetGlobalBaseline() (*models.ComplianceBaseline, error) {
-	EnsureDefaultBaseline()
-	var baseline models.ComplianceBaseline
-	if err := database.DB.Where("is_default = ?", true).First(&baseline).Error; err != nil {
-		if err := database.DB.First(&baseline).Error; err != nil {
+// GetGlobalBaseline 获取或创建全局统一的合规基线模板，并自动补齐缺失的新默认规则
+func (s *ComplianceService) GetGlobalBaseline(ctx context.Context) (*models.ComplianceBaseline, error) {
+	s.EnsureDefaultBaseline(ctx)
+	baseline, err := s.complianceRepo.FindDefaultBaseline(ctx)
+	if err != nil {
+		baseline, err = s.complianceRepo.FindFirstBaseline(ctx)
+		if err != nil {
 			return nil, fmt.Errorf("未找到合规基线模板: %w", err)
 		}
 	}
 
-	// 自动补充合并缺少的系统新默认规则且迁移维度
 	var existingRules []models.ComplianceRule
-	_ = json.Unmarshal(baseline.Rules, &existingRules)
+	if len(baseline.Rules) > 0 {
+		if unmarshalErr := json.Unmarshal(baseline.Rules, &existingRules); unmarshalErr != nil {
+			log.Printf("[Compliance] 解析已有合规规则失败 (ID=%d): %v", baseline.ID, unmarshalErr)
+		}
+	}
 
 	existingMap := make(map[string]bool)
 	changed := false
@@ -160,33 +246,187 @@ func GetGlobalBaseline() (*models.ComplianceBaseline, error) {
 	}
 
 	if hasNewRules || changed {
-		newRulesJSON, err := json.Marshal(existingRules)
-		if err == nil {
+		newRulesJSON, marshalErr := json.Marshal(existingRules)
+		if marshalErr == nil {
 			baseline.Rules = datatypes.JSON(newRulesJSON)
-			database.DB.Model(&models.ComplianceBaseline{}).Where("id = ?", baseline.ID).Update("rules", datatypes.JSON(newRulesJSON))
+			if updErr := s.complianceRepo.UpdateBaselineFields(ctx, baseline.ID, map[string]interface{}{
+				"rules": datatypes.JSON(newRulesJSON),
+			}); updErr != nil {
+				log.Printf("[Compliance] 回写补齐后的默认合规规则失败 (ID=%d): %v", baseline.ID, updErr)
+			}
 		}
 	}
 
+	return baseline, nil
+}
+
+// UpdateGlobalBaseline 更新全局合规基线配置并返回变更前后快照
+func (s *ComplianceService) UpdateGlobalBaseline(ctx context.Context, input ComplianceBaselineUpdateInput) (*models.ComplianceBaseline, *models.ComplianceBaseline, error) {
+	baseline, err := s.GetGlobalBaseline(ctx)
+	if err != nil {
+		return nil, nil, WrapServiceError(http.StatusInternalServerError, "获取全局合规基线失败", err)
+	}
+	before := *baseline
+
+	updates := map[string]interface{}{
+		"updated_at": time.Now(),
+	}
+	if input.Name != "" {
+		updates["name"] = input.Name
+	}
+	if input.Description != "" {
+		updates["description"] = input.Description
+	}
+	if len(input.Rules) > 0 {
+		rulesJSON, marshalErr := json.Marshal(input.Rules)
+		if marshalErr != nil {
+			return nil, nil, WrapServiceError(http.StatusInternalServerError, "序列化规则失败", marshalErr)
+		}
+		updates["rules"] = datatypes.JSON(rulesJSON)
+	}
+
+	if err := s.complianceRepo.UpdateBaselineFields(ctx, baseline.ID, updates); err != nil {
+		return nil, nil, WrapServiceError(http.StatusInternalServerError, "更新合规基线失败", err)
+	}
+
+	updated, err := s.complianceRepo.FindBaselineByID(ctx, baseline.ID)
+	if err != nil {
+		return nil, nil, WrapServiceError(http.StatusInternalServerError, "重新加载合规基线失败", err)
+	}
+	return &before, updated, nil
+}
+
+// CreateBaseline 创建合规基线模板
+func (s *ComplianceService) CreateBaseline(ctx context.Context, input ComplianceBaselineCreateInput) (*models.ComplianceBaseline, error) {
+	rules := input.Rules
+	if len(rules) == 0 {
+		rules = DefaultComplianceRules()
+	}
+	rulesJSON, err := json.Marshal(rules)
+	if err != nil {
+		return nil, WrapServiceError(http.StatusInternalServerError, "序列化规则失败", err)
+	}
+
+	groupIDs := input.GroupIDs
+	if groupIDs == nil {
+		groupIDs = []uint{}
+	}
+	groupIDsJSON, err := json.Marshal(groupIDs)
+	if err != nil {
+		return nil, WrapServiceError(http.StatusInternalServerError, "序列化 GroupIDs 失败", err)
+	}
+
+	if input.IsDefault {
+		if err := s.complianceRepo.ClearDefaultBaselines(ctx, 0); err != nil {
+			log.Printf("[Compliance] 取消其他默认基线失败: %v", err)
+		}
+	}
+
+	now := time.Now()
+	baseline := models.ComplianceBaseline{
+		Name:        input.Name,
+		Description: input.Description,
+		IsDefault:   input.IsDefault,
+		Rules:       rulesJSON,
+		GroupIDs:    groupIDsJSON,
+		CreatorID:   input.CreatorID,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	if err := s.complianceRepo.CreateBaseline(ctx, &baseline); err != nil {
+		return nil, WrapServiceError(http.StatusInternalServerError, "创建合规基线失败", err)
+	}
 	return &baseline, nil
 }
 
+// UpdateBaseline 更新指定 ID 合规基线模板
+func (s *ComplianceService) UpdateBaseline(ctx context.Context, id uint, input ComplianceBaselineUpdateInput) (*models.ComplianceBaseline, *models.ComplianceBaseline, error) {
+	existing, err := s.complianceRepo.FindBaselineByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			return nil, nil, NewServiceError(http.StatusNotFound, "合规基线不存在")
+		}
+		return nil, nil, WrapServiceError(http.StatusInternalServerError, "查询合规基线失败", err)
+	}
+	before := *existing
+
+	updates := map[string]interface{}{
+		"updated_at": time.Now(),
+	}
+	if input.Name != "" {
+		updates["name"] = input.Name
+	}
+	if input.Description != "" {
+		updates["description"] = input.Description
+	}
+	if input.IsDefault != nil {
+		if *input.IsDefault {
+			if clearErr := s.complianceRepo.ClearDefaultBaselines(ctx, id); clearErr != nil {
+				log.Printf("[Compliance] 取消其他默认基线失败: %v", clearErr)
+			}
+		}
+		updates["is_default"] = *input.IsDefault
+	}
+	if len(input.Rules) > 0 {
+		rulesJSON, marshalErr := json.Marshal(input.Rules)
+		if marshalErr != nil {
+			return nil, nil, WrapServiceError(http.StatusInternalServerError, "序列化规则失败", marshalErr)
+		}
+		updates["rules"] = rulesJSON
+	}
+	if input.GroupIDs != nil {
+		groupIDsJSON, marshalErr := json.Marshal(input.GroupIDs)
+		if marshalErr != nil {
+			return nil, nil, WrapServiceError(http.StatusInternalServerError, "序列化 GroupIDs 失败", marshalErr)
+		}
+		updates["group_ids"] = groupIDsJSON
+	}
+
+	if err := s.complianceRepo.UpdateBaselineFields(ctx, id, updates); err != nil {
+		return nil, nil, WrapServiceError(http.StatusInternalServerError, "更新合规基线失败", err)
+	}
+	updated, err := s.complianceRepo.FindBaselineByID(ctx, id)
+	if err != nil {
+		return nil, nil, WrapServiceError(http.StatusInternalServerError, "重新加载合规基线失败", err)
+	}
+	return &before, updated, nil
+}
+
+// DeleteBaseline 删除非默认合规基线模板
+func (s *ComplianceService) DeleteBaseline(ctx context.Context, id uint) (*models.ComplianceBaseline, error) {
+	baseline, err := s.complianceRepo.FindBaselineByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			return nil, NewServiceError(http.StatusNotFound, "合规基线不存在")
+		}
+		return nil, WrapServiceError(http.StatusInternalServerError, "查询合规基线失败", err)
+	}
+	if baseline.IsDefault {
+		return nil, NewServiceError(http.StatusBadRequest, "不允许删除默认合规基线模板")
+	}
+	if err := s.complianceRepo.DeleteBaseline(ctx, id); err != nil {
+		return nil, WrapServiceError(http.StatusInternalServerError, "删除合规基线失败", err)
+	}
+	return baseline, nil
+}
+
 // ResolveBaselineForRepo 找到仓库适用的合规基线模板（全局统一基线）
-func ResolveBaselineForRepo(repo *models.ManagedRepository) (*models.ComplianceBaseline, error) {
-	return GetGlobalBaseline()
+func (s *ComplianceService) ResolveBaselineForRepo(ctx context.Context, repo *models.ManagedRepository) (*models.ComplianceBaseline, error) {
+	return s.GetGlobalBaseline(ctx)
 }
 
 // AuditRepoCompliance 对单个仓库执行合规检查并生成报告
-func AuditRepoCompliance(ctx context.Context, repo *models.ManagedRepository, baseline *models.ComplianceBaseline) (*models.RepoComplianceReport, error) {
+func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *models.ManagedRepository, baseline *models.ComplianceBaseline) (*models.RepoComplianceReport, error) {
 	var rules []models.ComplianceRule
 	if err := json.Unmarshal(baseline.Rules, &rules); err != nil {
 		return nil, fmt.Errorf("解析合规规则失败: %w", err)
 	}
 
-	// 预加载本地保护分支规则
-	var localProtectionRules []models.ManagedProtectedBranchRule
-	database.DB.Where("managed_repository_id = ?", repo.ID).Find(&localProtectionRules)
+	localProtectionRules, err := s.managedRepo.ListProtectedBranchRules(ctx, repo.ID)
+	if err != nil {
+		log.Printf("[Compliance] 查询仓库 %d 本地保护规则失败: %v", repo.ID, err)
+	}
 
-	// 检查本地是否对默认分支有保护规则
 	hasDefaultBranchProtection := false
 	forcePushDisabled := false
 	mrAuditRequired := false
@@ -207,33 +447,31 @@ func AuditRepoCompliance(ctx context.Context, repo *models.ManagedRepository, ba
 		}
 	}
 
-	// 也检查远程分支监控中标记为 protected 的分支
 	if !hasDefaultBranchProtection {
-		var protectedCount int64
-		database.DB.Model(&models.ManagedBranchMonitor{}).
-			Where("managed_repository_id = ? AND branch_name = ? AND is_protected = ?", repo.ID, defaultBranch, true).
-			Count(&protectedCount)
-		if protectedCount > 0 {
+		protectedCount, countErr := s.managedRepo.CountProtectedBranchMonitor(ctx, repo.ID, defaultBranch)
+		if countErr != nil {
+			log.Printf("[Compliance] 查询仓库 %d 保护分支缓存失败: %v", repo.ID, countErr)
+		} else if protectedCount > 0 {
 			hasDefaultBranchProtection = true
 			forcePushDisabled = true
 			mrAuditRequired = true
 		}
 	}
 
-	// 尝试获取远程仓库详情、MR 设置及成员列表（容错降级）
 	repoStrID := strconv.Itoa(int(repo.ID))
 	var remoteDetail *RemoteRepoDetail
 	var remoteMRSetting *RemoteMrSetting
 	var remoteMembers []RemoteRepoMember
 
-	if GitPlatformBaseURL != "" || models.AppConfig.CodeHub.GetMembersURL != "" {
-		if rd, err := GetRemoteRepoDetail(ctx, repoStrID); err == nil && rd != nil {
+	hasRemoteCfg := s.codehubClient != nil && (s.cfg == nil || strings.TrimSpace(s.cfg.CodeHub.BaseURL) != "" || strings.TrimSpace(s.cfg.CodeHub.GetMembersURL) != "")
+	if hasRemoteCfg {
+		if rd, rdErr := s.codehubClient.GetRemoteRepoDetail(ctx, repoStrID); rdErr == nil && rd != nil {
 			remoteDetail = rd
 		}
-		if ms, err := GetRemoteMrSetting(ctx, repoStrID); err == nil && ms != nil {
+		if ms, msErr := s.codehubClient.GetRemoteMrSetting(ctx, repoStrID); msErr == nil && ms != nil {
 			remoteMRSetting = ms
 		}
-		if members, err := GetRemoteRepoMembers(ctx, repoStrID); err == nil && members != nil {
+		if members, memErr := s.codehubClient.GetRemoteRepoMembers(ctx, repoStrID); memErr == nil && members != nil {
 			remoteMembers = members
 		}
 	}
@@ -257,7 +495,6 @@ func AuditRepoCompliance(ctx context.Context, repo *models.ManagedRepository, ba
 		totalWeight += weight
 
 		switch rule.CheckKey {
-		// 🌐 代码仓全局配置与安全边界
 		case "private_repo_required":
 			if remoteDetail != nil && remoteDetail.Visibility != "" {
 				result.Passed = (remoteDetail.Visibility == "private" || remoteDetail.Visibility == "internal")
@@ -325,7 +562,6 @@ func AuditRepoCompliance(ctx context.Context, repo *models.ManagedRepository, ba
 			}
 			result.ExpectedValue = "已标识编程语言"
 
-		// 🛡️ MR 评审防线与防绕过红线
 		case "disable_merge_by_self":
 			if remoteMRSetting != nil {
 				result.Passed = remoteMRSetting.MergeRequestSetting.DisableMergeBySelf
@@ -379,7 +615,6 @@ func AuditRepoCompliance(ctx context.Context, repo *models.ManagedRepository, ba
 			result.CurrentValue = fmt.Sprintf("法定审核人: %d 位", approvers)
 			result.ExpectedValue = fmt.Sprintf("≥ %d 位", threshold)
 
-		// 🚦 质量红线与流水线自动化门禁
 		case "pipeline_succeed_required":
 			if remoteMRSetting != nil {
 				result.Passed = remoteMRSetting.OnlyAllowMergeIfPipelineSucceeds || (remoteDetail != nil && remoteDetail.OnlyAllowMergeIfPipelineSucceeds)
@@ -420,7 +655,6 @@ func AuditRepoCompliance(ctx context.Context, repo *models.ManagedRepository, ba
 			}
 			result.ExpectedValue = "合并前强制重新触发构建 (true)"
 
-		// 📋 过程追溯与单据闭环
 		case "must_relate_issue":
 			if remoteMRSetting != nil {
 				result.Passed = remoteMRSetting.MergeRequestSetting.MustRelateIssue
@@ -451,7 +685,6 @@ func AuditRepoCompliance(ctx context.Context, repo *models.ManagedRepository, ba
 			}
 			result.ExpectedValue = "合入后自动清理源特性分支 (true)"
 
-		// 🛡️ 分支保护配置
 		case "default_branch_protected":
 			result.Passed = hasDefaultBranchProtection
 			result.CurrentValue = fmt.Sprintf("默认分支 %s 保护: %v", defaultBranch, hasDefaultBranchProtection)
@@ -467,7 +700,6 @@ func AuditRepoCompliance(ctx context.Context, repo *models.ManagedRepository, ba
 			result.CurrentValue = fmt.Sprintf("强制 MR 审核: %v", mrAuditRequired)
 			result.ExpectedValue = "合入需经 MR 审核"
 
-		// 🌿 分支卫生健康
 		case "stale_unmerged_limit":
 			threshold := rule.Threshold
 			if threshold <= 0 {
@@ -486,7 +718,6 @@ func AuditRepoCompliance(ctx context.Context, repo *models.ManagedRepository, ba
 			result.CurrentValue = fmt.Sprintf("已合并待清理分支: %d", repo.StaleMergedCount)
 			result.ExpectedValue = fmt.Sprintf("≤ %d", threshold)
 
-		// 👤 架构归属与工程接入
 		case "has_owner":
 			result.Passed = repo.OwnerID > 0
 			result.CurrentValue = fmt.Sprintf("OwnerID: %d", repo.OwnerID)
@@ -557,13 +788,11 @@ func AuditRepoCompliance(ctx context.Context, repo *models.ManagedRepository, ba
 			result.ExpectedValue = "Webhook 已注册"
 
 		case "merge_gate_registered":
-			// 仓库检查后续接入，当前默认判定通过
 			result.Passed = true
 			result.CurrentValue = "待接入仓库检查"
 			result.ExpectedValue = "Merge Gate 已注册"
 
 		default:
-			// 未知检查项跳过
 			totalWeight -= weight
 			continue
 		}
@@ -574,7 +803,6 @@ func AuditRepoCompliance(ctx context.Context, repo *models.ManagedRepository, ba
 		results = append(results, result)
 	}
 
-	// 计算分数
 	score := 0
 	if totalWeight > 0 {
 		score = passedWeight * 100 / totalWeight
@@ -590,7 +818,10 @@ func AuditRepoCompliance(ctx context.Context, repo *models.ManagedRepository, ba
 		}
 	}
 
-	detailsJSON, _ := json.Marshal(results)
+	detailsJSON, err := json.Marshal(results)
+	if err != nil {
+		return nil, fmt.Errorf("序列化合规详情失败: %w", err)
+	}
 	now := time.Now()
 
 	report := &models.RepoComplianceReport{
@@ -606,19 +837,39 @@ func AuditRepoCompliance(ctx context.Context, repo *models.ManagedRepository, ba
 		CreatedAt:           now,
 	}
 
-	// 先删除该仓库的旧报告（只保留最新一份），再插入新的
-	database.DB.Where("managed_repository_id = ?", repo.ID).Delete(&models.RepoComplianceReport{})
-	if err := database.DB.Create(report).Error; err != nil {
+	if err := s.complianceRepo.ReplaceRepoReport(ctx, repo.ID, report); err != nil {
 		return nil, fmt.Errorf("保存合规报告失败: %w", err)
 	}
 
 	return report, nil
 }
 
+// AuditSingleRepoByID 根据仓库 ID 执行单仓合规巡检
+func (s *ComplianceService) AuditSingleRepoByID(ctx context.Context, repoID uint) (*models.ManagedRepository, *models.RepoComplianceReport, error) {
+	repo, err := s.managedRepo.FindByID(ctx, repoID)
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			return nil, nil, NewServiceError(http.StatusNotFound, "仓库不存在")
+		}
+		return nil, nil, WrapServiceError(http.StatusInternalServerError, "查询仓库失败", err)
+	}
+
+	baseline, err := s.ResolveBaselineForRepo(ctx, repo)
+	if err != nil {
+		return nil, nil, WrapServiceError(http.StatusBadRequest, err.Error(), err)
+	}
+
+	report, err := s.AuditRepoCompliance(ctx, repo, baseline)
+	if err != nil {
+		return nil, nil, WrapServiceError(http.StatusInternalServerError, err.Error(), err)
+	}
+	return repo, report, nil
+}
+
 // AuditAllReposCompliance 对所有活跃仓库执行合规巡检
-func AuditAllReposCompliance(ctx context.Context) (int, int, error) {
-	var repos []models.ManagedRepository
-	if err := database.DB.Where("is_active = ? AND is_archived = ? AND is_hidden = ?", true, false, false).Find(&repos).Error; err != nil {
+func (s *ComplianceService) AuditAllReposCompliance(ctx context.Context) (int, int, error) {
+	repos, err := s.managedRepo.ListActiveVisible(ctx)
+	if err != nil {
 		return 0, 0, fmt.Errorf("查询被管仓库失败: %w", err)
 	}
 
@@ -634,15 +885,15 @@ func AuditAllReposCompliance(ctx context.Context) (int, int, error) {
 		}
 
 		repo := &repos[i]
-		baseline, err := ResolveBaselineForRepo(repo)
-		if err != nil {
-			log.Printf("[Compliance] 仓库 %s (ID:%d) 无法解析合规基线: %v", repo.Name, repo.ID, err)
+		baseline, resolveErr := s.ResolveBaselineForRepo(ctx, repo)
+		if resolveErr != nil {
+			log.Printf("[Compliance] 仓库 %s (ID:%d) 无法解析合规基线: %v", repo.Name, repo.ID, resolveErr)
 			failCount++
 			continue
 		}
 
-		if _, err := AuditRepoCompliance(ctx, repo, baseline); err != nil {
-			log.Printf("[Compliance] 仓库 %s (ID:%d) 合规巡检失败: %v", repo.Name, repo.ID, err)
+		if _, auditErr := s.AuditRepoCompliance(ctx, repo, baseline); auditErr != nil {
+			log.Printf("[Compliance] 仓库 %s (ID:%d) 合规巡检失败: %v", repo.Name, repo.ID, auditErr)
 			failCount++
 		} else {
 			successCount++
@@ -653,27 +904,95 @@ func AuditAllReposCompliance(ctx context.Context) (int, int, error) {
 	return successCount, failCount, nil
 }
 
+// GetRepoComplianceReport 获取单仓最新合规报告
+func (s *ComplianceService) GetRepoComplianceReport(ctx context.Context, repoID uint) (*models.RepoComplianceReport, error) {
+	report, err := s.complianceRepo.FindLatestReportByRepoID(ctx, repoID)
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			return nil, NewServiceError(http.StatusNotFound, "该仓库尚无合规报告，请先执行巡检")
+		}
+		return nil, WrapServiceError(http.StatusInternalServerError, "查询合规报告失败", err)
+	}
+	return report, nil
+}
+
+// GetManagedDashboardStats 获取管控模块全局 Dashboard 统计数据
+func (s *ComplianceService) GetManagedDashboardStats(ctx context.Context) (*ManagedDashboardStatsResult, error) {
+	repoCounts, err := s.managedRepo.CountDashboardRepoStats(ctx)
+	if err != nil {
+		return nil, WrapServiceError(http.StatusInternalServerError, "查询仓库统计失败", err)
+	}
+	pendingApprovals, err := s.approvalRepo.CountPending(ctx)
+	if err != nil {
+		return nil, WrapServiceError(http.StatusInternalServerError, "查询待审批数量失败", err)
+	}
+	compCounts, err := s.complianceRepo.GetComplianceDashboardStats(ctx)
+	if err != nil {
+		return nil, WrapServiceError(http.StatusInternalServerError, "查询合规统计失败", err)
+	}
+	staleTop5, err := s.managedRepo.ListStaleTop5(ctx)
+	if err != nil {
+		return nil, WrapServiceError(http.StatusInternalServerError, "查询僵死分支排行失败", err)
+	}
+	complianceBottom5, err := s.complianceRepo.ListComplianceBottom5(ctx)
+	if err != nil {
+		return nil, WrapServiceError(http.StatusInternalServerError, "查询低分合规排行失败", err)
+	}
+	totalGroups, err := s.groupRepo.CountVisibleGroups(ctx)
+	if err != nil {
+		return nil, WrapServiceError(http.StatusInternalServerError, "查询被管组统计失败", err)
+	}
+
+	complianceRate := float64(0)
+	if compCounts.TotalReports > 0 {
+		complianceRate = float64(compCounts.GradeA+compCounts.GradeB) * 100 / float64(compCounts.TotalReports)
+	}
+
+	return &ManagedDashboardStatsResult{
+		TotalRepos:             repoCounts.TotalRepos,
+		ActiveRepos:            repoCounts.ActiveRepos,
+		ArchivedRepos:          repoCounts.ArchivedRepos,
+		HiddenRepos:            repoCounts.HiddenRepos,
+		TotalGroups:            totalGroups,
+		ReposWithOwner:         repoCounts.ReposWithOwner,
+		WebhookRegistered:      repoCounts.WebhookRegistered,
+		ReposWithProtection:    repoCounts.ReposWithProtection,
+		PendingApprovals:       pendingApprovals,
+		TotalStaleUnmerged:     repoCounts.TotalStaleUnmerged,
+		TotalStaleMerged:       repoCounts.TotalStaleMerged,
+		ComplianceTotalReports: compCounts.TotalReports,
+		ComplianceAvgScore:     compCounts.AvgScore,
+		ComplianceRate:         complianceRate,
+		ComplianceGradeA:       compCounts.GradeA,
+		ComplianceGradeB:       compCounts.GradeB,
+		ComplianceGradeC:       compCounts.GradeC,
+		ComplianceGradeD:       compCounts.GradeD,
+		StaleTop5:              staleTop5,
+		ComplianceBottom5:      complianceBottom5,
+	}, nil
+}
+
 // GetRemoteProtectionStatus 从远程 Git API 查询仓库保护分支状态并更新本地缓存
-func GetRemoteProtectionStatus(ctx context.Context, repoID uint) error {
+func (s *ComplianceService) GetRemoteProtectionStatus(ctx context.Context, repoID uint) error {
+	if s.codehubClient == nil {
+		return errors.New("codehub client is not initialized")
+	}
 	repoStrID := strconv.Itoa(int(repoID))
 
-	// 获取远程分支详情（已有能力复用）
-	branchCount, err := GetRemoteProjectBranchCount(ctx, repoStrID)
+	branchCount, err := s.codehubClient.GetRemoteProjectBranchCount(ctx, repoStrID)
 	if err != nil {
 		return fmt.Errorf("获取远程分支总数失败: %w", err)
 	}
 
-	branches, err := GetRemoteBranchesDetail(ctx, repoStrID, branchCount)
+	branches, err := s.codehubClient.GetRemoteBranchesDetail(ctx, repoStrID, branchCount)
 	if err != nil {
 		return fmt.Errorf("获取远程分支详情失败: %w", err)
 	}
 
-	// 更新本地 ManagedBranchMonitor 中的 is_protected 状态
 	for _, br := range branches {
-		database.DB.Model(&models.ManagedBranchMonitor{}).
-			Where("managed_repository_id = ? AND branch_name = ?", repoID, br.Name).
-			Update("is_protected", br.IsProtected)
+		if updErr := s.managedRepo.UpdateBranchMonitorProtected(ctx, repoID, br.Name, br.IsProtected); updErr != nil {
+			log.Printf("[Compliance] 更新分支 %s 保护状态失败 (repo=%d): %v", br.Name, repoID, updErr)
+		}
 	}
-
 	return nil
 }
