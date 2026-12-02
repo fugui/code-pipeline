@@ -49,9 +49,13 @@ func main() {
 	// 初始化 Git 平台基准地址配置
 	services.InitGitPlatform()
 
-	// 启动后台定时巡检与队列任务
-	services.StartBranchAuditTimer(context.Background())
-	services.StartGroupSyncQueue(context.Background())
+	// 装配并启动后台嵌套组同步队列（支持优雅停机）
+	codehubClient := services.DefaultCodeHubClient()
+	benchSyncClient := services.DefaultBenchSyncClient()
+	branchAuditor := services.NewBranchAuditor(database.DB, codehubClient)
+	syncQueue := services.NewGroupSyncQueue(database.DB, codehubClient, benchSyncClient, branchAuditor, services.DefaultGroupSyncStepDelay)
+	services.SetDefaultGroupSyncQueue(syncQueue)
+	syncQueue.Start(context.Background())
 
 	// 3. 启动统一服务器
 	err := commonServer.Run(commonServer.Options{
@@ -66,7 +70,11 @@ func main() {
 			commonAudit.Middleware("pipeline"),
 		},
 		OnShutdown: func(ctx context.Context) {
-			_ = commonAudit.Close(ctx)
+			syncQueue.Stop()
+			syncQueue.Wait()
+			if closeErr := commonAudit.Close(ctx); closeErr != nil {
+				log.Printf("[Server] Warning: Failed to close audit engine: %v", closeErr)
+			}
 		},
 		RegisterRoutes: handlers.RegisterRoutes,
 	})

@@ -32,72 +32,82 @@ type BenchSyncConfig struct {
 	RetryCount int           `yaml:"retry_count"`
 }
 
+type ServerConfig struct {
+	Port            string        `yaml:"port"`
+	GinLog          bool          `yaml:"gin_log"`
+	ReadTimeout     time.Duration `yaml:"read_timeout"`
+	WriteTimeout    time.Duration `yaml:"write_timeout"`
+	WorkerCount     int           `yaml:"worker_count"`
+	SandboxDir      string        `yaml:"sandbox_dir"`
+	ExecutionLogDir string        `yaml:"execution_log_dir"`
+}
+
+type AuthConfig struct {
+	StandaloneMode       bool                      `yaml:"standalone_mode"`
+	JWTSecret            string                    `yaml:"jwt_secret"`
+	PasswordLoginEnabled bool                      `yaml:"password_login_enabled"`
+	SystemUserID         uint                      `yaml:"system_user_id"`
+	OAuth2               commonModels.OAuth2Config `yaml:"oauth2"`
+}
+
+type PipelineSystemConfig struct {
+	EnableAPIGAuth            bool              `yaml:"enable_apig_auth"`
+	APIG                      APIGConfig        `yaml:"apig"`
+	GetPipelineURL            string            `yaml:"get_pipeline_url"`
+	GetExecutionSchemeURL     string            `yaml:"get_execution_scheme_url"`
+	CreateExecutionSchemeURL  string            `yaml:"create_execution_scheme_url"`
+	CreateExecutionSchemeBody string            `yaml:"create_execution_scheme_body"`
+	GetMRBindingsURL          string            `yaml:"get_mr_bindings_url"`
+	CreateCheckerTaskURL      string            `yaml:"create_checker_task_url"`
+	CreateCheckerTaskBody     string            `yaml:"create_checker_task_body"`
+	RepoAuthCheckURL          string            `yaml:"repo_auth_check_url"`
+	GetBranchesURL            string            `yaml:"get_branches_url"`
+	CreateMRBindingURL        string            `yaml:"create_mr_binding_url"`
+	CreateMRBindingBody       string            `yaml:"create_mr_binding_body"`
+	QueryCheckerTaskURL       string            `yaml:"query_checker_task_url"`
+	DeleteCheckerTaskURL      string            `yaml:"delete_checker_task_url"`
+	RunExecutionSchemeURL     string            `yaml:"run_execution_scheme_url"`
+	CreateExecutionPlanURL    string            `yaml:"create_execution_plan_url"`
+	CreateExecutionPlanBody   string            `yaml:"create_execution_plan_body"`
+	GetExecutionPlanURL       string            `yaml:"get_execution_plan_url"`
+	RuleSets                  map[string]string `yaml:"rule_sets"`
+	PipelineLinkTemplate      string            `yaml:"pipeline_link_template"`
+	LinkCheckerTaskURL        string            `yaml:"link_checker_task_url"`
+	GetWebhooksURL            string            `yaml:"get_webhooks_url"`     // 查询仓库 Webhook 列表的托管平台 API
+	CreateWebhookURL          string            `yaml:"create_webhook_url"`   // 创建 Webhook 的托管平台 API
+	CreateWebhookBody         string            `yaml:"create_webhook_body"`  // 创建 Webhook 的请求 Body 模板
+	WebhookCallbackURL        string            `yaml:"webhook_callback_url"` // 托管平台配置的完整 Webhook 回调 URL
+	UpdateRepoSettingsURL     string            `yaml:"update_repo_settings_url"`
+	UpdateRepoSettingsBody    string            `yaml:"update_repo_settings_body"`
+}
+
+type CodeHubConfig struct {
+	BaseURL                 string            `yaml:"base_url"`
+	GetMRsURL               string            `yaml:"get_mrs_url"`
+	GetMembersURL           string            `yaml:"get_members_url"`
+	Headers                 map[string]string `yaml:"headers"`
+	CreateRepoBody          string            `yaml:"create_repo_body"`
+	CreateBranchBody        string            `yaml:"create_branch_body"`
+	ConfigureProtectionBody string            `yaml:"configure_protection_body"`
+	ConfigureACLBody        string            `yaml:"configure_acl_body"`
+}
+
+type StarSmartSheetConfig struct {
+	QueryURL      string `yaml:"query_url"`       // Star smartSheet 查询 API (含 {PAGE_SIZE}/{PAGE_NUMBER} 占位符)
+	ApplicationID string `yaml:"application_id"`  // Star smartSheet 应用 ID
+	BusinessID    string `yaml:"business_id"`     // 业务 ID
+	TableDefineID string `yaml:"table_define_id"` // 表单定义 ID
+	PageSize      int    `yaml:"page_size"`       // 每页条数
+}
+
 type Config struct {
-	Server struct {
-		Port            string        `yaml:"port"`
-		GinLog          bool          `yaml:"gin_log"`
-		ReadTimeout     time.Duration `yaml:"read_timeout"`
-		WriteTimeout    time.Duration `yaml:"write_timeout"`
-		WorkerCount     int           `yaml:"worker_count"`
-		SandboxDir      string        `yaml:"sandbox_dir"`
-		ExecutionLogDir string        `yaml:"execution_log_dir"`
-	} `yaml:"server"`
-	Database DatabaseConfig `yaml:"database"`
-	Auth     struct {
-		StandaloneMode       bool                      `yaml:"standalone_mode"`
-		JWTSecret            string                    `yaml:"jwt_secret"`
-		PasswordLoginEnabled bool                      `yaml:"password_login_enabled"`
-		SystemUserID         uint                      `yaml:"system_user_id"`
-		OAuth2               commonModels.OAuth2Config `yaml:"oauth2"`
-	} `yaml:"auth"`
-	PipelineSystem struct {
-		EnableAPIGAuth            bool              `yaml:"enable_apig_auth"`
-		APIG                      APIGConfig        `yaml:"apig"`
-		GetPipelineURL            string            `yaml:"get_pipeline_url"`
-		GetExecutionSchemeURL     string            `yaml:"get_execution_scheme_url"`
-		CreateExecutionSchemeURL  string            `yaml:"create_execution_scheme_url"`
-		CreateExecutionSchemeBody string            `yaml:"create_execution_scheme_body"`
-		GetMRBindingsURL          string            `yaml:"get_mr_bindings_url"`
-		CreateCheckerTaskURL      string            `yaml:"create_checker_task_url"`
-		CreateCheckerTaskBody     string            `yaml:"create_checker_task_body"`
-		RepoAuthCheckURL          string            `yaml:"repo_auth_check_url"`
-		GetBranchesURL            string            `yaml:"get_branches_url"`
-		CreateMRBindingURL        string            `yaml:"create_mr_binding_url"`
-		CreateMRBindingBody       string            `yaml:"create_mr_binding_body"`
-		QueryCheckerTaskURL       string            `yaml:"query_checker_task_url"`
-		DeleteCheckerTaskURL      string            `yaml:"delete_checker_task_url"`
-		RunExecutionSchemeURL     string            `yaml:"run_execution_scheme_url"`
-		CreateExecutionPlanURL    string            `yaml:"create_execution_plan_url"`
-		CreateExecutionPlanBody   string            `yaml:"create_execution_plan_body"`
-		GetExecutionPlanURL       string            `yaml:"get_execution_plan_url"`
-		RuleSets                  map[string]string `yaml:"rule_sets"`
-		PipelineLinkTemplate      string            `yaml:"pipeline_link_template"`
-		LinkCheckerTaskURL        string            `yaml:"link_checker_task_url"`
-		GetWebhooksURL            string            `yaml:"get_webhooks_url"`     // 查询仓库 Webhook 列表的托管平台 API
-		CreateWebhookURL          string            `yaml:"create_webhook_url"`   // 创建 Webhook 的托管平台 API
-		CreateWebhookBody         string            `yaml:"create_webhook_body"`  // 创建 Webhook 的请求 Body 模板
-		WebhookCallbackURL        string            `yaml:"webhook_callback_url"` // 托管平台配置的完整 Webhook 回调 URL
-		UpdateRepoSettingsURL     string            `yaml:"update_repo_settings_url"`
-		UpdateRepoSettingsBody    string            `yaml:"update_repo_settings_body"`
-	} `yaml:"pipeline_system"`
-	CodeHub struct {
-		BaseURL                 string            `yaml:"base_url"`
-		GetMRsURL               string            `yaml:"get_mrs_url"`
-		GetMembersURL           string            `yaml:"get_members_url"`
-		Headers                 map[string]string `yaml:"headers"`
-		CreateRepoBody          string            `yaml:"create_repo_body"`
-		CreateBranchBody        string            `yaml:"create_branch_body"`
-		ConfigureProtectionBody string            `yaml:"configure_protection_body"`
-		ConfigureACLBody        string            `yaml:"configure_acl_body"`
-	} `yaml:"codehub"`
-	StarSmartSheet struct {
-		QueryURL      string `yaml:"query_url"`       // Star smartSheet 查询 API (含 {PAGE_SIZE}/{PAGE_NUMBER} 占位符)
-		ApplicationID string `yaml:"application_id"`  // Star smartSheet 应用 ID
-		BusinessID    string `yaml:"business_id"`     // 业务 ID
-		TableDefineID string `yaml:"table_define_id"` // 表单定义 ID
-		PageSize      int    `yaml:"page_size"`       // 每页条数
-	} `yaml:"star_smart_sheet"`
-	BenchSync BenchSyncConfig `yaml:"bench_sync"`
+	Server         ServerConfig         `yaml:"server"`
+	Database       DatabaseConfig       `yaml:"database"`
+	Auth           AuthConfig           `yaml:"auth"`
+	PipelineSystem PipelineSystemConfig `yaml:"pipeline_system"`
+	CodeHub        CodeHubConfig        `yaml:"codehub"`
+	StarSmartSheet StarSmartSheetConfig `yaml:"star_smart_sheet"`
+	BenchSync      BenchSyncConfig      `yaml:"bench_sync"`
 }
 
 var AppConfig Config

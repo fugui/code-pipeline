@@ -12,6 +12,8 @@ import (
 )
 
 func TestExtractEmployeeDigits(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		account string
 		want    string
@@ -30,8 +32,7 @@ func TestExtractEmployeeDigits(t *testing.T) {
 }
 
 func TestQueryAndFetchAllStarCommitters(t *testing.T) {
-	origCfg := models.AppConfig.StarSmartSheet
-	t.Cleanup(func() { models.AppConfig.StarSmartSheet = origCfg })
+	t.Parallel()
 
 	var receivedHeaders []http.Header
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -68,17 +69,20 @@ func TestQueryAndFetchAllStarCommitters(t *testing.T) {
 	}))
 	defer server.Close()
 
-	models.AppConfig.StarSmartSheet.QueryURL = server.URL + "/query/{PAGE_SIZE}/{PAGE_NUMBER}"
-	models.AppConfig.StarSmartSheet.ApplicationID = "app-1"
-	models.AppConfig.StarSmartSheet.BusinessID = "biz-1"
-	models.AppConfig.StarSmartSheet.TableDefineID = "tbl-1"
-	models.AppConfig.StarSmartSheet.PageSize = 2
+	cfg := models.StarSmartSheetConfig{
+		QueryURL:      server.URL + "/query/{PAGE_SIZE}/{PAGE_NUMBER}",
+		ApplicationID: "app-1",
+		BusinessID:    "biz-1",
+		TableDefineID: "tbl-1",
+		PageSize:      2,
+	}
+	client := NewStarClient(cfg, server.Client())
 
-	all, err := FetchAllStarCommitters(context.Background(), map[string]string{
+	all, err := client.FetchAllCommitters(context.Background(), map[string]string{
 		"Cookie": "session=abc",
 	})
 	if err != nil {
-		t.Fatalf("FetchAllStarCommitters failed: %v", err)
+		t.Fatalf("FetchAllCommitters failed: %v", err)
 	}
 	if len(all) != 3 {
 		t.Fatalf("expected 3 committers across 2 pages, got %d", len(all))
@@ -89,4 +93,31 @@ func TestQueryAndFetchAllStarCommitters(t *testing.T) {
 	if len(receivedHeaders) != 2 || receivedHeaders[0].Get("Cookie") != "session=abc" {
 		t.Fatalf("expected Cookie header forwarded on all pages, got %+v", receivedHeaders)
 	}
+}
+
+func TestStarClient_ErrorBranches(t *testing.T) {
+	t.Parallel()
+
+	t.Run("Missing QueryURL", func(t *testing.T) {
+		t.Parallel()
+		client := NewStarClient(models.StarSmartSheetConfig{}, nil)
+		if _, err := client.FetchAllCommitters(context.Background(), nil); err == nil {
+			t.Fatal("expected error when QueryURL is empty")
+		}
+	})
+
+	t.Run("Remote 500 error", func(t *testing.T) {
+		t.Parallel()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer srv.Close()
+
+		client := NewStarClient(models.StarSmartSheetConfig{
+			QueryURL: srv.URL + "/{PAGE_SIZE}/{PAGE_NUMBER}",
+		}, srv.Client())
+		if _, err := client.FetchAllCommitters(context.Background(), nil); err == nil {
+			t.Fatal("expected error when remote returns 500")
+		}
+	})
 }

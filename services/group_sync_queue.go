@@ -6,24 +6,62 @@ import (
 	"fmt"
 	"log"
 	"strconv"
+	"sync"
 	"time"
 
-	"code-pipeline/database"
 	"code-pipeline/models"
+	"code-pipeline/services/clients/codehub"
+	"gorm.io/gorm"
 )
 
-// SyncTask 表示同步任务
+// DefaultGroupSyncStepDelay 生产环境每次递归及仓审计间的平滑限流间隔
+const DefaultGroupSyncStepDelay = 500 * time.Millisecond
+
+// SyncTask 表示嵌套组后台同步任务
 type SyncTask struct {
 	GroupID uint
 	UserID  uint
 }
 
-var syncQueue = make(chan SyncTask, 100)
+// GroupSyncQueue 封装带生命周期管理与优雅停机支持的后台同步队列
+type GroupSyncQueue struct {
+	db            *gorm.DB
+	codehubClient codehub.Client
+	benchClient   BenchSyncClient
+	branchAuditor BranchAuditor
+	stepDelay     time.Duration
+	queue         chan SyncTask
 
-// EnqueueSyncGroup 将嵌套组的同步任务推入后台队列
-func EnqueueSyncGroup(groupID uint, userID uint) error {
+	mu     sync.Mutex
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+}
+
+// NewGroupSyncQueue 构造可注入 DB、CodeHub/BenchSync 客户端、BranchAuditor 与节流时延的同步队列
+func NewGroupSyncQueue(
+	db *gorm.DB,
+	codehubClient codehub.Client,
+	benchClient BenchSyncClient,
+	branchAuditor BranchAuditor,
+	stepDelay time.Duration,
+) *GroupSyncQueue {
+	if stepDelay < 0 {
+		stepDelay = 0
+	}
+	return &GroupSyncQueue{
+		db:            db,
+		codehubClient: codehubClient,
+		benchClient:   benchClient,
+		branchAuditor: branchAuditor,
+		stepDelay:     stepDelay,
+		queue:         make(chan SyncTask, 100),
+	}
+}
+
+// Enqueue 将嵌套组的同步任务推入后台队列
+func (q *GroupSyncQueue) Enqueue(groupID uint, userID uint) error {
 	select {
-	case syncQueue <- SyncTask{GroupID: groupID, UserID: userID}:
+	case q.queue <- SyncTask{GroupID: groupID, UserID: userID}:
 		log.Printf("[SyncQueue] Enqueued sync task for group ID %d (UserID: %d)", groupID, userID)
 		return nil
 	default:
@@ -31,52 +69,112 @@ func EnqueueSyncGroup(groupID uint, userID uint) error {
 	}
 }
 
-// StartGroupSyncQueue 启动同步队列 Worker 协程
-func StartGroupSyncQueue(ctx context.Context) {
+// Start 启动同步队列 Worker 协程，绑定外部上下文并在 Stop() 时可优雅取消
+func (q *GroupSyncQueue) Start(ctx context.Context) {
+	q.mu.Lock()
+	if q.cancel != nil {
+		q.mu.Unlock()
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	workerCtx, cancel := context.WithCancel(ctx)
+	q.cancel = cancel
+	q.wg.Add(1)
+	q.mu.Unlock()
+
 	log.Println("[SyncQueue] Starting group sync queue worker...")
 	go func() {
+		defer q.wg.Done()
 		for {
 			select {
-			case task := <-syncQueue:
-				log.Printf("[SyncQueue] Starting sync task for group %d", task.GroupID)
-
-				// 查找并备份根组对象，标记开始同步
-				var startGroup models.ManagedGroup
-				if err := database.DB.First(&startGroup, task.GroupID).Error; err == nil {
-					// 递归同步整棵子树并审计分支
-					if err := syncGroupRecursive(ctx, task.GroupID, task.UserID); err != nil {
-						log.Printf("[SyncQueue] Error syncing group %d recursively: %v", task.GroupID, err)
-					}
-
-					// 任务完成后更新根同步时间
-					now := time.Now()
-					if err := database.DB.Model(&startGroup).Update("synced_at", &now).Error; err != nil {
-						log.Printf("[SyncQueue] Failed to update synced_at for root group %d: %v", task.GroupID, err)
-					}
-					log.Printf("[SyncQueue] Completed sync task for group %d", task.GroupID)
-				} else {
-					log.Printf("[SyncQueue] Error loading root group %d for sync: %v", task.GroupID, err)
-				}
-
-			case <-ctx.Done():
+			case <-workerCtx.Done():
 				log.Println("[SyncQueue] Worker stopped")
 				return
+			case task := <-q.queue:
+				q.processTask(workerCtx, task)
 			}
 		}
 	}()
 }
 
-// syncGroupRecursive 递归同步组、子组和项目分支数据
-func syncGroupRecursive(ctx context.Context, groupID uint, userID uint) error {
+// Stop 发送取消信号通知 Worker 停止接收后续任务并中止运行中任务
+func (q *GroupSyncQueue) Stop() {
+	q.mu.Lock()
+	cancel := q.cancel
+	q.cancel = nil
+	q.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// Wait 阻塞等待 Worker 协程完全退出
+func (q *GroupSyncQueue) Wait() {
+	q.wg.Wait()
+}
+
+func (q *GroupSyncQueue) processTask(ctx context.Context, task SyncTask) {
+	if q.db == nil {
+		log.Printf("[SyncQueue] Database is not initialized, skipping sync task for group %d", task.GroupID)
+		return
+	}
+	log.Printf("[SyncQueue] Starting sync task for group %d", task.GroupID)
+
+	var startGroup models.ManagedGroup
+	if err := q.db.First(&startGroup, task.GroupID).Error; err != nil {
+		log.Printf("[SyncQueue] Error loading root group %d for sync: %v", task.GroupID, err)
+		return
+	}
+
+	if err := q.syncGroupRecursive(ctx, task.GroupID, task.UserID); err != nil {
+		log.Printf("[SyncQueue] Error syncing group %d recursively: %v", task.GroupID, err)
+	}
+
+	if ctx.Err() != nil {
+		return
+	}
+
+	now := time.Now()
+	if err := q.db.Model(&startGroup).Update("synced_at", &now).Error; err != nil {
+		log.Printf("[SyncQueue] Failed to update synced_at for root group %d: %v", task.GroupID, err)
+	}
+	log.Printf("[SyncQueue] Completed sync task for group %d", task.GroupID)
+}
+
+func (q *GroupSyncQueue) waitStepDelay(ctx context.Context) error {
+	if q.stepDelay <= 0 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+			return nil
+		}
+	}
+	timer := time.NewTimer(q.stepDelay)
+	defer timer.Stop()
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-time.After(500 * time.Millisecond): // 每次递归平滑等待，防止触发 CodeHub 429
+	case <-timer.C:
+		return nil
+	}
+}
+
+// syncGroupRecursive 递归同步组、子组和项目分支数据
+func (q *GroupSyncQueue) syncGroupRecursive(ctx context.Context, groupID uint, userID uint) error {
+	if q.db == nil {
+		return errors.New("database is not initialized")
+	}
+	if err := q.waitStepDelay(ctx); err != nil {
+		return err
 	}
 
 	// 检查当前分组是否已经被隐藏。如果是已隐藏分组，不再同步其自身及下面的任何数据
 	var group models.ManagedGroup
-	if err := database.DB.First(&group, groupID).Error; err == nil {
+	if err := q.db.First(&group, groupID).Error; err == nil {
 		if group.IsHidden {
 			log.Printf("[SyncQueue] Skipping sync for group %d (%s) because it is hidden.", groupID, group.FullPath)
 			return nil
@@ -86,40 +184,47 @@ func syncGroupRecursive(ctx context.Context, groupID uint, userID uint) error {
 	}
 
 	// 1. 同步当前组的直属子组和直属仓库 (使用对比更新)
-	if err := syncSingleGroupDirect(ctx, groupID, userID); err != nil {
+	if err := q.syncSingleGroupDirect(ctx, groupID, userID); err != nil {
 		return fmt.Errorf("failed to sync direct structure for group %d: %w", groupID, err)
 	}
 
 	// 2. 查出当前组直属的所有仓库，并同步分支数据
 	var repos []models.ManagedRepository
-	if err := database.DB.Where("managed_group_id = ?", groupID).Find(&repos).Error; err == nil {
+	if err := q.db.Where("managed_group_id = ?", groupID).Find(&repos).Error; err == nil {
 		for _, repo := range repos {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(500 * time.Millisecond): // 同步每个仓库的分支之间平滑等待
+			if err := q.waitStepDelay(ctx); err != nil {
+				return err
 			}
 
 			// 同步项目分支及活跃分支数据统计
-			if err := AuditSingleRepoBranches(ctx, repo.ID); err != nil {
-				log.Printf("[SyncQueue] Error auditing branch for repo %s (ID: %d): %v", repo.Name, repo.ID, err)
+			if q.branchAuditor != nil {
+				if err := q.branchAuditor.AuditSingleRepoBranches(ctx, repo.ID); err != nil {
+					log.Printf("[SyncQueue] Error auditing branch for repo %s (ID: %d): %v", repo.Name, repo.ID, err)
+				}
 			}
 		}
 	}
 
 	// 3. 递归查询当前组底下的直属子组，并逐一递归调用
 	var subGroups []models.ManagedGroup
-	if err := database.DB.Where("parent_id = ?", groupID).Find(&subGroups).Error; err == nil {
+	if err := q.db.Where("parent_id = ?", groupID).Find(&subGroups).Error; err == nil {
 		for _, sg := range subGroups {
-			if err := syncGroupRecursive(ctx, sg.ID, userID); err != nil {
+			if err := q.syncGroupRecursive(ctx, sg.ID, userID); err != nil {
+				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+					return err
+				}
 				log.Printf("[SyncQueue] Recursive sync failed for sub-group %s (ID: %d): %v", sg.FullPath, sg.ID, err)
 			}
 		}
 	}
 
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
 	// 4. 更新当前嵌套组（自身及子组节点）的同步状态
 	now := time.Now()
-	if err := database.DB.Model(&group).Update("synced_at", &now).Error; err != nil {
+	if err := q.db.Model(&group).Update("synced_at", &now).Error; err != nil {
 		log.Printf("[SyncQueue] Failed to update synced_at for group %d: %v", groupID, err)
 	}
 
@@ -127,25 +232,32 @@ func syncGroupRecursive(ctx context.Context, groupID uint, userID uint) error {
 }
 
 // syncSingleGroupDirect 同步单个嵌套组的直属子组和仓库 (核心差集比对与更新)
-func syncSingleGroupDirect(ctx context.Context, groupID uint, userID uint) error {
+func (q *GroupSyncQueue) syncSingleGroupDirect(ctx context.Context, groupID uint, userID uint) error {
+	if q.db == nil {
+		return errors.New("database is not initialized")
+	}
+	if q.codehubClient == nil {
+		return errors.New("codehub client is not initialized")
+	}
+
 	var startGroup models.ManagedGroup
-	if err := database.DB.First(&startGroup, groupID).Error; err != nil {
+	if err := q.db.First(&startGroup, groupID).Error; err != nil {
 		return err
 	}
 
 	// 1. 从远程拉取直属项目和直属子群组
-	remotes, err := GetRemoteProjects(ctx, startGroup.ID)
+	remotes, err := q.codehubClient.GetRemoteProjects(ctx, startGroup.ID)
 	if err != nil {
 		return fmt.Errorf("failed to fetch remote projects: %w", err)
 	}
 
-	subgroups, err := GetRemoteSubgroups(ctx, startGroup.ID)
+	subgroups, err := q.codehubClient.GetRemoteSubgroups(ctx, startGroup.ID)
 	if err != nil {
 		return fmt.Errorf("failed to fetch remote subgroups: %w", err)
 	}
 
 	// 2. 开启事务进行比对更新与删除
-	tx := database.DB.Begin()
+	tx := q.db.Begin()
 	defer func() {
 		if r := recover(); r != nil {
 			tx.Rollback()
@@ -381,14 +493,16 @@ func syncSingleGroupDirect(ctx context.Context, groupID uint, userID uint) error
 	}
 
 	// 事务提交后再执行外部 HTTP 增量推送（严禁在事务内发起 HTTP 请求）
-	if len(changedSyncRepoIDs) > 0 {
-		if _, syncErr := SyncManagedRepoIDsToBench(ctx, changedSyncRepoIDs, ""); syncErr != nil {
-			log.Printf("[SyncQueue] Warning: failed incremental bench sync for group %d: %v", groupID, syncErr)
+	if q.benchClient != nil {
+		if len(changedSyncRepoIDs) > 0 {
+			if _, syncErr := q.benchClient.SyncManagedRepoIDsToBench(ctx, changedSyncRepoIDs, ""); syncErr != nil {
+				log.Printf("[SyncQueue] Warning: failed incremental bench sync for group %d: %v", groupID, syncErr)
+			}
 		}
-	}
-	if len(deletedBenchProjectIDs) > 0 {
-		if _, deactErr := DeactivateManagedRepoProjectIDsInBench(ctx, deletedBenchProjectIDs, "远程仓库在托管平台已删除", ""); deactErr != nil {
-			log.Printf("[SyncQueue] Warning: failed bench deactivation for deleted repos in group %d: %v", groupID, deactErr)
+		if len(deletedBenchProjectIDs) > 0 {
+			if _, deactErr := q.benchClient.DeactivateManagedRepoProjectIDsInBench(ctx, deletedBenchProjectIDs, "远程仓库在托管平台已删除", ""); deactErr != nil {
+				log.Printf("[SyncQueue] Warning: failed bench deactivation for deleted repos in group %d: %v", groupID, deactErr)
+			}
 		}
 	}
 

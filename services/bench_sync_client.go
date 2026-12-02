@@ -13,8 +13,9 @@ import (
 	"time"
 
 	commonAuth "code-common/backend/auth"
-	"code-pipeline/database"
 	"code-pipeline/models"
+
+	"gorm.io/gorm"
 )
 
 const benchSyncBatchLimit = 200
@@ -57,26 +58,146 @@ type BenchDeactivateResult struct {
 	Error             string `json:"error,omitempty"`
 }
 
-// SyncManagedRepoIDsToBench 根据仓库 ID 列表加载最新记录并推送至 code-bench。
-func SyncManagedRepoIDsToBench(ctx context.Context, repoIDs []uint, callerToken string) ([]BenchSyncResult, error) {
-	if len(repoIDs) == 0 || database.DB == nil {
+// BenchSyncStore 抽象 BenchSync 所需的本地仓读取与状态写回操作，避免客户端依赖全局 DB。
+type BenchSyncStore interface {
+	LoadManagedReposByIDs(repoIDs []uint) ([]models.ManagedRepository, error)
+	FindGroupFullPaths(groupIDs []uint) (map[uint]string, error)
+	MarkReposSyncFailed(repoIDs []uint, errMsg string)
+	WritebackSyncResults(results []BenchSyncResult)
+}
+
+// GormBenchSyncStore 为 BenchSyncStore 的 GORM 实现（注入 *gorm.DB）。
+type GormBenchSyncStore struct {
+	db *gorm.DB
+}
+
+// NewGormBenchSyncStore 构造基于注入 *gorm.DB 的 BenchSyncStore。
+func NewGormBenchSyncStore(db *gorm.DB) *GormBenchSyncStore {
+	return &GormBenchSyncStore{db: db}
+}
+
+func (s *GormBenchSyncStore) LoadManagedReposByIDs(repoIDs []uint) ([]models.ManagedRepository, error) {
+	if s.db == nil || len(repoIDs) == 0 {
 		return nil, nil
 	}
 	var repos []models.ManagedRepository
-	if err := database.DB.Preload("ManagedGroup").Where("id IN ?", repoIDs).Find(&repos).Error; err != nil {
+	if err := s.db.Preload("ManagedGroup").Where("id IN ?", repoIDs).Find(&repos).Error; err != nil {
 		return nil, fmt.Errorf("failed to load managed repos for bench sync: %w", err)
 	}
-	return SyncManagedReposToBench(ctx, repos, callerToken)
+	return repos, nil
+}
+
+func (s *GormBenchSyncStore) FindGroupFullPaths(groupIDs []uint) (map[uint]string, error) {
+	out := make(map[uint]string)
+	if s.db == nil || len(groupIDs) == 0 {
+		return out, nil
+	}
+	var groups []models.ManagedGroup
+	if err := s.db.Select("id, full_path").Where("id IN ?", groupIDs).Find(&groups).Error; err != nil {
+		return nil, err
+	}
+	for _, g := range groups {
+		out[g.ID] = g.FullPath
+	}
+	return out, nil
+}
+
+func (s *GormBenchSyncStore) MarkReposSyncFailed(repoIDs []uint, errMsg string) {
+	if s.db == nil || len(repoIDs) == 0 {
+		return
+	}
+	if err := s.db.Model(&models.ManagedRepository{}).
+		Where("id IN ?", repoIDs).
+		Updates(map[string]interface{}{
+			"bench_sync_status": "failed",
+			"bench_sync_error":  errMsg,
+		}).Error; err != nil {
+		log.Printf("[BenchSync] Warning: failed marking repos %v as failed: %v", repoIDs, err)
+	}
+}
+
+func (s *GormBenchSyncStore) WritebackSyncResults(results []BenchSyncResult) {
+	if s.db == nil || len(results) == 0 {
+		return
+	}
+	now := time.Now()
+	for _, r := range results {
+		repoID, err := strconv.ParseUint(strings.TrimSpace(r.ProjectID), 10, 64)
+		if err != nil || repoID == 0 {
+			continue
+		}
+		if r.Action == "created" || r.Action == "updated" {
+			if dbErr := s.db.Model(&models.ManagedRepository{}).
+				Where("id = ?", uint(repoID)).
+				Updates(map[string]interface{}{
+					"bench_sync_status": "synced",
+					"bench_sync_error":  "",
+					"bench_synced_at":   &now,
+				}).Error; dbErr != nil {
+				log.Printf("[BenchSync] Warning: failed writing synced status for repo %d: %v", repoID, dbErr)
+			}
+		} else {
+			errMsg := r.Error
+			if errMsg == "" {
+				errMsg = "sync action: " + r.Action
+			}
+			if dbErr := s.db.Model(&models.ManagedRepository{}).
+				Where("id = ?", uint(repoID)).
+				Updates(map[string]interface{}{
+					"bench_sync_status": "failed",
+					"bench_sync_error":  errMsg,
+				}).Error; dbErr != nil {
+				log.Printf("[BenchSync] Warning: failed writing failed status for repo %d: %v", repoID, dbErr)
+			}
+		}
+	}
+}
+
+// BenchSyncClient 定义向 code-bench 单向同步与下线的客户端接口。
+type BenchSyncClient interface {
+	SyncManagedRepoIDsToBench(ctx context.Context, repoIDs []uint, callerToken string) ([]BenchSyncResult, error)
+	SyncManagedReposToBench(ctx context.Context, repos []models.ManagedRepository, callerToken string) ([]BenchSyncResult, error)
+	DeactivateManagedRepoProjectIDsInBench(ctx context.Context, projectIDs []string, reason string, callerToken string) ([]BenchDeactivateResult, error)
+}
+
+// HTTPBenchSyncClient 为 BenchSyncClient 的 HTTP 实现。
+type HTTPBenchSyncClient struct {
+	cfg        models.BenchSyncConfig
+	authCfg    models.AuthConfig
+	store      BenchSyncStore
+	httpClient *http.Client
+}
+
+// NewBenchSyncClient 构造注入配置、认证配置、Store 与 *http.Client 的 BenchSync 客户端。
+func NewBenchSyncClient(cfg models.BenchSyncConfig, authCfg models.AuthConfig, store BenchSyncStore, httpClient *http.Client) *HTTPBenchSyncClient {
+	return &HTTPBenchSyncClient{
+		cfg:        cfg,
+		authCfg:    authCfg,
+		store:      store,
+		httpClient: httpClient,
+	}
+}
+
+// SyncManagedRepoIDsToBench 根据仓库 ID 列表加载最新记录并推送至 code-bench。
+func (c *HTTPBenchSyncClient) SyncManagedRepoIDsToBench(ctx context.Context, repoIDs []uint, callerToken string) ([]BenchSyncResult, error) {
+	if len(repoIDs) == 0 || c.store == nil {
+		return nil, nil
+	}
+	repos, err := c.store.LoadManagedReposByIDs(repoIDs)
+	if err != nil {
+		return nil, err
+	}
+	return c.SyncManagedReposToBench(ctx, repos, callerToken)
 }
 
 // SyncManagedReposToBench 将被管代码仓单向推送至 code-bench（支持人工透传与内部服务 JWT 双模鉴权）。
-func SyncManagedReposToBench(ctx context.Context, repos []models.ManagedRepository, callerToken string) ([]BenchSyncResult, error) {
-	baseURL := strings.TrimRight(strings.TrimSpace(models.AppConfig.BenchSync.BaseURL), "/")
+func (c *HTTPBenchSyncClient) SyncManagedReposToBench(ctx context.Context, repos []models.ManagedRepository, callerToken string) ([]BenchSyncResult, error) {
+	baseURL := strings.TrimRight(strings.TrimSpace(c.cfg.BaseURL), "/")
 	if baseURL == "" || len(repos) == 0 {
 		return nil, nil
 	}
 
-	groupPathMap := resolveManagedGroupPaths(repos)
+	groupPathMap := c.resolveManagedGroupPaths(repos)
 	allResults := make([]BenchSyncResult, 0, len(repos))
 
 	for start := 0; start < len(repos); start += benchSyncBatchLimit {
@@ -98,12 +219,16 @@ func SyncManagedReposToBench(ctx context.Context, repos []models.ManagedReposito
 		}{Items: items}
 
 		var resp BenchSyncResponse
-		if err := doBenchSyncRequest(ctx, baseURL+"/api/repos/sync-from-managed", reqBody, callerToken, &resp); err != nil {
-			markReposSyncFailed(chunkIDs, err.Error())
+		if err := c.doBenchSyncRequest(ctx, baseURL+"/api/repos/sync-from-managed", reqBody, callerToken, &resp); err != nil {
+			if c.store != nil {
+				c.store.MarkReposSyncFailed(chunkIDs, err.Error())
+			}
 			return allResults, err
 		}
 
-		writebackSyncResults(resp.Results)
+		if c.store != nil {
+			c.store.WritebackSyncResults(resp.Results)
+		}
 		allResults = append(allResults, resp.Results...)
 	}
 
@@ -111,8 +236,8 @@ func SyncManagedReposToBench(ctx context.Context, repos []models.ManagedReposito
 }
 
 // DeactivateManagedRepoProjectIDsInBench 通知 code-bench 对取消纳管或已删除的代码仓执行软停用。
-func DeactivateManagedRepoProjectIDsInBench(ctx context.Context, projectIDs []string, reason string, callerToken string) ([]BenchDeactivateResult, error) {
-	baseURL := strings.TrimRight(strings.TrimSpace(models.AppConfig.BenchSync.BaseURL), "/")
+func (c *HTTPBenchSyncClient) DeactivateManagedRepoProjectIDsInBench(ctx context.Context, projectIDs []string, reason string, callerToken string) ([]BenchDeactivateResult, error) {
+	baseURL := strings.TrimRight(strings.TrimSpace(c.cfg.BaseURL), "/")
 	if baseURL == "" || len(projectIDs) == 0 {
 		return nil, nil
 	}
@@ -143,7 +268,7 @@ func DeactivateManagedRepoProjectIDsInBench(ctx context.Context, projectIDs []st
 		var resp struct {
 			Results []BenchDeactivateResult `json:"results"`
 		}
-		if err := doBenchSyncRequest(ctx, baseURL+"/api/repos/deactivate-from-managed", reqBody, callerToken, &resp); err != nil {
+		if err := c.doBenchSyncRequest(ctx, baseURL+"/api/repos/deactivate-from-managed", reqBody, callerToken, &resp); err != nil {
 			return allResults, err
 		}
 		allResults = append(allResults, resp.Results...)
@@ -152,7 +277,7 @@ func DeactivateManagedRepoProjectIDsInBench(ctx context.Context, projectIDs []st
 	return allResults, nil
 }
 
-func resolveManagedGroupPaths(repos []models.ManagedRepository) map[uint]string {
+func (c *HTTPBenchSyncClient) resolveManagedGroupPaths(repos []models.ManagedRepository) map[uint]string {
 	out := make(map[uint]string, len(repos))
 	var missingIDs []uint
 	seen := make(map[uint]bool)
@@ -168,11 +293,13 @@ func resolveManagedGroupPaths(repos []models.ManagedRepository) map[uint]string 
 		}
 	}
 
-	if len(missingIDs) > 0 && database.DB != nil {
-		var groups []models.ManagedGroup
-		if err := database.DB.Select("id, full_path").Where("id IN ?", missingIDs).Find(&groups).Error; err == nil {
-			for _, g := range groups {
-				out[g.ID] = g.FullPath
+	if len(missingIDs) > 0 && c.store != nil {
+		loaded, err := c.store.FindGroupFullPaths(missingIDs)
+		if err != nil {
+			log.Printf("[BenchSync] Warning: failed resolving group paths for %v: %v", missingIDs, err)
+		} else {
+			for k, v := range loaded {
+				out[k] = v
 			}
 		}
 	}
@@ -227,13 +354,13 @@ func buildBenchSyncItem(r models.ManagedRepository, groupPath string) BenchSyncI
 	}
 }
 
-func resolveBenchSyncBearerToken(callerToken string) (string, error) {
+func (c *HTTPBenchSyncClient) resolveBenchSyncBearerToken(callerToken string) (string, error) {
 	trimmed := strings.TrimSpace(callerToken)
 	if trimmed != "" {
 		return strings.TrimPrefix(trimmed, "Bearer "), nil
 	}
 
-	sysUserID := models.AppConfig.Auth.SystemUserID
+	sysUserID := c.authCfg.SystemUserID
 	if sysUserID == 0 {
 		sysUserID = 1
 	}
@@ -244,7 +371,7 @@ func resolveBenchSyncBearerToken(callerToken string) (string, error) {
 		"Pipeline Sync",
 		false,
 		[]string{commonAuth.RolePipelineAdmin},
-		models.AppConfig.Auth.JWTSecret,
+		c.authCfg.JWTSecret,
 		2*time.Minute,
 	)
 	if err != nil {
@@ -253,27 +380,30 @@ func resolveBenchSyncBearerToken(callerToken string) (string, error) {
 	return tok, nil
 }
 
-func doBenchSyncRequest(ctx context.Context, targetURL string, payload interface{}, callerToken string, out interface{}) error {
+func (c *HTTPBenchSyncClient) doBenchSyncRequest(ctx context.Context, targetURL string, payload interface{}, callerToken string, out interface{}) error {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("failed to marshal bench sync payload: %w", err)
 	}
 
-	token, err := resolveBenchSyncBearerToken(callerToken)
+	token, err := c.resolveBenchSyncBearerToken(callerToken)
 	if err != nil {
 		return err
 	}
 
-	timeout := models.AppConfig.BenchSync.Timeout
+	timeout := c.cfg.Timeout
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
-	maxRetries := models.AppConfig.BenchSync.RetryCount
+	maxRetries := c.cfg.RetryCount
 	if maxRetries < 0 {
 		maxRetries = 0
 	}
 
-	client := &http.Client{Timeout: timeout}
+	client := c.httpClient
+	if client == nil {
+		client = &http.Client{Timeout: timeout}
+	}
 	backoffs := []time.Duration{100 * time.Millisecond, 300 * time.Millisecond}
 
 	var lastErr error
@@ -331,55 +461,4 @@ func doBenchSyncRequest(ctx context.Context, targetURL string, payload interface
 	}
 
 	return lastErr
-}
-
-func markReposSyncFailed(repoIDs []uint, errMsg string) {
-	if database.DB == nil || len(repoIDs) == 0 {
-		return
-	}
-	if err := database.DB.Model(&models.ManagedRepository{}).
-		Where("id IN ?", repoIDs).
-		Updates(map[string]interface{}{
-			"bench_sync_status": "failed",
-			"bench_sync_error":  errMsg,
-		}).Error; err != nil {
-		log.Printf("[BenchSync] Warning: failed marking repos %v as failed: %v", repoIDs, err)
-	}
-}
-
-func writebackSyncResults(results []BenchSyncResult) {
-	if database.DB == nil || len(results) == 0 {
-		return
-	}
-	now := time.Now()
-	for _, r := range results {
-		repoID, err := strconv.ParseUint(strings.TrimSpace(r.ProjectID), 10, 64)
-		if err != nil || repoID == 0 {
-			continue
-		}
-		if r.Action == "created" || r.Action == "updated" {
-			if dbErr := database.DB.Model(&models.ManagedRepository{}).
-				Where("id = ?", uint(repoID)).
-				Updates(map[string]interface{}{
-					"bench_sync_status": "synced",
-					"bench_sync_error":  "",
-					"bench_synced_at":   &now,
-				}).Error; dbErr != nil {
-				log.Printf("[BenchSync] Warning: failed writing synced status for repo %d: %v", repoID, dbErr)
-			}
-		} else {
-			errMsg := r.Error
-			if errMsg == "" {
-				errMsg = "sync action: " + r.Action
-			}
-			if dbErr := database.DB.Model(&models.ManagedRepository{}).
-				Where("id = ?", uint(repoID)).
-				Updates(map[string]interface{}{
-					"bench_sync_status": "failed",
-					"bench_sync_error":  errMsg,
-				}).Error; dbErr != nil {
-				log.Printf("[BenchSync] Warning: failed writing failed status for repo %d: %v", repoID, dbErr)
-			}
-		}
-	}
 }

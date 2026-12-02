@@ -47,9 +47,10 @@ func TestSyncGroupRecursiveSkipHidden(t *testing.T) {
 	}
 	database.DB.Create(&hiddenGroup)
 
-	// 2. 尝试对其执行 syncGroupRecursive
+	// 2. 尝试对其执行 syncGroupRecursive（通过 DI 构造队列）
+	q := NewGroupSyncQueue(database.DB, DefaultCodeHubClient(), nil, nil, 1*time.Millisecond)
 	ctx := context.Background()
-	err := syncGroupRecursive(ctx, 999, 1)
+	err := q.syncGroupRecursive(ctx, 999, 1)
 
 	// 3. 断言返回值应该为 nil 且没有任何网络请求或报错
 	if err != nil {
@@ -125,8 +126,9 @@ func TestSyncGroupRecursiveUpdatesSubgroupTime(t *testing.T) {
 	}()
 
 	// 3. 执行同步
+	q := NewGroupSyncQueue(database.DB, DefaultCodeHubClient(), nil, nil, 1*time.Millisecond)
 	ctx := context.Background()
-	err := syncGroupRecursive(ctx, 9001, 1)
+	err := q.syncGroupRecursive(ctx, 9001, 1)
 	if err != nil {
 		t.Fatalf("syncGroupRecursive returned error: %v", err)
 	}
@@ -243,7 +245,8 @@ func TestGroupSyncIncrementalPush(t *testing.T) {
 	models.AppConfig.BenchSync.BaseURL = benchSrv.URL
 	models.AppConfig.BenchSync.Timeout = 3 * time.Second
 
-	if err := syncSingleGroupDirect(context.Background(), 9501, 1); err != nil {
+	q := NewGroupSyncQueue(database.DB, DefaultCodeHubClient(), DefaultBenchSyncClient(), nil, 1*time.Millisecond)
+	if err := q.syncSingleGroupDirect(context.Background(), 9501, 1); err != nil {
 		t.Fatalf("syncSingleGroupDirect failed: %v", err)
 	}
 
@@ -252,5 +255,62 @@ func TestGroupSyncIncrementalPush(t *testing.T) {
 	}
 	if len(deactivatedIDs) != 1 || deactivatedIDs[0] != "9604" {
 		t.Fatalf("expected deleted sync_to_bench=true repo 9604 deactivated, got %+v", deactivatedIDs)
+	}
+}
+
+func TestGroupSyncQueue_GracefulShutdown(t *testing.T) {
+	setupGroupSyncTestDB(t)
+	if database.DB == nil {
+		return
+	}
+
+	grp := models.ManagedGroup{ID: 9701, Name: "shutdown-grp", Path: "shutdown-grp", FullPath: "org/shutdown-grp"}
+	if err := database.DB.Create(&grp).Error; err != nil {
+		t.Fatalf("create group failed: %v", err)
+	}
+
+	requestStarted := make(chan struct{})
+	var once sync.Once
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		once.Do(func() { close(requestStarted) })
+		select {
+		case <-r.Context().Done():
+			w.WriteHeader(http.StatusRequestTimeout)
+		case <-time.After(5 * time.Second):
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"success","result":[]}`))
+		}
+	}))
+	defer server.Close()
+
+	oldGit := GitPlatformBaseURL
+	GitPlatformBaseURL = server.URL + "/api/v1"
+	t.Cleanup(func() { GitPlatformBaseURL = oldGit })
+
+	q := NewGroupSyncQueue(database.DB, DefaultCodeHubClient(), nil, nil, 1*time.Millisecond)
+	q.Start(context.Background())
+
+	if err := q.Enqueue(grp.ID, 1); err != nil {
+		t.Fatalf("Enqueue failed: %v", err)
+	}
+
+	select {
+	case <-requestStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for sync worker to begin remote request")
+	}
+
+	q.Stop()
+
+	done := make(chan struct{})
+	go func() {
+		q.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("GroupSyncQueue Wait() did not return promptly after Stop()")
 	}
 }

@@ -4,9 +4,7 @@ import (
 	"code-pipeline/database"
 	"code-pipeline/models"
 	"code-pipeline/services"
-	"log"
 	"net/http"
-	"sort"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
@@ -19,13 +17,13 @@ func GetMrEvents(c *gin.Context) {
 	repoFilter := c.Query("repo")
 	authorFilter := c.Query("author")
 
-	page, _ := strconv.Atoi(pageStr)
-	pageSize, _ := strconv.Atoi(pageSizeStr)
-	if page < 1 {
-		page = 1
+	page := 1
+	if parsedPage, err := strconv.Atoi(pageStr); err == nil && parsedPage >= 1 {
+		page = parsedPage
 	}
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 15
+	pageSize := 15
+	if parsedSize, err := strconv.Atoi(pageSizeStr); err == nil && parsedSize >= 1 && parsedSize <= 100 {
+		pageSize = parsedSize
 	}
 
 	query := database.DB.Model(&models.MrEvent{})
@@ -106,39 +104,14 @@ func GetMrListFromGit(c *gin.Context) {
 		}
 	}
 
-	// 开启协程并发查询各仓库最新的 MR
-	type result struct {
-		mrs []services.GitMr
-		err error
-	}
-	ch := make(chan result, len(targetRepos))
-
-	for _, repo := range targetRepos {
-		go func(r models.Repository) {
-			if r.ProjectID == "" {
-				ch <- result{mrs: nil, err: nil}
-				return
-			}
-			mrs, err := services.GetMrListFromGitRemote(c.Request.Context(), r.ProjectID, r.Name, headers)
-			ch <- result{mrs: mrs, err: err}
-		}(repo)
-	}
-
-	var allMRs []services.GitMr
-	for i := 0; i < len(targetRepos); i++ {
-		res := <-ch
-		if res.err != nil {
-			log.Printf("[GetMrListFromGit] Failed to fetch MRs for a repository: %v", res.err)
-			continue
-		}
-		if len(res.mrs) > 0 {
-			allMRs = append(allMRs, res.mrs...)
-		}
-	}
-
-	sort.Slice(allMRs, func(i, j int) bool {
-		return allMRs[i].UpdatedAt > allMRs[j].UpdatedAt
-	})
+	// 使用信号量池有界并发查询各仓库最新的 MR（默认上限 10）
+	allMRs := services.FetchReposMRsConcurrently(
+		c.Request.Context(),
+		targetRepos,
+		headers,
+		services.DefaultCodeHubClient(),
+		services.DefaultMRMaxConcurrency,
+	)
 
 	c.JSON(http.StatusOK, allMRs)
 }

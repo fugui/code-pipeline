@@ -23,12 +23,20 @@ type APIGTokenResponse struct {
 
 // TokenManager 统一管理 APIG Token 的获取、内存缓存与并发自动刷新
 type TokenManager struct {
-	mu        sync.RWMutex
-	token     string
-	expiresAt time.Time
+	cfg        models.APIGConfig
+	httpClient *http.Client
+	mu         sync.RWMutex
+	token      string
+	expiresAt  time.Time
 }
 
-var globalTokenManager = &TokenManager{}
+// NewTokenManager 构造注入 APIGConfig 与 *http.Client 的 TokenManager
+func NewTokenManager(cfg models.APIGConfig, httpClient *http.Client) *TokenManager {
+	return &TokenManager{
+		cfg:        cfg,
+		httpClient: httpClient,
+	}
+}
 
 // ResetTokenCache 清除内存中缓存的 Token（主要用于测试或强制重刷新）
 func (tm *TokenManager) ResetTokenCache() {
@@ -42,7 +50,6 @@ func (tm *TokenManager) ResetTokenCache() {
 func (tm *TokenManager) GetToken(ctx context.Context) (string, error) {
 	tm.mu.RLock()
 	now := time.Now()
-	// 若缓存存在且在有效期（提前 5 分钟刷新）内，则直接使用
 	if tm.token != "" && now.Add(5*time.Minute).Before(tm.expiresAt) {
 		token := tm.token
 		tm.mu.RUnlock()
@@ -50,15 +57,14 @@ func (tm *TokenManager) GetToken(ctx context.Context) (string, error) {
 	}
 	tm.mu.RUnlock()
 
-	// 加写锁进行重刷新（Double Check）
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
 
-	if tm.token != "" && now.Add(5*time.Minute).Before(tm.expiresAt) {
+	if tm.token != "" && time.Now().Add(5*time.Minute).Before(tm.expiresAt) {
 		return tm.token, nil
 	}
 
-	apigCfg := models.AppConfig.PipelineSystem.APIG
+	apigCfg := tm.cfg
 	if apigCfg.TokenURL == "" {
 		return "", fmt.Errorf("apig.token_url is not configured")
 	}
@@ -75,8 +81,9 @@ func (tm *TokenManager) GetToken(ctx context.Context) (string, error) {
 		reqHeaders[k] = v
 	}
 
-	respBytes, err := utils.SendHTTPRequest(
+	respBytes, err := utils.SendHTTPRequestWithClient(
 		ctx,
+		tm.httpClient,
 		"POST",
 		apigCfg.TokenURL,
 		payload,
@@ -101,7 +108,6 @@ func (tm *TokenManager) GetToken(ctx context.Context) (string, error) {
 	}
 
 	tm.token = resp.Result.Token
-	// 默认设置 1 小时缓存
 	tm.expiresAt = time.Now().Add(1 * time.Hour)
 
 	log.Printf("[TokenManager] Successfully refreshed APIG token, valid until %s", tm.expiresAt.Format(time.RFC3339))
@@ -109,8 +115,8 @@ func (tm *TokenManager) GetToken(ctx context.Context) (string, error) {
 }
 
 // GetAPIGHeaders 获取 APIG 三方业务请求所需的完整 Header
-func GetAPIGHeaders(ctx context.Context) (map[string]string, error) {
-	token, err := globalTokenManager.GetToken(ctx)
+func (tm *TokenManager) GetAPIGHeaders(ctx context.Context) (map[string]string, error) {
+	token, err := tm.GetToken(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -120,8 +126,7 @@ func GetAPIGHeaders(ctx context.Context) (map[string]string, error) {
 		"Content-Type": "application/json",
 	}
 
-	// 合并 service_headers 中配置的全局静态 Header
-	for k, v := range models.AppConfig.PipelineSystem.APIG.ServiceHeaders {
+	for k, v := range tm.cfg.ServiceHeaders {
 		headers[k] = v
 	}
 

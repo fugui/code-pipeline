@@ -2,39 +2,62 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strconv"
 	"time"
 
-	"code-pipeline/database"
 	"code-pipeline/models"
+	"code-pipeline/services/clients/codehub"
+	"gorm.io/gorm"
 )
 
-// StartBranchAuditTimer 开启后台分支审计定时器 (按用户要求已停用后台定时器，改为用户手动按需触发)
-func StartBranchAuditTimer(ctx context.Context) {
-	log.Println("[BranchAudit] Background stale branch monitor timer is disabled. Manual triggers only.")
+// BranchAuditor 定义被管仓库分支活跃度审计与缓存更新接口
+type BranchAuditor interface {
+	AuditAllReposBranches(ctx context.Context)
+	AuditSingleRepoBranches(ctx context.Context, repoID uint) error
+}
+
+// GormBranchAuditor 为 BranchAuditor 的默认 GORM + CodeHub 实现
+type GormBranchAuditor struct {
+	db            *gorm.DB
+	codehubClient codehub.Client
+}
+
+// NewBranchAuditor 构造注入 *gorm.DB 与 codehub.Client 的分支审计器
+func NewBranchAuditor(db *gorm.DB, codehubClient codehub.Client) *GormBranchAuditor {
+	return &GormBranchAuditor{
+		db:            db,
+		codehubClient: codehubClient,
+	}
 }
 
 // AuditAllReposBranches 全量审计所有被管仓库的分支并写入本地 DB 缓存
-func AuditAllReposBranches(ctx context.Context) {
+func (a *GormBranchAuditor) AuditAllReposBranches(ctx context.Context) {
+	if a.db == nil {
+		log.Println("[BranchAudit] Database is not initialized, skipping audit.")
+		return
+	}
 	log.Println("[BranchAudit] Triggering stale branch audit for all managed repositories...")
 	var repos []models.ManagedRepository
-	if err := database.DB.Where("is_active = ? AND is_archived = ?", true, false).Find(&repos).Error; err != nil {
+	if err := a.db.Where("is_active = ? AND is_archived = ?", true, false).Find(&repos).Error; err != nil {
 		log.Printf("[BranchAudit] Failed to query managed repositories: %v", err)
 		return
 	}
 
 	for _, repo := range repos {
 		// 每次审计之间加入 400 毫秒的平滑等待，防止瞬间高频访问 CodeHub 触发 429 限流
+		timer := time.NewTimer(400 * time.Millisecond)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			log.Println("[BranchAudit] Audit cancelled via context closure")
 			return
-		case <-time.After(400 * time.Millisecond):
+		case <-timer.C:
 		}
 
-		if err := AuditSingleRepoBranches(ctx, repo.ID); err != nil {
+		if err := a.AuditSingleRepoBranches(ctx, repo.ID); err != nil {
 			log.Printf("[BranchAudit] Error auditing repo %s (ID: %d): %v", repo.Name, repo.ID, err)
 		}
 	}
@@ -42,34 +65,39 @@ func AuditAllReposBranches(ctx context.Context) {
 }
 
 // AuditSingleRepoBranches 审计单个被管仓库分支的活跃状态并缓存至本地
-func AuditSingleRepoBranches(ctx context.Context, repoID uint) error {
+func (a *GormBranchAuditor) AuditSingleRepoBranches(ctx context.Context, repoID uint) error {
+	if a.db == nil {
+		return errors.New("database is not initialized")
+	}
+	if a.codehubClient == nil {
+		return errors.New("codehub client is not initialized")
+	}
 	log.Printf("[BranchAudit] Auditing branches for repo ID %d...", repoID)
 
 	repoStrID := strconv.Itoa(int(repoID))
 
 	// 1. 获取远程分支总数，并保存/更新到本地 ManagedRepository 的 BranchCount 字段
-	branchCount, err := GetRemoteProjectBranchCount(ctx, repoStrID)
+	branchCount, err := a.codehubClient.GetRemoteProjectBranchCount(ctx, repoStrID)
 	if err != nil {
 		log.Printf("[BranchAudit] Warning: failed to fetch branch count for repo %d: %v. Defaulting to 1 page.", repoID, err)
 		branchCount = 0 // 容错：默认为 0，后续拉取 1 页
 	} else {
-		if errDb := database.DB.Model(&models.ManagedRepository{}).Where("id = ?", repoID).Update("branch_count", branchCount).Error; errDb != nil {
+		if errDb := a.db.Model(&models.ManagedRepository{}).Where("id = ?", repoID).Update("branch_count", branchCount).Error; errDb != nil {
 			log.Printf("[BranchAudit] Failed to update BranchCount in db for repo %d: %v", repoID, errDb)
 		}
 	}
 
 	// 2. 分页并合并获取远程详细分支清单
-	branches, err := GetRemoteBranchesDetail(ctx, repoStrID, branchCount)
+	branches, err := a.codehubClient.GetRemoteBranchesDetail(ctx, repoStrID, branchCount)
 	if err != nil {
 		return fmt.Errorf("failed to fetch remote branch details: %w", err)
 	}
 
-	db := database.DB
 	now := time.Now()
 
-	// 2. 取出本地已记录的分支作为对比缓存，以便找出已被物理删除的分支
+	// 取出本地已记录的分支作为对比缓存，以便找出已被物理删除的分支
 	var existingMonitors []models.ManagedBranchMonitor
-	if err := db.Where("managed_repository_id = ?", repoID).Find(&existingMonitors).Error; err != nil {
+	if err := a.db.Where("managed_repository_id = ?", repoID).Find(&existingMonitors).Error; err != nil {
 		return fmt.Errorf("failed to load local branch monitors: %w", err)
 	}
 
@@ -97,8 +125,7 @@ func AuditSingleRepoBranches(ctx context.Context, repoID uint) error {
 		}
 
 		if monitor, ok := localMap[br.Name]; ok {
-			// 更新
-			if err := db.Model(monitor).Updates(map[string]interface{}{
+			if err := a.db.Model(monitor).Updates(map[string]interface{}{
 				"last_commit_hash": br.LastCommitHash,
 				"last_commit_time": br.LastCommitTime,
 				"last_author":      br.LastAuthor,
@@ -110,7 +137,6 @@ func AuditSingleRepoBranches(ctx context.Context, repoID uint) error {
 				log.Printf("[BranchAudit] Failed to update branch monitor %s: %v", br.Name, err)
 			}
 		} else {
-			// 新增
 			newMonitor := models.ManagedBranchMonitor{
 				ManagedRepositoryID: repoID,
 				BranchName:          br.Name,
@@ -122,7 +148,7 @@ func AuditSingleRepoBranches(ctx context.Context, repoID uint) error {
 				Status:              status,
 				UpdatedAt:           now,
 			}
-			if err := db.Create(&newMonitor).Error; err != nil {
+			if err := a.db.Create(&newMonitor).Error; err != nil {
 				log.Printf("[BranchAudit] Failed to create branch monitor %s: %v", br.Name, err)
 			}
 		}
@@ -133,7 +159,7 @@ func AuditSingleRepoBranches(ctx context.Context, repoID uint) error {
 		monitor := &existingMonitors[i]
 		if !activeRemoteBranches[monitor.BranchName] {
 			log.Printf("[BranchAudit] Branch %s deleted in remote, cleaning local cache...", monitor.BranchName)
-			if err := db.Delete(monitor).Error; err != nil {
+			if err := a.db.Delete(monitor).Error; err != nil {
 				log.Printf("[BranchAudit] Failed to delete stale branch monitor %s: %v", monitor.BranchName, err)
 			}
 		}
@@ -141,9 +167,15 @@ func AuditSingleRepoBranches(ctx context.Context, repoID uint) error {
 
 	// 5. 汇总该仓库的分支状态并更新到 ManagedRepository 表中
 	var activeCount, staleUnmergedCount, staleMergedCount int64
-	db.Model(&models.ManagedBranchMonitor{}).Where("managed_repository_id = ? AND status = 'active'", repoID).Count(&activeCount)
-	db.Model(&models.ManagedBranchMonitor{}).Where("managed_repository_id = ? AND status = 'unmerged_stale'", repoID).Count(&staleUnmergedCount)
-	db.Model(&models.ManagedBranchMonitor{}).Where("managed_repository_id = ? AND status = 'merged_stale'", repoID).Count(&staleMergedCount)
+	if err := a.db.Model(&models.ManagedBranchMonitor{}).Where("managed_repository_id = ? AND status = 'active'", repoID).Count(&activeCount).Error; err != nil {
+		log.Printf("[BranchAudit] Failed to count active branches for repo %d: %v", repoID, err)
+	}
+	if err := a.db.Model(&models.ManagedBranchMonitor{}).Where("managed_repository_id = ? AND status = 'unmerged_stale'", repoID).Count(&staleUnmergedCount).Error; err != nil {
+		log.Printf("[BranchAudit] Failed to count unmerged stale branches for repo %d: %v", repoID, err)
+	}
+	if err := a.db.Model(&models.ManagedBranchMonitor{}).Where("managed_repository_id = ? AND status = 'merged_stale'", repoID).Count(&staleMergedCount).Error; err != nil {
+		log.Printf("[BranchAudit] Failed to count merged stale branches for repo %d: %v", repoID, err)
+	}
 
 	var maxCommitTime *time.Time
 	for _, br := range branches {
@@ -156,7 +188,7 @@ func AuditSingleRepoBranches(ctx context.Context, repoID uint) error {
 		}
 	}
 
-	if err := db.Model(&models.ManagedRepository{}).Where("id = ?", repoID).Updates(map[string]interface{}{
+	if err := a.db.Model(&models.ManagedRepository{}).Where("id = ?", repoID).Updates(map[string]interface{}{
 		"active_count":         int(activeCount),
 		"stale_unmerged_count": int(staleUnmergedCount),
 		"stale_merged_count":   int(staleMergedCount),

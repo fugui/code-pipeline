@@ -59,6 +59,11 @@ func LogHTTPErrorDetails(contextMsg string, req *http.Request, statusCode int, r
 
 // SendHTTPRequest 封装统一的 HTTP 请求发送与错误处理逻辑，Payload 支持 map[string]interface{}、[]interface{} 等可 JSON 序列化的 Go 对象或 nil
 func SendHTTPRequest(ctx context.Context, method, rawURL string, payload interface{}, opt HTTPOptions, expectedStatuses []int, contextMsg string) ([]byte, error) {
+	return SendHTTPRequestWithClient(ctx, nil, method, rawURL, payload, opt, expectedStatuses, contextMsg)
+}
+
+// SendHTTPRequestWithClient 支持注入自定义 *http.Client 的统一 HTTP 请求发送函数
+func SendHTTPRequestWithClient(ctx context.Context, client *http.Client, method, rawURL string, payload interface{}, opt HTTPOptions, expectedStatuses []int, contextMsg string) ([]byte, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse URL %s: %v", rawURL, err)
@@ -108,12 +113,14 @@ func SendHTTPRequest(ctx context.Context, method, rawURL string, payload interfa
 		req.Header["accept"] = []string{"application/json, text/plain, */*"}
 	}
 
-	tr := &http.Transport{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-	}
-	client := &http.Client{
-		Timeout:   30 * time.Second,
-		Transport: tr,
+	if client == nil {
+		tr := &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		}
+		client = &http.Client{
+			Timeout:   30 * time.Second,
+			Transport: tr,
+		}
 	}
 	resp, err := client.Do(req)
 	if err != nil {

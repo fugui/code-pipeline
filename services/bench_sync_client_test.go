@@ -13,44 +13,15 @@ import (
 
 	commonAuth "code-common/backend/auth"
 	"code-common/backend/testdb"
-	"code-pipeline/database"
 	"code-pipeline/internal/testutil"
 	"code-pipeline/models"
 )
 
-func setupBenchSyncTestDB(t *testing.T) {
-	t.Helper()
-	oldDB := database.DB
-	t.Cleanup(func() { database.DB = oldDB })
-
-	db := testdb.SetupIsolatedDB(t, "pipeline_bench_sync", testutil.PipelineModels()...)
-	if db == nil {
-		return
-	}
-	database.DB = db
-}
-
-func saveBenchSyncConfig(t *testing.T) {
-	t.Helper()
-	oldCfg := models.AppConfig.BenchSync
-	oldSecret := models.AppConfig.Auth.JWTSecret
-	oldSysID := models.AppConfig.Auth.SystemUserID
-	t.Cleanup(func() {
-		models.AppConfig.BenchSync = oldCfg
-		models.AppConfig.Auth.JWTSecret = oldSecret
-		models.AppConfig.Auth.SystemUserID = oldSysID
-	})
-}
-
 func TestBenchSyncClient_TokenPassthroughAndServiceJWT(t *testing.T) {
-	setupBenchSyncTestDB(t)
-	if database.DB == nil {
-		return
+	db := testdb.SetupIsolatedDB(t, "pipeline_bench_sync_tok", testutil.PipelineModels()...)
+	if db == nil {
+		t.Fatal("isolated db must not be nil")
 	}
-	saveBenchSyncConfig(t)
-
-	models.AppConfig.Auth.JWTSecret = "shared-jwt-secret-123456"
-	models.AppConfig.Auth.SystemUserID = 77
 
 	var lastAuthHeader string
 	var callCount int32
@@ -63,7 +34,9 @@ func TestBenchSyncClient_TokenPassthroughAndServiceJWT(t *testing.T) {
 	defer srv.Close()
 
 	grp := models.ManagedGroup{ID: 1, Name: "infra", Path: "infra", FullPath: "infra"}
-	database.DB.Create(&grp)
+	if err := db.Create(&grp).Error; err != nil {
+		t.Fatalf("create group failed: %v", err)
+	}
 	repo := models.ManagedRepository{
 		ID:             101,
 		ManagedGroupID: grp.ID,
@@ -71,11 +44,19 @@ func TestBenchSyncClient_TokenPassthroughAndServiceJWT(t *testing.T) {
 		SSHURL:         "git@example.com:infra/repo-auth.git",
 		SyncToBench:    true,
 	}
-	database.DB.Create(&repo)
+	if err := db.Create(&repo).Error; err != nil {
+		t.Fatalf("create repo failed: %v", err)
+	}
+
+	store := NewGormBenchSyncStore(db)
+	authCfg := models.AuthConfig{
+		JWTSecret:    "shared-jwt-secret-123456",
+		SystemUserID: 77,
+	}
 
 	// 1. BaseURL 为空时优雅跳过
-	models.AppConfig.BenchSync.BaseURL = ""
-	resSkip, err := SyncManagedReposToBench(context.Background(), []models.ManagedRepository{repo}, "caller-tok")
+	skipClient := NewBenchSyncClient(models.BenchSyncConfig{BaseURL: ""}, authCfg, store, srv.Client())
+	resSkip, err := skipClient.SyncManagedReposToBench(context.Background(), []models.ManagedRepository{repo}, "caller-tok")
 	if err != nil {
 		t.Fatalf("expected nil err when base_url empty, got %v", err)
 	}
@@ -84,11 +65,13 @@ func TestBenchSyncClient_TokenPassthroughAndServiceJWT(t *testing.T) {
 	}
 
 	// 2. 传入 callerToken 时原样透传
-	models.AppConfig.BenchSync.BaseURL = srv.URL
-	models.AppConfig.BenchSync.Timeout = 3 * time.Second
-	models.AppConfig.BenchSync.RetryCount = 1
+	client := NewBenchSyncClient(models.BenchSyncConfig{
+		BaseURL:    srv.URL,
+		Timeout:    3 * time.Second,
+		RetryCount: 1,
+	}, authCfg, store, srv.Client())
 
-	_, err = SyncManagedReposToBench(context.Background(), []models.ManagedRepository{repo}, "user-caller-token-123")
+	_, err = client.SyncManagedReposToBench(context.Background(), []models.ManagedRepository{repo}, "user-caller-token-123")
 	if err != nil {
 		t.Fatalf("sync with callerToken failed: %v", err)
 	}
@@ -97,7 +80,7 @@ func TestBenchSyncClient_TokenPassthroughAndServiceJWT(t *testing.T) {
 	}
 
 	// 3. callerToken 为空时签发服务 JWT（含 pipeline_admin）
-	_, err = SyncManagedReposToBench(context.Background(), []models.ManagedRepository{repo}, "")
+	_, err = client.SyncManagedReposToBench(context.Background(), []models.ManagedRepository{repo}, "")
 	if err != nil {
 		t.Fatalf("sync with service JWT failed: %v", err)
 	}
@@ -124,17 +107,15 @@ func TestBenchSyncClient_TokenPassthroughAndServiceJWT(t *testing.T) {
 }
 
 func TestBenchSyncClient_SyncAndRetryAndStateWriteback(t *testing.T) {
-	setupBenchSyncTestDB(t)
-	if database.DB == nil {
-		return
+	db := testdb.SetupIsolatedDB(t, "pipeline_bench_sync_retry", testutil.PipelineModels()...)
+	if db == nil {
+		t.Fatal("isolated db must not be nil")
 	}
-	saveBenchSyncConfig(t)
-
-	models.AppConfig.Auth.JWTSecret = "shared-jwt-secret-retry"
-	models.AppConfig.Auth.SystemUserID = 1
 
 	grp := models.ManagedGroup{ID: 2, Name: "core", Path: "core", FullPath: "tech/core"}
-	database.DB.Create(&grp)
+	if err := db.Create(&grp).Error; err != nil {
+		t.Fatalf("create group failed: %v", err)
+	}
 
 	repoOK := models.ManagedRepository{
 		ID:             201,
@@ -152,8 +133,8 @@ func TestBenchSyncClient_SyncAndRetryAndStateWriteback(t *testing.T) {
 		SSHURL:         "git@example.com:tech/core/repo-conflict.git",
 		SyncToBench:    true,
 	}
-	database.DB.Create(&repoOK)
-	database.DB.Create(&repoConflict)
+	_ = db.Create(&repoOK).Error
+	_ = db.Create(&repoConflict).Error
 
 	var attempts int32
 	var capturedPayloads []map[string]interface{}
@@ -179,11 +160,15 @@ func TestBenchSyncClient_SyncAndRetryAndStateWriteback(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	models.AppConfig.BenchSync.BaseURL = srv.URL
-	models.AppConfig.BenchSync.Timeout = 3 * time.Second
-	models.AppConfig.BenchSync.RetryCount = 2
+	store := NewGormBenchSyncStore(db)
+	authCfg := models.AuthConfig{JWTSecret: "shared-jwt-secret-retry", SystemUserID: 1}
+	client := NewBenchSyncClient(models.BenchSyncConfig{
+		BaseURL:    srv.URL,
+		Timeout:    3 * time.Second,
+		RetryCount: 2,
+	}, authCfg, store, srv.Client())
 
-	results, err := SyncManagedRepoIDsToBench(context.Background(), []uint{201, 202}, "tok-1")
+	results, err := client.SyncManagedRepoIDsToBench(context.Background(), []uint{201, 202}, "tok-1")
 	if err != nil {
 		t.Fatalf("expected retry success, got err: %v", err)
 	}
@@ -194,7 +179,6 @@ func TestBenchSyncClient_SyncAndRetryAndStateWriteback(t *testing.T) {
 		t.Fatalf("expected 2 results, got %d", len(results))
 	}
 
-	// 验证清空 DepartmentID/SubsystemID/RelatedMembers 发送哨兵值 0 / []
 	itemsRaw, ok := capturedPayloads[0]["items"].([]interface{})
 	if !ok || len(itemsRaw) != 2 {
 		t.Fatalf("unexpected items payload: %+v", capturedPayloads[0])
@@ -210,15 +194,33 @@ func TestBenchSyncClient_SyncAndRetryAndStateWriteback(t *testing.T) {
 		t.Fatalf("expected managed_group_path=tech/core, got %v", firstItem["managed_group_path"])
 	}
 
-	// 验证数据库状态回写
 	var r201, r202 models.ManagedRepository
-	database.DB.First(&r201, 201)
-	database.DB.First(&r202, 202)
+	db.First(&r201, 201)
+	db.First(&r202, 202)
 	if r201.BenchSyncStatus != "synced" || r201.BenchSyncError != "" || r201.BenchSyncedAt == nil {
 		t.Fatalf("expected r201 synced, got %+v", r201)
 	}
 	if r202.BenchSyncStatus != "failed" || !strings.Contains(r202.BenchSyncError, "代码仓名称冲突") {
 		t.Fatalf("expected r202 failed with conflict error, got %+v", r202)
+	}
+
+	// 4xx 不重试（仅 1 次请求）
+	var count4xx int32
+	srv400 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&count4xx, 1)
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"bad request"}`))
+	}))
+	defer srv400.Close()
+	client400 := NewBenchSyncClient(models.BenchSyncConfig{
+		BaseURL:    srv400.URL,
+		RetryCount: 2,
+	}, authCfg, store, srv400.Client())
+	if _, err := client400.SyncManagedRepoIDsToBench(context.Background(), []uint{201}, "tok-1"); err == nil {
+		t.Fatal("expected error on 400")
+	}
+	if atomic.LoadInt32(&count4xx) != 1 {
+		t.Fatalf("expected 4xx not retried (1 attempt), got %d", atomic.LoadInt32(&count4xx))
 	}
 
 	// 持续 500 失败测试
@@ -227,42 +229,38 @@ func TestBenchSyncClient_SyncAndRetryAndStateWriteback(t *testing.T) {
 		_, _ = w.Write([]byte(`{"error":"internal error"}`))
 	}))
 	defer srv500.Close()
-	models.AppConfig.BenchSync.BaseURL = srv500.URL
-	models.AppConfig.BenchSync.RetryCount = 1
+	client500 := NewBenchSyncClient(models.BenchSyncConfig{
+		BaseURL:    srv500.URL,
+		RetryCount: 1,
+	}, authCfg, store, srv500.Client())
 
-	_, err = SyncManagedRepoIDsToBench(context.Background(), []uint{201}, "tok-1")
+	_, err = client500.SyncManagedRepoIDsToBench(context.Background(), []uint{201}, "tok-1")
 	if err == nil {
 		t.Fatalf("expected error on persistent 500")
 	}
-	database.DB.First(&r201, 201)
+	db.First(&r201, 201)
 	if r201.BenchSyncStatus != "failed" || r201.BenchSyncError == "" {
 		t.Fatalf("expected r201 marked failed on 500, got %+v", r201)
 	}
 }
 
 func TestBenchSyncClient_DeactivateRepos(t *testing.T) {
-	setupBenchSyncTestDB(t)
-	if database.DB == nil {
-		return
-	}
-	saveBenchSyncConfig(t)
-
-	models.AppConfig.Auth.JWTSecret = "shared-jwt-secret-deact"
-	models.AppConfig.Auth.SystemUserID = 1
+	t.Parallel()
 
 	var capturedPath string
-	var capturedBody map[string]interface{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		capturedPath = r.URL.Path
-		b, _ := io.ReadAll(r.Body)
-		_ = json.Unmarshal(b, &capturedBody)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"results":[{"project_id":"301","bench_repo_id":55,"affected_arch_count":3,"action":"deactivated"}]}`))
 	}))
 	defer srv.Close()
 
-	models.AppConfig.BenchSync.BaseURL = srv.URL
-	res, err := DeactivateManagedRepoProjectIDsInBench(context.Background(), []string{"301"}, "offboard test", "tok-deact")
+	client := NewBenchSyncClient(models.BenchSyncConfig{BaseURL: srv.URL}, models.AuthConfig{
+		JWTSecret:    "shared-jwt-secret-deact",
+		SystemUserID: 1,
+	}, nil, srv.Client())
+
+	res, err := client.DeactivateManagedRepoProjectIDsInBench(context.Background(), []string{"301"}, "offboard test", "tok-deact")
 	if err != nil {
 		t.Fatalf("deactivate failed: %v", err)
 	}

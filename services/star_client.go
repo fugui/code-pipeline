@@ -55,9 +55,32 @@ type StarQueryResponse struct {
 	Data StarQueryData `json:"data"`
 }
 
-// QueryStarCommitterList 查询单页 Star smartSheet Committer 列表
-func QueryStarCommitterList(ctx context.Context, pageNumber, pageSize int, contextHeaders map[string]string) (*StarQueryResponse, error) {
-	cfg := models.AppConfig.StarSmartSheet
+// StarClient 定义 Star smartSheet 数据拉取客户端接口
+type StarClient interface {
+	QueryCommitterList(ctx context.Context, pageNumber, pageSize int, contextHeaders map[string]string) (*StarQueryResponse, error)
+	FetchAllCommitters(ctx context.Context, contextHeaders map[string]string) ([]StarCommitterData, error)
+}
+
+// HTTPStarClient 为 StarClient 的默认 HTTP 实现
+type HTTPStarClient struct {
+	cfg        models.StarSmartSheetConfig
+	httpClient *http.Client
+}
+
+// NewStarClient 构造注入 StarSmartSheetConfig 与 *http.Client 的客户端
+func NewStarClient(cfg models.StarSmartSheetConfig, httpClient *http.Client) *HTTPStarClient {
+	return &HTTPStarClient{
+		cfg:        cfg,
+		httpClient: httpClient,
+	}
+}
+
+// QueryCommitterList 查询单页 Star smartSheet Committer 列表
+func (c *HTTPStarClient) QueryCommitterList(ctx context.Context, pageNumber, pageSize int, contextHeaders map[string]string) (*StarQueryResponse, error) {
+	cfg := c.cfg
+	if strings.TrimSpace(cfg.QueryURL) == "" {
+		return nil, fmt.Errorf("star_smart_sheet.query_url is not configured")
+	}
 
 	apiURL := strings.ReplaceAll(cfg.QueryURL, "{PAGE_SIZE}", strconv.Itoa(pageSize))
 	apiURL = strings.ReplaceAll(apiURL, "{PAGE_NUMBER}", strconv.Itoa(pageNumber))
@@ -72,12 +95,12 @@ func QueryStarCommitterList(ctx context.Context, pageNumber, pageSize int, conte
 		TableDefineID: cfg.TableDefineID,
 	}
 
-	reqHeaders := make(map[string]string)
+	reqHeaders := make(map[string]string, len(contextHeaders))
 	for k, v := range contextHeaders {
 		reqHeaders[k] = v
 	}
 
-	body, err := utils.SendHTTPRequest(ctx, "POST", apiURL, payload, utils.HTTPOptions{
+	body, err := utils.SendHTTPRequestWithClient(ctx, c.httpClient, "POST", apiURL, payload, utils.HTTPOptions{
 		Headers: reqHeaders,
 	}, []int{http.StatusOK}, "QueryStarCommitterList")
 	if err != nil {
@@ -93,16 +116,16 @@ func QueryStarCommitterList(ctx context.Context, pageNumber, pageSize int, conte
 	return &resp, nil
 }
 
-// FetchAllStarCommitters 分页拉取全量 Committer 数据
-func FetchAllStarCommitters(ctx context.Context, contextHeaders map[string]string) ([]StarCommitterData, error) {
-	pageSize := models.AppConfig.StarSmartSheet.PageSize
+// FetchAllCommitters 分页拉取全量 Committer 数据
+func (c *HTTPStarClient) FetchAllCommitters(ctx context.Context, contextHeaders map[string]string) ([]StarCommitterData, error) {
+	pageSize := c.cfg.PageSize
 	if pageSize <= 0 {
 		pageSize = 50
 	}
 	var all []StarCommitterData
 	page := 1
 	for {
-		resp, err := QueryStarCommitterList(ctx, page, pageSize, contextHeaders)
+		resp, err := c.QueryCommitterList(ctx, page, pageSize, contextHeaders)
 		if err != nil {
 			return nil, err
 		}

@@ -1,0 +1,550 @@
+package pipeline
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+
+	"code-pipeline/models"
+	"code-pipeline/utils"
+)
+
+// FetchRemoteExecutionSchemes 从三方系统获取指定流水线的执行方案原始数据列表
+func (c *HTTPClient) FetchRemoteExecutionSchemes(ctx context.Context, pipelineBusinessID string, headers map[string]string) ([]models.RemoteExecutionScheme, error) {
+	apiURLStr := c.cfg.GetExecutionSchemeURL
+	if apiURLStr == "" {
+		return nil, fmt.Errorf("get_execution_scheme_url not configured")
+	}
+
+	body, err := c.sendRequest(ctx, "GET", apiURLStr, nil, utils.HTTPOptions{
+		Headers:     headers,
+		QueryParams: map[string]string{"pipelineId": pipelineBusinessID},
+	}, []int{http.StatusOK}, "SyncExecutionSchemes")
+	if err != nil {
+		return nil, err
+	}
+
+	var remoteResp struct {
+		Entities []models.RemoteExecutionScheme `json:"entities"`
+	}
+
+	if err := json.Unmarshal(body, &remoteResp); err != nil {
+		log.Printf("[SyncExecutionSchemes] Failed to parse JSON: %v, Body: %s", err, string(body))
+		return nil, fmt.Errorf("failed to parse remote response JSON: %v", err)
+	}
+
+	return remoteResp.Entities, nil
+}
+
+func (c *HTTPClient) buildMergedCustomAttributes(scheme *models.ExecutionScheme, taskID, repoURL string) (string, error) {
+	type CustomAttr struct {
+		Name  string      `json:"name"`
+		Value interface{} `json:"value"`
+	}
+
+	var cp struct {
+		BuildParameters                 []CustomAttr `json:"buildParameters"`
+		GateEnabled                     *bool        `json:"gateEnabled"`
+		CoverChildrenPipelineParameters *bool        `json:"coverChildrenPipelineParameters"`
+	}
+
+	if scheme.CustomAttributes != "" {
+		if err := json.Unmarshal([]byte(scheme.CustomAttributes), &cp); err != nil {
+			log.Printf("[SyncScheme] Failed to unmarshal custom_attributes: %v", err)
+			return "", fmt.Errorf("failed to parse custom_attributes JSON: %w", err)
+		}
+	}
+
+	gateEnabled := true
+	if cp.GateEnabled != nil {
+		gateEnabled = *cp.GateEnabled
+	}
+
+	coverChildrenPipelineParameters := false
+	if cp.CoverChildrenPipelineParameters != nil {
+		coverChildrenPipelineParameters = *cp.CoverChildrenPipelineParameters
+	}
+
+	customAttrMap := make(map[string]interface{})
+	for _, param := range cp.BuildParameters {
+		if param.Name != "" {
+			customAttrMap[param.Name] = param.Value
+		}
+	}
+
+	customAttrMap["code_checker_task_id"] = taskID
+	customAttrMap["codehubTargetRepoHttpUrl"] = repoURL
+	customAttrMap["selectedBranchs"] = scheme.Branch
+	customAttrMap["languages"] = scheme.Languages
+
+	var keys []string
+	for k := range customAttrMap {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	customAttrList := make([]CustomAttr, 0, len(keys))
+	for _, k := range keys {
+		customAttrList = append(customAttrList, CustomAttr{
+			Name:  k,
+			Value: customAttrMap[k],
+		})
+	}
+
+	var finalObj struct {
+		BuildParameters                 []CustomAttr `json:"buildParameters"`
+		GateEnabled                     bool         `json:"gateEnabled"`
+		CoverChildrenPipelineParameters bool         `json:"coverChildrenPipelineParameters"`
+	}
+	finalObj.BuildParameters = customAttrList
+	finalObj.GateEnabled = gateEnabled
+	finalObj.CoverChildrenPipelineParameters = coverChildrenPipelineParameters
+
+	mergedBytes, err := json.Marshal(finalObj)
+	if err != nil {
+		log.Printf("[SyncScheme] Failed to marshal merged custom_attributes: %v", err)
+		return "", fmt.Errorf("failed to marshal custom_attributes to JSON: %w", err)
+	}
+
+	customAttributesJSON, err := json.Marshal(string(mergedBytes))
+	if err != nil {
+		log.Printf("[SyncScheme] Failed to escape custom_attributes: %v", err)
+		return "", fmt.Errorf("failed to escape custom_attributes to JSON: %w", err)
+	}
+
+	escapedCustomAttributes := string(customAttributesJSON)
+	if len(escapedCustomAttributes) >= 2 && escapedCustomAttributes[0] == '"' && escapedCustomAttributes[len(escapedCustomAttributes)-1] == '"' {
+		escapedCustomAttributes = escapedCustomAttributes[1 : len(escapedCustomAttributes)-1]
+	}
+
+	return escapedCustomAttributes, nil
+}
+
+// createExecutionSchemeStep 步骤二：创建执行方案（关联代码检查任务）
+func (c *HTTPClient) createExecutionSchemeStep(ctx context.Context, pipelineBusinessID string, scheme *models.ExecutionScheme, taskID, repoURL string, headers map[string]string) (string, error) {
+	apiURLStr := c.cfg.CreateExecutionSchemeURL
+	if apiURLStr == "" {
+		return "", fmt.Errorf("create_execution_scheme_url not configured")
+	}
+
+	tmpl := c.cfg.CreateExecutionSchemeBody
+	if tmpl == "" {
+		return "", fmt.Errorf("create_execution_scheme_body not configured")
+	}
+
+	escapedCustomAttributes, err := c.buildMergedCustomAttributes(scheme, taskID, repoURL)
+	if err != nil {
+		return "", err
+	}
+
+	schemeName := scheme.Name
+	formattedEmpID := c.ResolveOperatorIdentifier(ctx)
+
+	payload, err := utils.RenderJSONTemplate(tmpl, map[string]string{
+		"SCHEME_NAME":       schemeName,
+		"NAME":              schemeName,
+		"PIPELINE_ID":       pipelineBusinessID,
+		"USER_EMAIL":        formattedEmpID,
+		"CUSTOM_ATTRIBUTES": escapedCustomAttributes,
+	})
+	if err != nil {
+		return "", fmt.Errorf("failed to render create_execution_scheme_body template: %w", err)
+	}
+
+	log.Printf("[SyncCreateScheme] Step 2: Creating Execution Scheme. URL: %s", apiURLStr)
+
+	body, err := c.sendRequest(ctx, "POST", apiURLStr, payload, utils.HTTPOptions{
+		Headers: headers,
+	}, []int{http.StatusOK, http.StatusCreated}, "CreateExecutionSchemeStep")
+	if err != nil {
+		return "", err
+	}
+
+	var createResp struct {
+		Result  string `json:"result"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(body, &createResp); err != nil {
+		log.Printf("[SyncCreateScheme] Step 2: Failed to parse create response: %v, Body: %s", err, string(body))
+		return "", fmt.Errorf("failed to parse create execution scheme response: %w", err)
+	}
+
+	if createResp.Result != "success" {
+		log.Printf("[SyncCreateScheme] Step 2: Create response result is not success: %s, Message: %s", createResp.Result, createResp.Message)
+		return "", fmt.Errorf("failed to create execution scheme: status %s, message %s", createResp.Result, createResp.Message)
+	}
+
+	log.Printf("[SyncCreateScheme] Step 2: Create success. Fetching scheme ID for name: %s", schemeName)
+
+	var extID string
+	for retry := 0; retry < 3; retry++ {
+		if retry > 0 {
+			time.Sleep(500 * time.Millisecond)
+		}
+
+		entities, err := c.FetchRemoteExecutionSchemes(ctx, pipelineBusinessID, headers)
+		if err != nil {
+			log.Printf("[SyncCreateScheme] Step 2: Failed to fetch remote execution schemes (retry %d): %v", retry, err)
+			continue
+		}
+
+		for _, entity := range entities {
+			if entity.Name == schemeName {
+				extID = entity.ID
+				break
+			}
+		}
+
+		if extID != "" {
+			break
+		}
+	}
+
+	if extID == "" {
+		log.Printf("[SyncCreateScheme] Step 2: Failed to retrieve scheme ID by name %s after retries", schemeName)
+		return "", fmt.Errorf("failed to retrieve scheme ID by name %s", schemeName)
+	}
+
+	return extID, nil
+}
+
+// SyncUpdateExecutionSchemeRemote 同步调用三方系统接口修改 ExecutionScheme（构建参数更新）
+func (c *HTTPClient) SyncUpdateExecutionSchemeRemote(ctx context.Context, scheme *models.ExecutionScheme, repoURL string, headers map[string]string) error {
+	if scheme == nil {
+		return fmt.Errorf("execution scheme is nil")
+	}
+
+	pipelineBusinessID := c.lookupPipelineBusinessID(scheme.LocalPipelineID, false)
+
+	apiURLStr := c.cfg.CreateExecutionSchemeURL
+	if apiURLStr == "" {
+		return fmt.Errorf("create_execution_scheme_url not configured")
+	}
+
+	modifyURL := apiURLStr
+	if strings.HasSuffix(modifyURL, "/post") {
+		modifyURL = strings.TrimSuffix(modifyURL, "/post") + "/put"
+	} else if strings.HasSuffix(modifyURL, "/add") {
+		modifyURL = strings.TrimSuffix(modifyURL, "/add") + "/put"
+	} else if !strings.HasSuffix(modifyURL, "/put") {
+		modifyURL = strings.TrimSuffix(modifyURL, "/") + "/put"
+	}
+
+	tmpl := c.cfg.CreateExecutionSchemeBody
+	if tmpl == "" {
+		return fmt.Errorf("create_execution_scheme_body not configured")
+	}
+
+	escapedCustomAttributes, err := c.buildMergedCustomAttributes(scheme, scheme.CodeCheckerTaskID, repoURL)
+	if err != nil {
+		return err
+	}
+
+	schemeName := scheme.Name
+	formattedEmpID := c.ResolveOperatorIdentifier(ctx)
+
+	payload, err := utils.RenderJSONTemplate(tmpl, map[string]string{
+		"SCHEME_NAME":       schemeName,
+		"NAME":              schemeName,
+		"PIPELINE_ID":       pipelineBusinessID,
+		"USER_EMAIL":        formattedEmpID,
+		"CUSTOM_ATTRIBUTES": escapedCustomAttributes,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to render template: %w", err)
+	}
+
+	if scheme.ExecutionSchemeID != "" {
+		if m, ok := payload.(map[string]interface{}); ok {
+			m["id"] = scheme.ExecutionSchemeID
+		} else if arr, ok := payload.([]interface{}); ok {
+			for _, item := range arr {
+				if m, ok := item.(map[string]interface{}); ok {
+					m["id"] = scheme.ExecutionSchemeID
+				}
+			}
+		}
+	}
+
+	log.Printf("[SyncUpdateExecutionScheme] Calling Modify Execution Scheme. URL: %s", modifyURL)
+
+	_, err = c.sendRequest(ctx, "PUT", modifyURL, payload, utils.HTTPOptions{
+		Headers: headers,
+	}, []int{http.StatusOK, http.StatusCreated, http.StatusNoContent}, "SyncUpdateExecutionSchemeRemote")
+	if err != nil {
+		log.Printf("[SyncUpdateExecutionScheme] Remote modify failed: %v", err)
+		return err
+	}
+
+	return nil
+}
+
+// SyncCreateExecutionSchemeRemote 在三方系统中同步创建执行方案（依次执行各步骤）
+func (c *HTTPClient) SyncCreateExecutionSchemeRemote(ctx context.Context, pipelineBusinessID string, scheme *models.ExecutionScheme, headers map[string]string) (string, error) {
+	log.Printf("[SyncCreateScheme] Start remote sync execution scheme. pipelineBusinessID: %s, RepositoryID: %d", pipelineBusinessID, scheme.RepositoryID)
+	var repo models.Repository
+	if c.store != nil {
+		if loaded, err := c.store.FindRepositoryByID(scheme.RepositoryID); err == nil && loaded != nil {
+			repo = *loaded
+		}
+	}
+	repoURL := repo.HTTPURL
+	if repoURL == "" {
+		repoURL = repo.URL
+	}
+	if repoURL == "" && scheme.Repository != nil {
+		repoURL = scheme.Repository.HTTPURL
+		if repoURL == "" {
+			repoURL = scheme.Repository.URL
+		}
+	}
+	if repoURL != "" {
+		repoURL = utils.SSHToHTTPS(repoURL)
+	}
+
+	schemeName := strings.TrimSpace(scheme.Name)
+	if schemeName == "" {
+		return "", fmt.Errorf("execution scheme name cannot be empty")
+	}
+	scheme.Name = schemeName
+	log.Printf("[SyncCreateScheme] Using scheme name: %s", scheme.Name)
+
+	// 1. 获取或创建代码检查执行任务
+	var taskID string
+	var taskName string
+
+	if repo.CodeCheckerTaskID != "" {
+		taskID = repo.CodeCheckerTaskID
+		taskName = repo.CodeCheckerTaskName
+		log.Printf("[SyncCreateScheme] Reusing existing code checker task ID: %s, Name: %s for repo ID: %d", taskID, taskName, repo.ID)
+	} else if c.store != nil {
+		if foundID, foundName, err := c.store.FindSchemeCheckerByRepoID(scheme.RepositoryID); err == nil && foundID != "" {
+			taskID = foundID
+			taskName = foundName
+			log.Printf("[SyncCreateScheme] Reusing code checker task from existing scheme (ID: %s, Name: %s) for repo ID: %d", taskID, taskName, repo.ID)
+		}
+	}
+
+	if taskID != "" {
+		if strings.TrimSpace(taskName) == "" {
+			if scheme.Name != "" {
+				taskName = scheme.Name
+			} else if repo.Name != "" {
+				taskName = repo.Name
+			} else {
+				taskName = utils.ExtractRepoName(repoURL)
+			}
+		}
+		if (repo.CodeCheckerTaskID != taskID || repo.CodeCheckerTaskName != taskName) && c.store != nil && repo.ID != 0 {
+			repo.CodeCheckerTaskID = taskID
+			repo.CodeCheckerTaskName = taskName
+			if err := c.store.UpdateRepoCheckerTask(repo.ID, taskID, taskName); err != nil {
+				log.Printf("[Pipeline] Warning: failed to update CodeCheckerTask info to Repository %d: %v\n", repo.ID, err)
+			}
+		}
+	} else {
+		if scheme.Languages == "" {
+			log.Printf("[SyncCreateScheme] No languages selected, skipping checker task creation for repo ID: %d", repo.ID)
+		} else {
+			targetTaskName := strings.TrimSpace(scheme.Name)
+			if targetTaskName == "" {
+				targetTaskName = strings.TrimSpace(repo.Name)
+			}
+			if targetTaskName == "" {
+				targetTaskName = utils.ExtractRepoName(repoURL)
+			}
+
+			createdTaskID, err := c.CreateCheckerTaskStep(ctx, repoURL, scheme.Branch, scheme.Languages, targetTaskName, headers)
+			if err != nil {
+				log.Printf("[Pipeline] Remote sync Step 1 failed: %v\n", err)
+				return "", err
+			}
+			taskID = createdTaskID
+			taskName = targetTaskName
+
+			repo.CodeCheckerTaskID = taskID
+			repo.CodeCheckerTaskName = taskName
+			if c.store != nil && repo.ID != 0 {
+				if err := c.store.UpdateRepoCheckerTask(repo.ID, taskID, taskName); err != nil {
+					log.Printf("[Pipeline] Warning: failed to save CodeCheckerTaskID to Repository %d: %v\n", repo.ID, err)
+				}
+			}
+		}
+	}
+	scheme.CodeCheckerTaskID = taskID
+	scheme.CodeCheckerTaskName = taskName
+
+	// 2. 创建执行方案（并关联代码检查任务）
+	extID, err := c.createExecutionSchemeStep(ctx, pipelineBusinessID, scheme, taskID, repoURL, headers)
+	if err != nil {
+		log.Printf("[Pipeline] Remote sync Step 2 failed: %v\n", err)
+		if rollbackErr := c.SyncDeleteExecutionSchemeRemote(ctx, *scheme, headers); rollbackErr != nil {
+			log.Printf("[Pipeline] Warning: rollback failed after Step 2 error: %v", rollbackErr)
+		}
+		return "", err
+	}
+	scheme.ExecutionSchemeID = extID
+	scheme.ExecutionSchemeName = scheme.Name
+
+	// 3. 创建 MR 触发关联（关联该方案）
+	if scheme.MRTrigger {
+		mrBindingID, err := c.CreateMRBindingStep(ctx, pipelineBusinessID, scheme, extID, repoURL, headers)
+		if err != nil {
+			log.Printf("[Pipeline] Remote sync Step 3 failed: %v\n", err)
+			if rollbackErr := c.SyncDeleteExecutionSchemeRemote(ctx, *scheme, headers); rollbackErr != nil {
+				log.Printf("[Pipeline] Warning: rollback failed after Step 3 error: %v", rollbackErr)
+			}
+			return "", err
+		}
+		scheme.MRBindingID = mrBindingID
+		scheme.MRBindingName = scheme.Name
+	}
+
+	// 4. 创建每日构建的执行计划
+	if scheme.DailyBuild {
+		planID, err := c.CreateExecutionPlanStep(ctx, pipelineBusinessID, scheme, extID, headers)
+		if err != nil {
+			log.Printf("[Pipeline] Remote sync Step 4 failed: %v\n", err)
+			if rollbackErr := c.SyncDeleteExecutionSchemeRemote(ctx, *scheme, headers); rollbackErr != nil {
+				log.Printf("[Pipeline] Warning: rollback failed after Step 4 error: %v", rollbackErr)
+			}
+			return "", err
+		}
+		scheme.ExecutionPlanID = planID
+		scheme.ExecutionPlanName = scheme.Name
+	}
+
+	return extID, nil
+}
+
+// SyncDeleteExecutionSchemeRemote 在三方系统中删除执行方案及其关联的所有对象（方案、计划、MR触发、检查任务）
+func (c *HTTPClient) SyncDeleteExecutionSchemeRemote(ctx context.Context, scheme models.ExecutionScheme, headers map[string]string) error {
+	// 1. 删除执行计划（每日构建）；未配置 get_execution_plan_url 时跳过
+	if scheme.ExecutionPlanID != "" && c.cfg.GetExecutionPlanURL != "" {
+		if err := c.SyncDeleteExecutionPlanRemote(ctx, scheme.ExecutionPlanID, headers); err != nil {
+			return fmt.Errorf("删除三方执行计划失败: %w", err)
+		}
+		if scheme.ID != 0 && c.store != nil {
+			if err := c.store.UpdateSchemeFields(scheme.ID, map[string]interface{}{
+				"daily_build":         false,
+				"execution_plan_id":   "",
+				"execution_plan_name": "",
+			}); err != nil {
+				log.Printf("[SyncDelete] Warning: failed clearing execution_plan fields on scheme %d: %v", scheme.ID, err)
+			}
+		}
+	}
+
+	// 2. 删除 MR 触发
+	if err := c.SyncDeleteMRBindingRemote(ctx, &scheme, headers); err != nil {
+		log.Printf("[SyncDelete] Failed to delete mr binding %s: %v\n", scheme.MRBindingID, err)
+		return fmt.Errorf("删除三方 MR 触发关联失败: %w", err)
+	}
+
+	// 3. 删除执行方案
+	if scheme.ExecutionSchemeID != "" {
+		apiURLStr := c.cfg.GetExecutionSchemeURL
+		if apiURLStr != "" {
+			deleteURL := apiURLStr
+			if strings.HasSuffix(deleteURL, "/get") {
+				deleteURL = deleteURL[:len(deleteURL)-3] + "delete"
+			}
+			_, err := c.sendRequest(ctx, "DELETE", deleteURL, nil, utils.HTTPOptions{
+				Headers: headers,
+				QueryParams: map[string]string{
+					"id": scheme.ExecutionSchemeID,
+				},
+			}, []int{http.StatusOK, http.StatusNoContent, http.StatusAccepted, http.StatusNotFound}, "SyncDeleteScheme")
+			if err != nil {
+				log.Printf("[SyncDelete] Failed to delete execution scheme %s: %v\n", scheme.ExecutionSchemeID, err)
+				return fmt.Errorf("删除三方执行方案失败: %w", err)
+			}
+			if scheme.ID != 0 && c.store != nil {
+				if err := c.store.UpdateSchemeFields(scheme.ID, map[string]interface{}{
+					"execution_scheme_id": "",
+				}); err != nil {
+					log.Printf("[SyncDelete] Warning: failed clearing execution_scheme_id on scheme %d: %v", scheme.ID, err)
+				}
+			}
+		}
+	}
+
+	// 4. 代码检查任务删除判定：检查该 CodeCheckerTaskID 是否仍被其他执行方案引用
+	taskID := scheme.CodeCheckerTaskID
+	if taskID == "" && scheme.RepositoryID != 0 && c.store != nil {
+		if repo, err := c.store.FindRepositoryByID(scheme.RepositoryID); err == nil && repo != nil {
+			taskID = repo.CodeCheckerTaskID
+		}
+	}
+
+	if taskID != "" && c.store != nil {
+		remainingCount, err := c.store.CountRemainingSchemesForCheckerTask(taskID, scheme.ID)
+		if err != nil {
+			log.Printf("[SyncDelete] DB error counting remaining schemes for task %s: %v\n", taskID, err)
+			return fmt.Errorf("查询代码检查任务关联方案失败: %w", err)
+		}
+
+		if remainingCount == 0 {
+			if err := c.SyncDeleteCheckerTaskRemote(ctx, taskID, headers); err != nil {
+				log.Printf("[SyncDelete] Failed to delete checker task %s: %v\n", taskID, err)
+				return fmt.Errorf("删除三方代码检查任务失败: %w", err)
+			}
+
+			if err := c.store.ResetRepoCheckerTaskByTaskID(taskID); err != nil {
+				log.Printf("[SyncDelete] Warning: failed to reset repository checker task cache for task %s: %v\n", taskID, err)
+				return fmt.Errorf("更新代码仓检查任务缓存失败: %w", err)
+			}
+		}
+	}
+
+	return nil
+}
+
+// SyncRunExecutionSchemeRemote 在三方系统中触发运行指定的执行方案
+func (c *HTTPClient) SyncRunExecutionSchemeRemote(ctx context.Context, scheme models.ExecutionScheme, headers map[string]string) (string, error) {
+	apiURLStr := c.cfg.RunExecutionSchemeURL
+	if apiURLStr == "" {
+		return "", fmt.Errorf("run_execution_scheme_url not configured")
+	}
+
+	pipelineBusinessID := c.lookupPipelineBusinessID(scheme.LocalPipelineID, false)
+
+	payload := map[string]interface{}{
+		"pipelineId": pipelineBusinessID,
+		"schemeIds":  []string{scheme.ExecutionSchemeID},
+	}
+
+	body, err := c.sendRequest(ctx, "POST", apiURLStr, payload, utils.HTTPOptions{
+		Headers: headers,
+	}, []int{http.StatusOK, http.StatusAccepted, http.StatusNoContent}, "SyncRunScheme")
+	if err != nil {
+		return "", err
+	}
+
+	if len(body) > 0 {
+		var responseData struct {
+			Result   string `json:"result"`
+			Message  string `json:"message"`
+			Entities []struct {
+				JobID string `json:"jobId"`
+			} `json:"entities"`
+		}
+		if err := json.Unmarshal(body, &responseData); err == nil {
+			if responseData.Result == "failed" {
+				return "", fmt.Errorf("%s", responseData.Message)
+			}
+			if len(responseData.Entities) > 0 {
+				return responseData.Entities[0].JobID, nil
+			}
+		} else {
+			log.Printf("[SyncRunScheme] Failed to parse response JSON: %v, Body: %s", err, string(body))
+		}
+	}
+
+	return "", nil
+}

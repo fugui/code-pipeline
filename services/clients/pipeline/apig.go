@@ -1,4 +1,4 @@
-package services
+package pipeline
 
 import (
 	"context"
@@ -8,32 +8,37 @@ import (
 	"net/http"
 	"strings"
 
-	"code-pipeline/database"
 	"code-pipeline/models"
 	"code-pipeline/utils"
 )
 
-// CreateMRBindingAPIG 步骤三：在 APIG 模式下创建 MR 触发关联
-func CreateMRBindingAPIG(ctx context.Context, pipelineBusinessID string, scheme *models.ExecutionScheme, schemeID string, repoURL string, userHeaders map[string]string) (string, error) {
+func (c *HTTPClient) getAPIGHeaders(ctx context.Context) (map[string]string, error) {
+	if c.tokenProvider == nil {
+		return nil, fmt.Errorf("APIG token provider is not configured")
+	}
+	return c.tokenProvider.GetAPIGHeaders(ctx)
+}
+
+// CreateMRBindingAPIG 在 APIG 模式下创建 MR 触发关联
+func (c *HTTPClient) CreateMRBindingAPIG(ctx context.Context, pipelineBusinessID string, scheme *models.ExecutionScheme, schemeID, repoURL string, userHeaders map[string]string) (string, error) {
 	log.Printf("[APIG] Enter CreateMRBindingAPIG: pipelineBusinessID=%s, schemeID=%s, repoURL=%s", pipelineBusinessID, schemeID, repoURL)
 
-	apiURLStr := models.AppConfig.PipelineSystem.APIG.MRBindingURL
+	apiURLStr := c.cfg.APIG.MRBindingURL
 	if apiURLStr == "" {
 		return "", fmt.Errorf("apig.mr_binding_url not configured")
 	}
 
-	tmpl := models.AppConfig.PipelineSystem.CreateMRBindingBody
+	tmpl := c.cfg.CreateMRBindingBody
 	if tmpl == "" {
 		return "", fmt.Errorf("create_mr_binding_body not configured")
 	}
 
-	headers, err := GetAPIGHeaders(ctx)
+	headers, err := c.getAPIGHeaders(ctx)
 	if err != nil {
 		return "", fmt.Errorf("failed to get APIG headers: %w", err)
 	}
 
-	// 仓库授权检查使用传统用户 Cookie/Session Headers
-	credentialID, err := CheckRepoAuthorized(ctx, repoURL, userHeaders)
+	credentialID, err := c.CheckRepoAuthorized(ctx, repoURL, userHeaders)
 	if err != nil {
 		log.Printf("[APIG] Step 3: Failed to check repo authorized: %v", err)
 		return "", fmt.Errorf("failed to check repo authorized: %w", err)
@@ -69,7 +74,7 @@ func CreateMRBindingAPIG(ctx context.Context, pipelineBusinessID string, scheme 
 		return "", fmt.Errorf("failed to render template: %w", err)
 	}
 
-	body, err := utils.SendHTTPRequest(ctx, "POST", apiURLStr, bodyPayload, utils.HTTPOptions{
+	body, err := c.sendRequest(ctx, "POST", apiURLStr, bodyPayload, utils.HTTPOptions{
 		Headers: headers,
 		QueryParams: map[string]string{
 			"isSingle": "true",
@@ -107,18 +112,17 @@ func CreateMRBindingAPIG(ctx context.Context, pipelineBusinessID string, scheme 
 }
 
 // SyncUpdateMRBindingRemoteAPIG 在 APIG 模式下同步更新 MR 触发关联
-func SyncUpdateMRBindingRemoteAPIG(ctx context.Context, pipelineBusinessID string, scheme *models.ExecutionScheme, repoURL string, userHeaders map[string]string) error {
+func (c *HTTPClient) SyncUpdateMRBindingRemoteAPIG(ctx context.Context, pipelineBusinessID string, scheme *models.ExecutionScheme, repoURL string, userHeaders map[string]string) error {
 	log.Printf("[APIG] Enter SyncUpdateMRBindingRemoteAPIG: pipelineBusinessID=%s, schemeID=%s, bindingID=%s", pipelineBusinessID, scheme.ExecutionSchemeID, scheme.MRBindingID)
 
-	headers, err := GetAPIGHeaders(ctx)
+	headers, err := c.getAPIGHeaders(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to get APIG headers: %w", err)
 	}
 
-	// 优先实时查询三方系统是否存在该 MR 绑定
 	existsOnRemote := false
 	if pipelineBusinessID != "" {
-		remoteBindings, err := FetchRemoteMRBindings(ctx, pipelineBusinessID, userHeaders)
+		remoteBindings, err := c.FetchRemoteMRBindings(ctx, pipelineBusinessID, userHeaders)
 		if err == nil {
 			for _, b := range remoteBindings {
 				if (scheme.MRBindingID != "" && b.ID == scheme.MRBindingID) || (scheme.ExecutionSchemeID != "" && b.SchemeID == scheme.ExecutionSchemeID) {
@@ -130,36 +134,36 @@ func SyncUpdateMRBindingRemoteAPIG(ctx context.Context, pipelineBusinessID strin
 		}
 	}
 
-	// 如果三方系统查询不存在该 MR 绑定，直接使用 POST 创建，避免发送 PUT
 	if !existsOnRemote {
 		log.Printf("[APIG] Remote MR binding not found on remote (MRBindingID=%s, SchemeID=%s), performing CreateMRBindingAPIG (POST)", scheme.MRBindingID, scheme.ExecutionSchemeID)
-		newBindingID, err := CreateMRBindingAPIG(ctx, pipelineBusinessID, scheme, scheme.ExecutionSchemeID, repoURL, userHeaders)
+		newBindingID, err := c.CreateMRBindingAPIG(ctx, pipelineBusinessID, scheme, scheme.ExecutionSchemeID, repoURL, userHeaders)
 		if err != nil {
 			return fmt.Errorf("failed to create MR binding during update via APIG (POST): %w", err)
 		}
 		scheme.MRBindingID = newBindingID
-		if database.DB != nil && scheme.ID != 0 {
-			database.DB.Model(scheme).Updates(map[string]interface{}{
+		if c.store != nil && scheme.ID != 0 {
+			if err := c.store.UpdateSchemeFields(scheme.ID, map[string]interface{}{
 				"mr_trigger":      true,
 				"mr_binding_id":   newBindingID,
 				"mr_binding_name": scheme.Name,
-			})
+			}); err != nil {
+				log.Printf("[APIG] Warning: failed updating MR binding fields on scheme %d: %v", scheme.ID, err)
+			}
 		}
 		return nil
 	}
 
-	apiURLStr := models.AppConfig.PipelineSystem.APIG.MRBindingURL
+	apiURLStr := c.cfg.APIG.MRBindingURL
 	if apiURLStr == "" {
 		return fmt.Errorf("apig.mr_binding_url not configured")
 	}
 
-	tmpl := models.AppConfig.PipelineSystem.CreateMRBindingBody
+	tmpl := c.cfg.CreateMRBindingBody
 	if tmpl == "" {
 		return fmt.Errorf("create_mr_binding_body not configured")
 	}
 
-	// 仓库授权检查使用传统用户 Cookie/Session Headers
-	credentialID, err := CheckRepoAuthorized(ctx, repoURL, userHeaders)
+	credentialID, err := c.CheckRepoAuthorized(ctx, repoURL, userHeaders)
 	if err != nil {
 		log.Printf("[APIG] Update MR Binding: Failed to check repo authorized: %v", err)
 		return fmt.Errorf("failed to check repo authorized: %w", err)
@@ -204,7 +208,7 @@ func SyncUpdateMRBindingRemoteAPIG(ctx context.Context, pipelineBusinessID strin
 		}
 	}
 
-	_, err = utils.SendHTTPRequest(ctx, "PUT", apiURLStr, bodyPayload, utils.HTTPOptions{
+	_, err = c.sendRequest(ctx, "PUT", apiURLStr, bodyPayload, utils.HTTPOptions{
 		Headers: headers,
 		QueryParams: map[string]string{
 			"isSingle": "true",
@@ -219,12 +223,12 @@ func SyncUpdateMRBindingRemoteAPIG(ctx context.Context, pipelineBusinessID strin
 	return nil
 }
 
+// ParseMRBindingID 从多种三方响应格式中提取 MR 绑定 ID
 func ParseMRBindingID(body []byte) string {
 	var genericData interface{}
 	if err := json.Unmarshal(body, &genericData); err != nil {
 		return ""
 	}
-
 	return extractIDFromValue(genericData)
 }
 
@@ -235,19 +239,14 @@ func extractIDFromValue(val interface{}) string {
 
 	switch v := val.(type) {
 	case map[string]interface{}:
-		// 1. 尝试直接取 "id"
 		if id, ok := v["id"].(string); ok && id != "" {
 			return id
 		}
-
-		// 2. 尝试从 "result" 嵌套节点提取（支持 对象 或 数组）
 		if res, exists := v["result"]; exists {
 			if id := extractIDFromValue(res); id != "" {
 				return id
 			}
 		}
-
-		// 3. 尝试从 "entity", "entities", "data" 嵌套节点提取
 		for _, key := range []string{"entity", "entities", "data"} {
 			if item, exists := v[key]; exists {
 				if id := extractIDFromValue(item); id != "" {
@@ -255,9 +254,7 @@ func extractIDFromValue(val interface{}) string {
 				}
 			}
 		}
-
 	case []interface{}:
-		// 如果是数组，递归遍历每一个元素
 		for _, item := range v {
 			if id := extractIDFromValue(item); id != "" {
 				return id
@@ -269,24 +266,24 @@ func extractIDFromValue(val interface{}) string {
 }
 
 // SyncDeleteMRBindingAPIG 在 APIG 模式下同步删除 MR 触发关联
-func SyncDeleteMRBindingAPIG(ctx context.Context, pipelineBusinessID string, mrBindingID string) error {
+func (c *HTTPClient) SyncDeleteMRBindingAPIG(ctx context.Context, pipelineBusinessID, mrBindingID string) error {
 	if mrBindingID == "" {
 		return nil
 	}
 
 	log.Printf("[APIG] Enter SyncDeleteMRBindingAPIG: pipelineBusinessID=%s, mrBindingID=%s", pipelineBusinessID, mrBindingID)
 
-	apiURLStr := models.AppConfig.PipelineSystem.APIG.MRBindingURL
+	apiURLStr := c.cfg.APIG.MRBindingURL
 	if apiURLStr == "" {
 		return fmt.Errorf("apig.mr_binding_url not configured")
 	}
 
-	headers, err := GetAPIGHeaders(ctx)
+	headers, err := c.getAPIGHeaders(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to get APIG headers: %w", err)
 	}
 
-	_, err = utils.SendHTTPRequest(ctx, "DELETE", apiURLStr, nil, utils.HTTPOptions{
+	_, err = c.sendRequest(ctx, "DELETE", apiURLStr, nil, utils.HTTPOptions{
 		Headers: headers,
 		QueryParams: map[string]string{
 			"pipelineId": pipelineBusinessID,
@@ -304,7 +301,7 @@ func SyncDeleteMRBindingAPIG(ctx context.Context, pipelineBusinessID string, mrB
 }
 
 // UpdateCheckerTaskAPIG 在 APIG 模式下更新代码检查任务的规则集
-func UpdateCheckerTaskAPIG(ctx context.Context, taskID string, languages string) error {
+func (c *HTTPClient) UpdateCheckerTaskAPIG(ctx context.Context, taskID, languages string) error {
 	log.Printf("[APIG] Enter UpdateCheckerTaskAPIG: taskID=%s", taskID)
 
 	taskID = strings.TrimSpace(taskID)
@@ -312,16 +309,16 @@ func UpdateCheckerTaskAPIG(ctx context.Context, taskID string, languages string)
 		return fmt.Errorf("checker task ID is empty")
 	}
 
-	apiURLStr := models.AppConfig.PipelineSystem.APIG.CheckerTaskURL
+	apiURLStr := c.cfg.APIG.CheckerTaskURL
 	if apiURLStr == "" {
 		return fmt.Errorf("apig.checker_task_url not configured")
 	}
 
-	headers, err := GetAPIGHeaders(ctx)
+	headers, err := c.getAPIGHeaders(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to get APIG headers: %w", err)
 	}
-	for key, value := range models.AppConfig.PipelineSystem.APIG.CheckerTaskHeaders {
+	for key, value := range c.cfg.APIG.CheckerTaskHeaders {
 		headers[key] = value
 	}
 
@@ -339,7 +336,7 @@ func UpdateCheckerTaskAPIG(ctx context.Context, taskID string, languages string)
 	ruleSets := make([]ruleSetParam, 0, len(langs))
 	for _, lang := range langs {
 		langUpper := strings.ToUpper(lang)
-		ruleSetID, ok := models.AppConfig.PipelineSystem.RuleSets[langUpper]
+		ruleSetID, ok := c.cfg.RuleSets[langUpper]
 		if !ok {
 			log.Printf("[APIG] Warning: no rule set configured for checker language %q", lang)
 			continue
@@ -352,7 +349,7 @@ func UpdateCheckerTaskAPIG(ctx context.Context, taskID string, languages string)
 
 	apiURLStr = strings.TrimSuffix(apiURLStr, "/") + "/" + taskID
 	log.Printf("[APIG] Updating Checker Task via APIG. URL: %s", apiURLStr)
-	body, err := utils.SendHTTPRequest(ctx, "PUT", apiURLStr, map[string]interface{}{
+	body, err := c.sendRequest(ctx, "PUT", apiURLStr, map[string]interface{}{
 		"ruleSets": ruleSets,
 	}, utils.HTTPOptions{
 		Headers: headers,
