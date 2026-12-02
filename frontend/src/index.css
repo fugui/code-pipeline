@@ -235,9 +235,9 @@
 }
 
 /* Forms and inputs */
-.pipeline-app input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="image"]),
-.pipeline-app textarea,
-.pipeline-app select {
+:where(.pipeline-app input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="image"])),
+:where(.pipeline-app textarea),
+:where(.pipeline-app select) {
   background: var(--color-bg-input, var(--bg-color));
   border: 1px solid var(--border-color);
   color: var(--text-main);
@@ -250,17 +250,17 @@
   box-sizing: border-box;
 }
 
-.pipeline-app input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="image"]):focus,
-.pipeline-app textarea:focus,
-.pipeline-app select:focus {
+:where(.pipeline-app input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="image"])):focus,
+:where(.pipeline-app textarea):focus,
+:where(.pipeline-app select):focus {
   border-color: var(--primary-color);
   background: var(--card-bg);
   box-shadow: 0 0 0 2px var(--color-primary-subtle);
 }
 
-.pipeline-app input:disabled,
-.pipeline-app textarea:disabled,
-.pipeline-app select:disabled {
+:where(.pipeline-app input:disabled),
+:where(.pipeline-app textarea:disabled),
+:where(.pipeline-app select:disabled) {
   background: var(--color-bg-muted, rgba(255, 255, 255, 0.04));
   color: var(--text-secondary);
   border-color: var(--color-border-subtle);

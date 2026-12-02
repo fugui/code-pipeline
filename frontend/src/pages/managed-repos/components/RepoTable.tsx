@@ -6,14 +6,15 @@ import {
   getShortDepartmentPath,
 } from '@code/common'
 import {
-  AlertCircle,
   AlertTriangle,
   Archive,
   CheckCircle2,
   Edit3,
   ExternalLink,
+  FolderPlus,
   GitBranch,
   Layers,
+  Plus,
   RefreshCw,
   RotateCcw,
 } from 'lucide-react'
@@ -31,6 +32,8 @@ export interface RepoTableProps {
   isEmbedded: boolean
   paginatedRepos: ManagedRepository[]
   totalItems: number
+  hasActiveFilters: boolean
+  hasAnyGroups: boolean
   linkageMap: Record<string, ManagedRepoLinkageItem>
   selectedRepoIds: number[]
   busyActionRepoId: number | null
@@ -38,6 +41,9 @@ export interface RepoTableProps {
   sortField: RepoSortField
   sortOrder: SortOrder
   onSort: (field: 'name' | 'branch_count' | 'last_commit_time') => void
+  onResetFilters: () => void
+  onOpenCreateRepo: () => void
+  onOpenCreateGroup: () => void
   onToggleSelectPage: (checked: boolean) => void
   onToggleSelectRow: (repoId: number, checked: boolean) => void
   onNavigateBenchRepo: (benchRepoId: number) => void
@@ -54,6 +60,8 @@ export const RepoTable: React.FC<RepoTableProps> = ({
   isEmbedded,
   paginatedRepos,
   totalItems,
+  hasActiveFilters,
+  hasAnyGroups,
   linkageMap,
   selectedRepoIds,
   busyActionRepoId,
@@ -61,6 +69,9 @@ export const RepoTable: React.FC<RepoTableProps> = ({
   sortField,
   sortOrder,
   onSort,
+  onResetFilters,
+  onOpenCreateRepo,
+  onOpenCreateGroup,
   onToggleSelectPage,
   onToggleSelectRow,
   onNavigateBenchRepo,
@@ -76,8 +87,8 @@ export const RepoTable: React.FC<RepoTableProps> = ({
 
   return (
     <>
-      <div className="flex-1 overflow-y-auto">
-        <table className="code-table">
+      <div className="flex-1 overflow-y-auto code-mrepo-table-wrap">
+        <table className="code-table code-mrepo-table">
           <thead>
             <tr>
               {isAdmin && (
@@ -125,9 +136,45 @@ export const RepoTable: React.FC<RepoTableProps> = ({
               <EmptyState
                 inTable
                 colSpan={isAdmin ? 9 : 8}
-                icon={<AlertCircle size={32} />}
-                title="未发现符合条件的被管代码仓"
-                description="您可以尝试切换搜索词或调整左侧分组"
+                type={hasActiveFilters ? 'search' : 'folder'}
+                title={hasActiveFilters ? '未找到匹配的被管代码仓' : '暂无被管代码仓'}
+                description={
+                  hasActiveFilters
+                    ? '当前筛选条件下没有符合要求的代码仓，您可以调整或清空筛选条件'
+                    : hasAnyGroups
+                      ? '当前分组下尚未纳管代码仓，可立即申请新建并下发统一保护策略'
+                      : '尚未引入分组或纳管代码仓，可先引入远程根组同步存量仓库，或直接申请新建代码仓'
+                }
+                action={
+                  hasActiveFilters ? (
+                    <button
+                      type="button"
+                      onClick={onResetFilters}
+                      className="btn btn-secondary btn-small"
+                    >
+                      <RotateCcw size={13} /> 重置筛选条件
+                    </button>
+                  ) : (
+                    <div className="code-mrepo-empty-actions">
+                      {isAdmin && !hasAnyGroups && (
+                        <button
+                          type="button"
+                          onClick={onOpenCreateGroup}
+                          className="btn btn-secondary btn-small"
+                        >
+                          <FolderPlus size={13} /> 引入根组
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={onOpenCreateRepo}
+                        className="btn btn-primary btn-small"
+                      >
+                        <Plus size={13} /> 申请新建代码仓
+                      </button>
+                    </div>
+                  )
+                }
               />
             ) : (
               paginatedRepos.map(r => {

@@ -85,6 +85,30 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
     [navigate],
   )
 
+  const hasActiveFilters = Boolean(
+    data.repoSearchQuery ||
+      data.filterProductID ||
+      data.filterSubsystemID ||
+      data.linkageFilter !== 'all' ||
+      data.selectedGroup,
+  )
+
+  const handleResetFilters = useCallback(() => {
+    data.setRepoSearchQuery('')
+    data.setFilterProductID('')
+    data.setFilterSubsystemID('')
+    data.setLinkageFilter('all')
+    if (data.selectedGroup) {
+      data.handleGroupSelect(null)
+    } else {
+      data.setCurrentPage(1)
+    }
+  }, [data])
+
+  const groupPathSegments = data.selectedGroup
+    ? data.selectedGroup.full_path.split('/').filter(Boolean)
+    : []
+
   return (
     <div className="flex-1 flex-row code-mrepo-layout">
       <GroupTreeSidebar
@@ -95,6 +119,7 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         groupSearchQuery={data.groupSearchQuery}
         showHidden={data.showHidden}
         expandedGroups={data.expandedGroups}
+        totalAllReposCount={data.selectedGroup === null ? data.repos.length : undefined}
         onShowHiddenChange={data.setShowHidden}
         onOpenCreateGroup={() => actions.setShowGroupModal(true)}
         onGroupSearchChange={data.setGroupSearchQuery}
@@ -102,14 +127,38 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         onToggleGroupExpand={data.toggleGroupExpand}
       />
 
-      <div className="flex-1 flex-col gap-md overflow-hidden">
+      <div className="flex-1 flex-col overflow-hidden code-mrepo-main-col">
         {/* 当前组信息与快捷操作 */}
         <div className="code-card flex-between code-mrepo-header-card">
-          <div>
-            <h2 className="text-primary flex-center code-mrepo-header-title">
-              {data.selectedGroup
-                ? `当前组：${data.selectedGroup.full_path}`
-                : '全部辖区被管代码仓'}
+          <div className="code-mrepo-header-main">
+            <h2 className="code-mrepo-header-title">
+              {data.selectedGroup ? (
+                <span className="code-mrepo-breadcrumb">
+                  <button
+                    type="button"
+                    onClick={() => data.handleGroupSelect(null)}
+                    className="code-mrepo-breadcrumb-root"
+                  >
+                    全部仓库
+                  </button>
+                  {groupPathSegments.map((seg, idx) => (
+                    <React.Fragment key={`${seg}-${idx}`}>
+                      <span className="code-mrepo-breadcrumb-sep">/</span>
+                      <span
+                        className={
+                          idx === groupPathSegments.length - 1
+                            ? 'code-mrepo-breadcrumb-current'
+                            : 'code-mrepo-breadcrumb-seg'
+                        }
+                      >
+                        {seg}
+                      </span>
+                    </React.Fragment>
+                  ))}
+                </span>
+              ) : (
+                '全部辖区被管代码仓'
+              )}
               {data.selectedGroup && (
                 <span
                   className={`code-badge ${data.selectedGroup.synced_at ? 'code-badge--success' : 'code-badge--danger'} code-mrepo-sync-badge`}
@@ -120,12 +169,12 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
                 </span>
               )}
             </h2>
-            <p className="text-secondary code-mrepo-header-subtitle">
+            <p className="code-mrepo-header-subtitle">
               所有的代码仓创建与保护分支拉取，均受到统一策略校验和标准化下发。
             </p>
           </div>
 
-          <div className="flex-center gap-sm">
+          <div className="flex-center gap-sm code-mrepo-header-actions">
             {isAdmin && data.selectedGroup && (
               <>
                 {!data.selectedGroup.parent_id ? (
@@ -179,6 +228,7 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         <div className="code-card flex-1 flex-col overflow-hidden code-mrepo-table-card">
           <RepoFilterToolbar
             isAdmin={isAdmin}
+            totalItems={data.totalItems}
             filterProductID={data.filterProductID}
             filterSubsystemID={data.filterSubsystemID}
             showArchived={data.showArchived}
@@ -222,6 +272,8 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
             isEmbedded={isEmbedded}
             paginatedRepos={data.paginatedRepos}
             totalItems={data.totalItems}
+            hasActiveFilters={hasActiveFilters}
+            hasAnyGroups={data.groups.length > 0}
             linkageMap={data.linkageMap}
             selectedRepoIds={actions.selectedRepoIds}
             busyActionRepoId={actions.busyActionRepoId}
@@ -229,6 +281,9 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
             sortField={data.sortField}
             sortOrder={data.sortOrder}
             onSort={data.handleSort}
+            onResetFilters={handleResetFilters}
+            onOpenCreateRepo={actions.openCreateRepoDrawer}
+            onOpenCreateGroup={() => actions.setShowGroupModal(true)}
             onToggleSelectPage={(checked) => {
               const pageIds = data.paginatedRepos.map(r => r.id)
               if (checked) {

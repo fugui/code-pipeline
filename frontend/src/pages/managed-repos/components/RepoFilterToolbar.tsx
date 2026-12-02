@@ -1,9 +1,10 @@
 import React from 'react'
-import { AlertTriangle, CheckCircle2, Edit3, Search } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Edit3, Search, X } from 'lucide-react'
 import type { SystemProductOption, SystemSubsystemOption } from '../types'
 
 export interface RepoFilterToolbarProps {
   isAdmin: boolean
+  totalItems: number
   filterProductID: string
   filterSubsystemID: string
   showArchived: boolean
@@ -25,6 +26,7 @@ export interface RepoFilterToolbarProps {
 
 export const RepoFilterToolbar: React.FC<RepoFilterToolbarProps> = ({
   isAdmin,
+  totalItems,
   filterProductID,
   filterSubsystemID,
   showArchived,
@@ -46,12 +48,39 @@ export const RepoFilterToolbar: React.FC<RepoFilterToolbarProps> = ({
   return (
     <>
       <div className="flex-between code-mrepo-filter-bar">
-        <h3 className="text-primary code-mrepo-section-title">被管仓明细</h3>
-        <div className="flex-center gap-md code-mrepo-filter-controls">
+        <div className="code-mrepo-section-heading">
+          <h3 className="code-mrepo-section-title">被管仓明细</h3>
+          <span className="code-mrepo-section-count">共 {totalItems} 项</span>
+        </div>
+
+        <div className="code-mrepo-filter-controls">
+          <div className="code-mrepo-search-wrap--inline">
+            <Search size={14} className="code-mrepo-search-icon" />
+            <input
+              type="text"
+              placeholder="检索仓库名称或 SSH URL..."
+              value={repoSearchQuery}
+              onChange={(e) => onRepoSearchChange(e.target.value)}
+              className="code-input code-mrepo-search-input"
+              aria-label="检索仓库名称或 SSH URL"
+            />
+            {repoSearchQuery && (
+              <button
+                type="button"
+                onClick={() => onRepoSearchChange('')}
+                className="code-mrepo-search-clear"
+                aria-label="清空仓库搜索"
+                title="清空搜索"
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
+
           <select
             value={filterProductID}
             onChange={(e) => onProductFilterChange(e.target.value)}
-            className="code-input code-mrepo-filter-select"
+            className="code-select code-mrepo-filter-select"
             aria-label="按产品筛选"
           >
             <option value="">全部产品/系统</option>
@@ -65,7 +94,7 @@ export const RepoFilterToolbar: React.FC<RepoFilterToolbarProps> = ({
           <select
             value={filterSubsystemID}
             onChange={(e) => onSubsystemFilterChange(e.target.value)}
-            className="code-input code-mrepo-filter-select--wide"
+            className="code-select code-mrepo-filter-select--wide"
             aria-label="按子系统筛选"
           >
             <option value="">全部子系统</option>
@@ -84,25 +113,17 @@ export const RepoFilterToolbar: React.FC<RepoFilterToolbarProps> = ({
               })}
           </select>
 
-          <label className="flex-center cursor-pointer text-secondary code-mrepo-archive-toggle">
+          <label
+            className={`code-mrepo-archive-toggle${showArchived ? ' code-mrepo-archive-toggle--active' : ''}`}
+          >
             <input
               type="checkbox"
               checked={showArchived}
               onChange={(e) => onShowArchivedChange(e.target.checked)}
+              className="code-mrepo-checkbox-sm"
             />
-            显示已归档代码仓
+            <span>含已归档</span>
           </label>
-
-          <div className="code-mrepo-search-wrap--inline">
-            <Search size={14} className="text-secondary code-mrepo-search-icon" />
-            <input
-              type="text"
-              placeholder="检索仓库名称或 SSHURL..."
-              value={repoSearchQuery}
-              onChange={(e) => onRepoSearchChange(e.target.value)}
-              className="code-input w-full code-mrepo-search-input"
-            />
-          </div>
         </div>
       </div>
 
