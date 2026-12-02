@@ -10,7 +10,7 @@ import {
 } from '@code/common';
 
 import type { User } from './types';
-import { configureApiClient, getCurrentUser } from './api';
+import { configureApiClient, getApprovalCapabilities, getCurrentUser } from './api';
 import { PipelineSchemeProvider, usePipelineScheme } from './contexts/PipelineSchemeContext';
 import { AppSidebar } from './components/AppSidebar';
 import { PipelineRoutes, type RouteContextProps } from './routes/PipelineRoutes';
@@ -21,8 +21,11 @@ interface AppProps {
   isEmbedded?: boolean;
 }
 
-const PipelineAppShell: React.FC<RouteContextProps & { user: User; onLogout: () => void }> = ({
+const PipelineAppShell: React.FC<
+  RouteContextProps & { user: User; pendingReviewCount: number; onLogout: () => void }
+> = ({
   user,
+  pendingReviewCount,
   onLogout,
   ...routeProps
 }) => {
@@ -31,7 +34,12 @@ const PipelineAppShell: React.FC<RouteContextProps & { user: User; onLogout: () 
     <div className={`pipeline-app${routeProps.isEmbedded ? ' pipeline-app--embedded' : ''}`}>
       <div className="code-pipeline-shell">
         {!routeProps.isEmbedded && (
-          <AppSidebar user={user} onNavigate={() => setActiveExec(null)} onLogout={onLogout} />
+          <AppSidebar
+            user={user}
+            pendingReviewCount={pendingReviewCount}
+            onNavigate={() => setActiveExec(null)}
+            onLogout={onLogout}
+          />
         )}
         <main className="code-pipeline-main">
           <PipelineRoutes {...routeProps} allowPrefixFallback />
@@ -48,6 +56,7 @@ const PipelineAppContent: React.FC<AppProps> = ({ isEmbedded = false }) => {
   );
   const [user, setUser] = useState<User | null>(null);
   const [meLoading, setMeLoading] = useState(true);
+  const [pendingReviewCount, setPendingReviewCount] = useState(0);
 
   const handleLogout = useCallback(() => {
     localStorage.removeItem(AUTH_TOKEN_KEY);
@@ -70,6 +79,21 @@ const PipelineAppContent: React.FC<AppProps> = ({ isEmbedded = false }) => {
       .catch(() => handleLogout())
       .finally(() => setMeLoading(false));
   }, [token, apiBase, handleLogout]);
+
+  useEffect(() => {
+    if (!token || !user || isEmbedded) {
+      setPendingReviewCount(0);
+      return;
+    }
+    const loadCaps = () => {
+      getApprovalCapabilities({ apiBase, token })
+        .then(caps => setPendingReviewCount(caps.pending_review_count || 0))
+        .catch(() => setPendingReviewCount(0));
+    };
+    loadCaps();
+    window.addEventListener('pipeline:approval-updated', loadCaps);
+    return () => window.removeEventListener('pipeline:approval-updated', loadCaps);
+  }, [token, user, isEmbedded, apiBase]);
 
   if (meLoading) {
     return (
@@ -120,6 +144,7 @@ const PipelineAppContent: React.FC<AppProps> = ({ isEmbedded = false }) => {
         apiBase={apiBase}
         token={token}
         user={user}
+        pendingReviewCount={pendingReviewCount}
         onLogout={handleLogout}
       />
     </PipelineSchemeProvider>

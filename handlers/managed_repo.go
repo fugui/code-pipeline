@@ -46,34 +46,6 @@ func (h *Handlers) GetManagedGroups(c *gin.Context) {
 	c.JSON(http.StatusOK, groups)
 }
 
-// CreateManagedRepo 在系统内及远程创建被管代码仓
-func (h *Handlers) CreateManagedRepo(c *gin.Context) {
-	var req services.CreateManagedRepoInput
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request format"})
-		return
-	}
-
-	repo, err := h.svc.ManagedRepos.CreateRepo(
-		c.Request.Context(),
-		req,
-		getCurrentUserID(c),
-		prepareRequestHeaders(c),
-		extractCallerBearerToken(c),
-	)
-	if err != nil {
-		respondServiceError(c, err)
-		return
-	}
-
-	commonAudit.SetAuditContext(c, "managed_repo", "create", models.AuditLevelP1,
-		fmt.Sprintf("创建被管代码仓: %s (ID: %d)", repo.Name, repo.ID),
-		"managed_repository", strconv.FormatUint(uint64(repo.ID), 10), repo.Name,
-		nil, repo)
-
-	c.JSON(http.StatusCreated, repo)
-}
-
 // GetManagedRepos 获取被管代码仓列表 (默认排除归档和隐藏的仓库)
 func (h *Handlers) GetManagedRepos(c *gin.Context) {
 	filter := repositories.ManagedRepoListFilter{

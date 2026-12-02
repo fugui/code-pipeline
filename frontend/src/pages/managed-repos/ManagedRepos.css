@@ -1842,3 +1842,118 @@
   font-size: 13px;
   margin-bottom: 6px;
 }
+
+/* 架构元素强制绑定面板 */
+.code-mrepo-arch-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-primary-border);
+  background: var(--color-bg-surface);
+  margin-top: 4px;
+}
+
+.code-mrepo-arch-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.code-mrepo-arch-panel-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+.code-mrepo-arch-picker-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.code-mrepo-arch-empty {
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--color-border-primary);
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  text-align: center;
+}
+
+.code-mrepo-arch-selected-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.code-mrepo-arch-selected-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-primary);
+  background: var(--color-bg-muted);
+}
+
+.code-mrepo-arch-selected-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.code-mrepo-arch-selected-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.code-mrepo-arch-create-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.code-mrepo-arch-derived {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-muted);
+  font-size: 12px;
+}
+
+.code-mrepo-arch-derived-label {
+  color: var(--color-text-secondary);
+  font-weight: 600;
+}
+
+.code-mrepo-arch-derived-value {
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+.code-mrepo-sync-card--locked {
+  cursor: default;
+  border-color: var(--color-info-border);
+  background: var(--color-info-subtle);
+}
+
+.code-mrepo-sync-lock-icon {
+  color: var(--color-info);
+  flex-shrink: 0;
+}

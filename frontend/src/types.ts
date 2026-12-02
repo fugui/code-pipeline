@@ -224,6 +224,72 @@ export interface ManagedRepository {
   created_at: string
 }
 
+export interface ApprovalArchBindingItem {
+  element_id: number
+  subdirectory?: string
+  build_dir?: string
+  path_snapshot?: string
+  identifier?: string
+  name_cn?: string
+  type?: string
+  fd_code?: string
+}
+
+export interface ApprovalArchCreateSpec {
+  parent_id: number
+  parent_path_snapshot?: string
+  type: 'module' | 'group' | string
+  identifier: string
+  name_cn: string
+  name_en: string
+  fd_code?: string
+  subdirectory?: string
+  build_dir?: string
+  artifacts?: string
+  description?: string
+}
+
+export interface ArchTreeNodeOption {
+  id: number
+  identifier: string
+  name_cn: string
+  name_en: string
+  type: 'product' | 'subsystem' | 'group' | 'module' | string
+  parent_id: number | null
+  repo_id: number | null
+  fd_code?: string
+  subdirectory?: string
+  build_dir?: string
+  full_path: string
+  product_id?: number
+  subsystem_id?: number
+  pending_approval_id?: number
+}
+
+export interface ApprovalReviewer {
+  id: number
+  user_id: number
+  user?: User
+  approval_type: 'all' | 'repo_create' | 'protected_branch'
+  scope_type: 'global' | 'product' | 'subsystem' | 'managed_group'
+  scope_id: number
+  scope_name?: string
+  is_active: boolean
+  remark?: string
+  created_by?: number
+  creator?: User
+  created_at: string
+  updated_at: string
+}
+
+export interface ApprovalCapabilities {
+  is_reviewer: boolean
+  is_super_admin: boolean
+  can_manage_reviewers: boolean
+  pending_review_count: number
+  review_rules: ApprovalReviewer[]
+}
+
 export interface ManagedRepoApproval {
   id: number
   type: 'repo_create' | 'protected_branch' | 'batch_branch'
@@ -250,10 +316,20 @@ export interface ManagedRepoApproval {
   description?: string
   default_branch?: string
   sync_to_bench?: boolean
-  status: 'pending' | 'approved' | 'rejected'
+  arch_bind_mode?: 'existing' | 'create' | ''
+  arch_bindings?: ApprovalArchBindingItem[]
+  arch_create_spec?: ApprovalArchCreateSpec
+  bench_repo_id?: number
+  bound_arch_element_ids?: number[]
+  provision_status?: '' | 'running' | 'completed' | 'partial_failed'
+  provision_error?: string
+  status: 'pending' | 'approving' | 'approved' | 'rejected' | 'withdrawn'
   approver_id?: number
   approver?: User
   approval_comment?: string
+  can_review?: boolean
+  can_withdraw?: boolean
+  can_retry_provision?: boolean
   created_at: string
   updated_at: string
 }

@@ -1,4 +1,5 @@
 import type {
+  ArchTreeNodeOption,
   BranchAuditItem,
   ManagedDashboardStats,
   ManagedGroup,
@@ -99,6 +100,10 @@ export function listManagedRepos(
     search: params.search,
   });
   return request<ManagedRepository[]>(`/managed-repos${qs}`, { ...ctx });
+}
+
+export function getManagedRepoArchTree(ctx?: ApiContext): Promise<ArchTreeNodeOption[]> {
+  return request<ArchTreeNodeOption[]>('/managed-repos/arch-tree', { ...ctx });
 }
 
 export function getManagedDashboardStats(ctx?: ApiContext): Promise<ManagedDashboardStats> {

@@ -1,12 +1,37 @@
-import React, { useState, useEffect, useMemo } from 'react'
-import { Pagination, usePagination, Drawer, getDepartmentDisplayPath, useToast } from '@code/common'
-import { FileText, CheckCircle2, XCircle, Clock, RefreshCw, Server, GitBranch, Eye } from 'lucide-react'
-import { ManagedRepoApproval } from '../types'
-import { getErrorMessage, listManagedApprovals, reviewManagedApproval } from '../api'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { Drawer, Pagination, getDepartmentDisplayPath, useConfirm, usePagination, useToast } from '@code/common'
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  Eye,
+  FileText,
+  GitBranch,
+  Layers,
+  RefreshCw,
+  RotateCcw,
+  Server,
+  ShieldCheck,
+  Undo2,
+  XCircle,
+} from 'lucide-react'
+import type { ApprovalCapabilities, ManagedRepoApproval } from '../types'
+import {
+  getApprovalCapabilities,
+  getErrorMessage,
+  listManagedApprovals,
+  retryManagedApprovalProvision,
+  reviewManagedApproval,
+  withdrawManagedApproval,
+} from '../api'
+import { ReviewerConfigPanel } from './managed-approvals/ReviewerConfigPanel'
 import './ManagedApprovals.css'
 
-type ApprovalStatusFilter = 'pending' | 'approved' | 'rejected' | 'all'
-type ApprovalTypeFilter = 'repo_create' | 'protected_branch' | 'batch_branch' | 'all'
+type ApprovalStatusFilter = 'pending' | 'approved' | 'rejected' | 'withdrawn' | 'all'
+type ApprovalTypeFilter = 'repo_create' | 'protected_branch' | 'all'
+type ApprovalViewMode = 'pending_my_review' | 'mine' | 'all'
+type ActivePageTab = 'approvals' | 'reviewers'
 
 interface ManagedApprovalsProps {
   isAdmin?: boolean
@@ -14,28 +39,61 @@ interface ManagedApprovalsProps {
   token: string
 }
 
-export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ isAdmin = true, apiBase, token }) => {
+export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, token }) => {
   const { showToast } = useToast()
+  const confirmDialog = useConfirm()
+  const navigate = useNavigate()
+
+  const [activeTab, setActiveTab] = useState<ActivePageTab>('approvals')
+  const [capabilities, setCapabilities] = useState<ApprovalCapabilities | null>(null)
+  const [capsLoaded, setCapsLoaded] = useState(false)
+  const [viewMode, setViewMode] = useState<ApprovalViewMode>('mine')
 
   const [approvals, setApprovals] = useState<ManagedRepoApproval[]>([])
   const [statusFilter, setStatusFilter] = useState<ApprovalStatusFilter>('pending')
   const [typeFilter, setTypeFilter] = useState<ApprovalTypeFilter>('all')
   const [loading, setLoading] = useState(false)
 
-  // Pagination states
   const { page: currentPage, pageSize, setPage: setCurrentPage } = usePagination({ defaultPageSize: 25 })
 
-  // Consolidated modal state
   const [selectedApproval, setSelectedApproval] = useState<ManagedRepoApproval | null>(null)
   const [decisionAction, setDecisionAction] = useState<'approve' | 'reject' | null>(null)
   const [comment, setComment] = useState('')
   const [isProcessing, setIsProcessing] = useState(false)
 
-  const fetchApprovals = async () => {
+  const notifySidebarBadgeRefresh = useCallback(() => {
+    window.dispatchEvent(new CustomEvent('pipeline:approval-updated'))
+  }, [])
+
+  const fetchCapabilities = useCallback(
+    async (applyDefaultView = false) => {
+      try {
+        const caps = await getApprovalCapabilities({ apiBase, token })
+        setCapabilities(caps)
+        if (applyDefaultView) {
+          if (caps.is_reviewer) {
+            setViewMode('pending_my_review')
+          } else if (caps.can_manage_reviewers) {
+            setViewMode('all')
+          } else {
+            setViewMode('mine')
+          }
+        }
+      } catch (err) {
+        console.error('Failed to fetch approval capabilities:', err)
+      } finally {
+        setCapsLoaded(true)
+      }
+    },
+    [apiBase, token],
+  )
+
+  const fetchApprovals = useCallback(async () => {
     setLoading(true)
     try {
+      const effectiveStatus = viewMode === 'pending_my_review' ? 'pending' : statusFilter
       const data = await listManagedApprovals(
-        { status: statusFilter, type: typeFilter },
+        { status: effectiveStatus, type: typeFilter, view: viewMode },
         { apiBase, token },
       )
       setApprovals(Array.isArray(data) ? data : [])
@@ -44,14 +102,18 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ isAdmin = tr
     } finally {
       setLoading(false)
     }
-  }
+  }, [apiBase, token, statusFilter, typeFilter, viewMode])
 
   useEffect(() => {
+    fetchCapabilities(true)
+  }, [fetchCapabilities])
+
+  useEffect(() => {
+    if (!capsLoaded) return
     setCurrentPage(1)
     fetchApprovals()
-  }, [apiBase, token, statusFilter, typeFilter])
+  }, [capsLoaded, fetchApprovals, setCurrentPage])
 
-  // Pagination slice
   const paginatedApprovals = useMemo(() => {
     const start = (currentPage - 1) * pageSize
     return approvals.slice(start, start + pageSize)
@@ -79,10 +141,16 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ isAdmin = tr
 
     setIsProcessing(true)
     try {
-      await reviewManagedApproval(selectedApproval.id, targetAction, comment.trim(), { apiBase, token })
-      showToast(targetAction === 'approve' ? '已核准通过，自动触发物理创建' : '已成功驳回申请单', 'success')
-      closeModal()
-      fetchApprovals()
+      const updated = await reviewManagedApproval(selectedApproval.id, targetAction, comment.trim(), { apiBase, token })
+      if (targetAction === 'approve' && updated.provision_status === 'partial_failed') {
+        showToast('代码仓已创建，但同步至 CodeBench 或绑定架构元素失败，请在详情中点击重试补偿', 'warning')
+        setSelectedApproval(updated)
+      } else {
+        showToast(targetAction === 'approve' ? '已核准通过，自动完成物理创建与架构绑定' : '已成功驳回申请单', 'success')
+        closeModal()
+      }
+      await Promise.all([fetchApprovals(), fetchCapabilities(false)])
+      notifySidebarBadgeRefresh()
     } catch (err) {
       showToast(`操作失败: ${getErrorMessage(err, '未知错误')}`, 'error')
     } finally {
@@ -90,190 +158,332 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ isAdmin = tr
     }
   }
 
+  const handleWithdraw = async (app: ManagedRepoApproval) => {
+    const ok = await confirmDialog({
+      title: '撤回审批申请',
+      content: `确定要撤回审批单 #${app.id}（${app.repo_name || app.target_branch || ''}）吗？撤回后将释放所占用的架构元素与仓库名称。`,
+      type: 'warning',
+      confirmText: '确认撤回',
+    })
+    if (!ok) return
+
+    setIsProcessing(true)
+    try {
+      await withdrawManagedApproval(app.id, { apiBase, token })
+      showToast('已撤回审批申请，架构元素占位已释放', 'success')
+      closeModal()
+      await Promise.all([fetchApprovals(), fetchCapabilities(false)])
+      notifySidebarBadgeRefresh()
+    } catch (err) {
+      showToast(`撤回失败: ${getErrorMessage(err)}`, 'error')
+    } finally {
+      setIsProcessing(false)
+    }
+  }
+
+  const handleRetryProvision = async (app: ManagedRepoApproval) => {
+    setIsProcessing(true)
+    try {
+      const updated = await retryManagedApprovalProvision(app.id, { apiBase, token })
+      showToast('重试同步与架构元素绑定成功！', 'success')
+      setSelectedApproval(updated)
+      await fetchApprovals()
+    } catch (err) {
+      showToast(`重试同步失败: ${getErrorMessage(err)}`, 'error')
+    } finally {
+      setIsProcessing(false)
+    }
+  }
+
+  const handleResubmit = (app: ManagedRepoApproval) => {
+    closeModal()
+    navigate('/managed-repos/hub', {
+      state: { resubmitApproval: app },
+    })
+  }
+
+  const renderArchSummaryBadges = (app: ManagedRepoApproval) => {
+    if (app.type !== 'repo_create') return null
+    if (app.arch_bind_mode === 'existing' && Array.isArray(app.arch_bindings) && app.arch_bindings.length > 0) {
+      return (
+        <span className="badge code-approvals-pill code-approvals-pill--arch">
+          <Layers size={11} /> 绑定 {app.arch_bindings.length} 个架构元素
+        </span>
+      )
+    }
+    if (app.arch_bind_mode === 'create' && app.arch_create_spec) {
+      return (
+        <span className="badge code-approvals-pill code-approvals-pill--arch">
+          <Layers size={11} /> 申报新建: {app.arch_create_spec.identifier}
+        </span>
+      )
+    }
+    return null
+  }
+
   return (
     <div className="code-approvals">
       {/* Header Banner */}
       <div className="glass-card code-approvals-card">
-        <div className="code-approvals-header">
-          <div className="code-approvals-header-icon">
-            <FileText size={22} />
+        <div className="code-approvals-header-row">
+          <div className="code-approvals-header">
+            <div className="code-approvals-header-icon">
+              <FileText size={22} />
+            </div>
+            <div>
+              <h2 className="code-approvals-title">审批管理中心</h2>
+              <p className="code-approvals-subtitle">
+                采用独立审核人名单与架构元素强制绑定机制。审核通过后自动触发远程建仓、CodeBench 台账纳管与架构元素原子绑定。
+              </p>
+            </div>
           </div>
-          <div>
-            <h2 className="code-approvals-title">审批管理中心</h2>
-            <p className="code-approvals-subtitle">
-              提供代码仓与保护分支双轨审批机制。普通用户提单、管理员核准通过后自动触发后端远程建仓/建分支与 Webhook 注册。
-            </p>
-          </div>
+
+          {capabilities?.can_manage_reviewers && (
+            <div className="code-approvals-top-tabs">
+              <button
+                type="button"
+                onClick={() => setActiveTab('approvals')}
+                className={`btn btn-small ${activeTab === 'approvals' ? 'btn-primary' : 'btn-secondary'}`}
+              >
+                <FileText size={14} /> 审批单据
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('reviewers')}
+                className={`btn btn-small ${activeTab === 'reviewers' ? 'btn-primary' : 'btn-secondary'}`}
+              >
+                <ShieldCheck size={14} /> 审核人员配置
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Filter & List Card */}
-      <div className="glass-card code-approvals-card">
-        <div className="code-approvals-toolbar">
-          <div className="code-approvals-filters">
-            <span className="code-approvals-filter-label">单据状态:</span>
-            <select
-              className="input code-approvals-select--status"
-              value={statusFilter}
-              onChange={e => setStatusFilter(e.target.value as ApprovalStatusFilter)}
-            >
-              <option value="pending">待审批 (Pending)</option>
-              <option value="approved">已通过 (Approved)</option>
-              <option value="rejected">已驳回 (Rejected)</option>
-              <option value="all">全部状态</option>
-            </select>
+      {activeTab === 'reviewers' && capabilities?.can_manage_reviewers ? (
+        <ReviewerConfigPanel
+          apiBase={apiBase}
+          token={token}
+          onChanged={() => {
+            fetchCapabilities(false)
+            notifySidebarBadgeRefresh()
+          }}
+        />
+      ) : (
+        <div className="glass-card code-approvals-card">
+          <div className="code-approvals-toolbar">
+            <div className="code-approvals-filters">
+              <div className="code-approvals-view-tabs">
+                {capabilities?.is_reviewer && (
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('pending_my_review')}
+                    className={`btn btn-small ${viewMode === 'pending_my_review' ? 'btn-primary' : 'btn-secondary'}`}
+                  >
+                    待我审批
+                    {capabilities.pending_review_count > 0 && (
+                      <span className="code-approvals-count-pill">{capabilities.pending_review_count}</span>
+                    )}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setViewMode('mine')}
+                  className={`btn btn-small ${viewMode === 'mine' ? 'btn-primary' : 'btn-secondary'}`}
+                >
+                  我的申请
+                </button>
+                {(capabilities?.is_reviewer || capabilities?.can_manage_reviewers) && (
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('all')}
+                    className={`btn btn-small ${viewMode === 'all' ? 'btn-primary' : 'btn-secondary'}`}
+                  >
+                    全部单据
+                  </button>
+                )}
+              </div>
 
-            <span className="code-approvals-filter-label code-approvals-filter-label--spaced">类型:</span>
-            <select
-              className="input code-approvals-select--type"
-              value={typeFilter}
-              onChange={e => setTypeFilter(e.target.value as ApprovalTypeFilter)}
-            >
-              <option value="all">全部类型</option>
-              <option value="repo_create">新建代码仓申请</option>
-              <option value="protected_branch">保护分支申请</option>
-            </select>
-          </div>
+              {viewMode !== 'pending_my_review' && (
+                <>
+                  <span className="code-approvals-filter-label code-approvals-filter-label--spaced">单据状态:</span>
+                  <select
+                    className="input code-approvals-select--status"
+                    value={statusFilter}
+                    onChange={e => setStatusFilter(e.target.value as ApprovalStatusFilter)}
+                  >
+                    <option value="pending">待审批 (Pending)</option>
+                    <option value="approved">已通过 (Approved)</option>
+                    <option value="rejected">已驳回 (Rejected)</option>
+                    <option value="withdrawn">已撤回 (Withdrawn)</option>
+                    <option value="all">全部状态</option>
+                  </select>
+                </>
+              )}
 
-          <button onClick={fetchApprovals} className="btn btn-secondary btn-small code-approvals-refresh-btn">
-            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> 刷新
-          </button>
-        </div>
-
-        {/* Approvals Table */}
-        {approvals.length === 0 ? (
-          <div className="code-approvals-empty">
-            <FileText size={32} className="code-approvals-empty-icon" />
-            <p className="code-approvals-empty-text">暂无相关审批单据记录</p>
-          </div>
-        ) : (
-          <>
-            <div className="code-approvals-table-wrap">
-              <table className="table code-approvals-table">
-                <thead>
-                  <tr>
-                    <th>单据 ID</th>
-                    <th>类型</th>
-                    <th>目标名称 / 描述</th>
-                    <th>申请人</th>
-                    <th>申请原因</th>
-                    <th>状态</th>
-                    <th>申请时间</th>
-                    <th className="code-approvals-th--right">操作</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {paginatedApprovals.map(app => (
-                    <tr key={app.id}>
-                      <td className="code-approvals-id">#{app.id}</td>
-                      <td>
-                        {app.type === 'repo_create' ? (
-                          <span className="badge badge-info code-approvals-badge--inline">
-                            <Server size={12} /> 新建代码仓
-                          </span>
-                        ) : (
-                          <span className="badge badge-warning code-approvals-badge--inline">
-                            <GitBranch size={12} /> 保护分支
-                          </span>
-                        )}
-                      </td>
-                      <td>
-                        <div className="code-approvals-target-row">
-                          <span>{app.type === 'repo_create' ? app.repo_name : `${app.repo?.name || '仓库'} (${app.target_branch})`}</span>
-                          {app.type === 'repo_create' && (app.default_branch || app.target_branch) && (
-                            <span className="badge code-approvals-pill code-approvals-pill--branch">
-                              默认分支: {app.default_branch || app.target_branch || 'master'}
-                            </span>
-                          )}
-                          {app.type === 'repo_create' && (
-                            <span
-                              className={`code-badge code-approvals-badge--sm ${app.sync_to_bench !== false ? 'code-badge--success' : 'code-badge--muted'}`}
-                            >
-                              {app.sync_to_bench !== false ? '自动纳管 Bench' : '仅本地管控'}
-                            </span>
-                          )}
-                          {app.language && (
-                            <span className="badge code-approvals-pill code-approvals-pill--lang">
-                              {app.language}
-                            </span>
-                          )}
-                          {app.machine_type && app.machine_type.split(',').map((item, idx) => {
-                            const trimmed = item.trim()
-                            if (!trimmed) return null
-                            return (
-                              <span key={idx} className="badge code-approvals-pill code-approvals-pill--machine">
-                                {trimmed}
-                              </span>
-                            )
-                          })}
-                        </div>
-                        {app.group && (
-                          <div className="code-approvals-subtext code-approvals-subtext--mt">
-                            归属组: {app.group.full_path} {app.owner ? ` | 责任人: ${app.owner.name || app.owner.username}${app.owner.username ? ` (工号: ${app.owner.username})` : ''}` : ''}
-                          </div>
-                        )}
-                      </td>
-                      <td>
-                        <div>{app.applicant?.name || `User #${app.applicant_id}`}</div>
-                        <div className="code-approvals-subtext">
-                          {app.applicant?.username ? `工号: ${app.applicant.username}` : `ID: #${app.applicant_id}`}
-                        </div>
-                      </td>
-                      <td className="code-approvals-reason-cell" title={app.reason}>
-                        {app.reason || '-'}
-                      </td>
-                      <td>
-                        {app.status === 'pending' && (
-                          <span className="badge badge-warning code-approvals-badge--inline">
-                            <Clock size={12} /> 待审批
-                          </span>
-                        )}
-                        {app.status === 'approved' && (
-                          <span className="badge badge-success code-approvals-badge--inline">
-                            <CheckCircle2 size={12} /> 已通过
-                          </span>
-                        )}
-                        {app.status === 'rejected' && (
-                          <span className="badge badge-danger code-approvals-badge--inline">
-                            <XCircle size={12} /> 已驳回
-                          </span>
-                        )}
-                        {app.approval_comment && (
-                          <div className="code-approvals-subtext code-approvals-subtext--mt" title={app.approval_comment}>
-                            意见: {app.approval_comment}
-                          </div>
-                        )}
-                      </td>
-                      <td className="code-approvals-time-cell">
-                        {new Date(app.created_at).toLocaleString('zh-CN', { hour12: false })}
-                      </td>
-                      <td className="code-approvals-td--right">
-                        <div className="code-approvals-row-actions">
-                          <button
-                            onClick={() => openDrawer(app)}
-                            className="btn btn-primary btn-small code-approvals-view-btn"
-                          >
-                            <Eye size={14} /> 查看 / 审批
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              <span className="code-approvals-filter-label code-approvals-filter-label--spaced">类型:</span>
+              <select
+                className="input code-approvals-select--type"
+                value={typeFilter}
+                onChange={e => setTypeFilter(e.target.value as ApprovalTypeFilter)}
+              >
+                <option value="all">全部类型</option>
+                <option value="repo_create">新建代码仓申请</option>
+                <option value="protected_branch">保护分支申请</option>
+              </select>
             </div>
 
-            {/* Pagination Controls */}
-            {approvals.length > 0 && (
-              <div className="code-approvals-pagination">
-                <Pagination totalItems={approvals.length} defaultPageSize={25} />
-              </div>
-            )}
-          </>
-        )}
-      </div>
+            <button type="button" onClick={fetchApprovals} className="btn btn-secondary btn-small code-approvals-refresh-btn">
+              <RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> 刷新
+            </button>
+          </div>
 
-      {/* Unified Right Drawer (768px Width, Balanced Vertical Layout & Larger Fonts) */}
+          {approvals.length === 0 ? (
+            <div className="code-approvals-empty">
+              <FileText size={32} className="code-approvals-empty-icon" />
+              <p className="code-approvals-empty-text">暂无相关审批单据记录</p>
+            </div>
+          ) : (
+            <>
+              <div className="code-approvals-table-wrap">
+                <table className="table code-approvals-table">
+                  <thead>
+                    <tr>
+                      <th>单据 ID</th>
+                      <th>类型</th>
+                      <th>目标名称 / 架构绑定</th>
+                      <th>申请人</th>
+                      <th>申请原因</th>
+                      <th>状态</th>
+                      <th>申请时间</th>
+                      <th className="code-approvals-th--right">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {paginatedApprovals.map(app => (
+                      <tr key={app.id}>
+                        <td className="code-approvals-id">#{app.id}</td>
+                        <td>
+                          {app.type === 'repo_create' ? (
+                            <span className="badge badge-info code-approvals-badge--inline">
+                              <Server size={12} /> 新建代码仓
+                            </span>
+                          ) : (
+                            <span className="badge badge-warning code-approvals-badge--inline">
+                              <GitBranch size={12} /> 保护分支
+                            </span>
+                          )}
+                        </td>
+                        <td>
+                          <div className="code-approvals-target-row">
+                            <span>{app.type === 'repo_create' ? app.repo_name : `${app.repo?.name || app.repo_name || '仓库'} (${app.target_branch})`}</span>
+                            {app.type === 'repo_create' && (app.default_branch || app.target_branch) && (
+                              <span className="badge code-approvals-pill code-approvals-pill--branch">
+                                默认分支: {app.default_branch || app.target_branch || 'master'}
+                              </span>
+                            )}
+                            {renderArchSummaryBadges(app)}
+                            {app.language && (
+                              <span className="badge code-approvals-pill code-approvals-pill--lang">
+                                {app.language}
+                              </span>
+                            )}
+                            {app.machine_type && app.machine_type.split(',').map((item, idx) => {
+                              const trimmed = item.trim()
+                              if (!trimmed) return null
+                              return (
+                                <span key={idx} className="badge code-approvals-pill code-approvals-pill--machine">
+                                  {trimmed}
+                                </span>
+                              )
+                            })}
+                          </div>
+                          {(app.group || app.subsystem) && (
+                            <div className="code-approvals-subtext code-approvals-subtext--mt">
+                              {app.group ? `归属组: ${app.group.full_path}` : ''}
+                              {app.subsystem ? `${app.group ? ' | ' : ''}子系统: ${app.subsystem.name_cn || app.subsystem.name || app.subsystem.identifier}` : ''}
+                              {app.owner ? ` | 责任人: ${app.owner.name || app.owner.username}` : ''}
+                            </div>
+                          )}
+                        </td>
+                        <td>
+                          <div>{app.applicant?.name || `User #${app.applicant_id}`}</div>
+                          <div className="code-approvals-subtext">
+                            {app.applicant?.username ? `工号: ${app.applicant.username}` : `ID: #${app.applicant_id}`}
+                          </div>
+                        </td>
+                        <td className="code-approvals-reason-cell" title={app.reason}>
+                          {app.reason || '-'}
+                        </td>
+                        <td>
+                          <div className="code-approvals-status-col">
+                            {app.status === 'pending' && (
+                              <span className="badge badge-warning code-approvals-badge--inline">
+                                <Clock size={12} /> 待审批
+                              </span>
+                            )}
+                            {app.status === 'approving' && (
+                              <span className="badge badge-info code-approvals-badge--inline">
+                                <RefreshCw size={12} className="animate-spin" /> 落地中
+                              </span>
+                            )}
+                            {app.status === 'approved' && (
+                              <span className="badge badge-success code-approvals-badge--inline">
+                                <CheckCircle2 size={12} /> 已通过
+                              </span>
+                            )}
+                            {app.status === 'rejected' && (
+                              <span className="badge badge-danger code-approvals-badge--inline">
+                                <XCircle size={12} /> 已驳回
+                              </span>
+                            )}
+                            {app.status === 'withdrawn' && (
+                              <span className="badge code-approvals-pill code-approvals-pill--muted">
+                                <Undo2 size={12} /> 已撤回
+                              </span>
+                            )}
+                            {app.provision_status === 'partial_failed' && (
+                              <span className="badge badge-danger code-approvals-badge--inline">
+                                <AlertTriangle size={12} /> 同步/绑定失败
+                              </span>
+                            )}
+                          </div>
+                          {app.approval_comment && (
+                            <div className="code-approvals-subtext code-approvals-subtext--mt" title={app.approval_comment}>
+                              意见: {app.approval_comment}
+                            </div>
+                          )}
+                        </td>
+                        <td className="code-approvals-time-cell">
+                          {new Date(app.created_at).toLocaleString('zh-CN', { hour12: false })}
+                        </td>
+                        <td className="code-approvals-td--right">
+                          <div className="code-approvals-row-actions">
+                            <button
+                              type="button"
+                              onClick={() => openDrawer(app)}
+                              className="btn btn-primary btn-small code-approvals-view-btn"
+                            >
+                              <Eye size={14} /> {app.can_review ? '审批' : '查看'}
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {approvals.length > 0 && (
+                <div className="code-approvals-pagination">
+                  <Pagination totalItems={approvals.length} defaultPageSize={25} />
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Unified Right Drawer */}
       <Drawer
         open={!!selectedApproval}
         onClose={closeModal}
@@ -296,14 +506,13 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ isAdmin = tr
             {selectedApproval.status === 'pending' && <span className="badge badge-warning code-approvals-drawer-badge">待审批</span>}
             {selectedApproval.status === 'approved' && <span className="badge badge-success code-approvals-drawer-badge">已通过</span>}
             {selectedApproval.status === 'rejected' && <span className="badge badge-danger code-approvals-drawer-badge">已驳回</span>}
+            {selectedApproval.status === 'withdrawn' && <span className="badge code-approvals-pill code-approvals-pill--muted">已撤回</span>}
           </div>
         ) : undefined}
       >
         {selectedApproval && (
           <>
-            {/* Grid Layout Section 1: 核心元数据 (顺次：组 -> 名称 -> 分支) & 人员 */}
             <div className="code-approvals-meta-grid">
-              {/* 核心参数 (严格按【组 ➔ 名称 ➔ 分支】从上到下排列) */}
               <div className="code-approvals-panel">
                 <div className="code-approvals-panel-heading">
                   {selectedApproval.type === 'repo_create' ? '代码仓核心元数据' : '分支与仓库配置'}
@@ -311,56 +520,43 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ isAdmin = tr
 
                 {selectedApproval.type === 'repo_create' ? (
                   <>
-                    {/* 1. 归属代码组 */}
                     <div className="code-approvals-kv">
                       <span className="code-approvals-kv-label">1. 归属代码组:</span>
                       <span className="code-approvals-kv-value">{selectedApproval.group?.full_path || '-'}</span>
                     </div>
-
-                    {/* 2. 拟建代码仓名称 */}
                     <div className="code-approvals-kv">
                       <span className="code-approvals-kv-label">2. 代码仓名称:</span>
                       <span className="code-approvals-kv-repo">{selectedApproval.repo_name}</span>
                     </div>
-
-                    {/* 3. 默认主分支 */}
                     <div className="code-approvals-kv">
                       <span className="code-approvals-kv-label">3. 默认主分支:</span>
                       <span className="code-approvals-kv-tag code-approvals-kv-tag--branch">
                         {selectedApproval.default_branch || selectedApproval.target_branch || 'master'}
                       </span>
                     </div>
-
-                    {/* 4. 同步纳管策略 */}
                     <div className="code-approvals-kv">
-                      <span className="code-approvals-kv-label">4. 同步纳管至 CodeBench:</span>
-                      <span className={`code-badge ${selectedApproval.sync_to_bench !== false ? 'code-badge--success' : 'code-badge--muted'}`}>
-                        {selectedApproval.sync_to_bench !== false ? '核准后自动同步纳管' : '暂不纳管（仅本地管控）'}
+                      <span className="code-approvals-kv-label">4. 同步纳管策略:</span>
+                      <span className="code-badge code-badge--success">
+                        强制同步至 CodeBench 并绑定架构元素
                       </span>
                     </div>
                   </>
                 ) : (
                   <>
-                    {/* 1. 归属代码组 */}
                     <div className="code-approvals-kv">
                       <span className="code-approvals-kv-label">1. 归属代码组:</span>
                       <span className="code-approvals-kv-value">{selectedApproval.group?.full_path || '-'}</span>
                     </div>
-
-                    {/* 2. 目标代码仓名称 */}
                     <div className="code-approvals-kv">
                       <span className="code-approvals-kv-label">2. 目标代码仓:</span>
-                      <span className="code-approvals-kv-repo">{selectedApproval.repo?.name || '代码仓'}</span>
+                      <span className="code-approvals-kv-repo">{selectedApproval.repo?.name || selectedApproval.repo_name || '代码仓'}</span>
                     </div>
-
-                    {/* 3. 目标保护分支 & 基准来源分支 */}
                     <div className="code-approvals-kv">
                       <span className="code-approvals-kv-label">3. 目标保护分支:</span>
                       <span className="code-approvals-kv-tag code-approvals-kv-tag--branch">
                         {selectedApproval.target_branch}
                       </span>
                     </div>
-
                     <div className="code-approvals-kv">
                       <span className="code-approvals-kv-label">   来源基准分支:</span>
                       <span className="code-approvals-kv-tag code-approvals-kv-tag--base">
@@ -371,10 +567,9 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ isAdmin = tr
                 )}
               </div>
 
-              {/* 人员与组织架构 (工号标识展示) */}
               <div className="code-approvals-panel">
                 <div className="code-approvals-panel-heading">
-                  申请人及责任人 (员工工号)
+                  申请人、责任人及归属组织
                 </div>
 
                 <div className="code-approvals-kv--top">
@@ -402,6 +597,18 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ isAdmin = tr
                   </div>
                 )}
 
+                {selectedApproval.subsystem && (
+                  <div className="code-approvals-kv--top">
+                    <span className="code-approvals-kv-label">归属子系统:</span>
+                    <span>
+                      {selectedApproval.subsystem.parent
+                        ? `${selectedApproval.subsystem.parent.name_cn || selectedApproval.subsystem.parent.name} / `
+                        : ''}
+                      {selectedApproval.subsystem.name_cn || selectedApproval.subsystem.name || selectedApproval.subsystem.identifier}
+                    </span>
+                  </div>
+                )}
+
                 <div className="code-approvals-kv--top">
                   <span className="code-approvals-kv-label">提交申请时间:</span>
                   <span>{new Date(selectedApproval.created_at).toLocaleString('zh-CN', { hour12: false })}</span>
@@ -409,7 +616,117 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ isAdmin = tr
               </div>
             </div>
 
-            {/* Section 2: 拓展配置 (编程语言、编译机型、仓库标签整行) */}
+            {/* 架构元素绑定信息面板 */}
+            {selectedApproval.type === 'repo_create' && (
+              <div className="code-approvals-panel">
+                <div className="code-approvals-panel-heading code-approvals-panel-heading--tight">
+                  架构元素绑定信息
+                </div>
+                {selectedApproval.arch_bind_mode === 'existing' && Array.isArray(selectedApproval.arch_bindings) ? (
+                  <div className="code-approvals-arch-list">
+                    {selectedApproval.arch_bindings.map((b, idx) => (
+                      <div key={`${b.element_id}-${idx}`} className="code-approvals-arch-item">
+                        <div className="code-approvals-arch-item-title">
+                          <span>{b.path_snapshot || `节点 #${b.element_id}`}</span>
+                          {b.identifier && (
+                            <span className="code-approvals-pill code-approvals-pill--arch">{b.identifier}</span>
+                          )}
+                          {b.type && (
+                            <span className="code-approvals-pill code-approvals-pill--branch">
+                              {b.type === 'group' ? '功能组' : '功能模块'}
+                            </span>
+                          )}
+                        </div>
+                        {(b.subdirectory || b.build_dir) && (
+                          <div className="code-approvals-subtext">
+                            {b.subdirectory ? `子目录: ${b.subdirectory}` : ''}
+                            {b.subdirectory && b.build_dir ? ' | ' : ''}
+                            {b.build_dir ? `构建目录: ${b.build_dir}` : ''}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ) : selectedApproval.arch_bind_mode === 'create' && selectedApproval.arch_create_spec ? (
+                  <div className="code-approvals-arch-item">
+                    <div className="code-approvals-arch-item-title">
+                      <span>
+                        {selectedApproval.arch_create_spec.parent_path_snapshot
+                          ? `${selectedApproval.arch_create_spec.parent_path_snapshot} / `
+                          : ''}
+                        {selectedApproval.arch_create_spec.name_cn} ({selectedApproval.arch_create_spec.name_en})
+                      </span>
+                      <span className="code-approvals-pill code-approvals-pill--arch">
+                        同步新建: {selectedApproval.arch_create_spec.identifier}
+                      </span>
+                      {selectedApproval.arch_create_spec.fd_code && (
+                        <span className="code-approvals-pill code-approvals-pill--branch">
+                          {selectedApproval.arch_create_spec.fd_code}
+                        </span>
+                      )}
+                    </div>
+                    {(selectedApproval.arch_create_spec.subdirectory || selectedApproval.arch_create_spec.build_dir) && (
+                      <div className="code-approvals-subtext">
+                        {selectedApproval.arch_create_spec.subdirectory
+                          ? `子目录: ${selectedApproval.arch_create_spec.subdirectory}`
+                          : ''}
+                        {selectedApproval.arch_create_spec.subdirectory && selectedApproval.arch_create_spec.build_dir
+                          ? ' | '
+                          : ''}
+                        {selectedApproval.arch_create_spec.build_dir
+                          ? `构建目录: ${selectedApproval.arch_create_spec.build_dir}`
+                          : ''}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="code-approvals-subtext">历史单据（未登记架构元素绑定明细）</div>
+                )}
+
+                {selectedApproval.status === 'approved' && (
+                  <div className="code-approvals-provision-box">
+                    <div className="code-approvals-provision-row">
+                      <span>落地状态:</span>
+                      {selectedApproval.provision_status === 'partial_failed' ? (
+                        <span className="badge badge-danger code-approvals-badge--inline">
+                          <AlertTriangle size={12} /> 仓库已建，CodeBench 同步/绑定失败
+                        </span>
+                      ) : (
+                        <span className="badge badge-success code-approvals-badge--inline">
+                          <CheckCircle2 size={12} /> 已完成远端建仓与架构绑定
+                        </span>
+                      )}
+                      {selectedApproval.bench_repo_id && (
+                        <span className="code-approvals-subtext">
+                          CodeBench 仓库 #{selectedApproval.bench_repo_id}
+                        </span>
+                      )}
+                    </div>
+
+                    {selectedApproval.provision_error && (
+                      <div className="code-approvals-provision-error">
+                        失败详情: {selectedApproval.provision_error}
+                      </div>
+                    )}
+
+                    {selectedApproval.can_retry_provision && (
+                      <div className="code-approvals-provision-actions">
+                        <button
+                          type="button"
+                          disabled={isProcessing}
+                          onClick={() => handleRetryProvision(selectedApproval)}
+                          className="btn btn-primary btn-small"
+                        >
+                          <RotateCcw size={13} /> {isProcessing ? '正在重试...' : '重试同步与架构绑定'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* 拓展配置 */}
             {selectedApproval.type === 'repo_create' && (selectedApproval.language || selectedApproval.machine_type || selectedApproval.tags) && (
               <div className="code-approvals-panel">
                 <div className="code-approvals-panel-heading code-approvals-panel-heading--tight">
@@ -430,7 +747,6 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ isAdmin = tr
                     </span>
                   </div>
 
-                  {/* 仓库标签：跨全列整行布局 */}
                   <div className="code-approvals-kv code-approvals-ext-tags">
                     <span className="code-approvals-kv-label">仓库标签:</span>
                     <span className="code-approvals-kv-value">
@@ -441,7 +757,7 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ isAdmin = tr
               </div>
             )}
 
-            {/* Section 3: 申请原因说明 (透明通透底色 & 弹性填充剩余空间) */}
+            {/* 申请原因说明 */}
             <div className="code-approvals-panel code-approvals-reason-panel">
               <div className="code-approvals-panel-heading code-approvals-panel-heading--mb">
                 申请原因说明
@@ -451,7 +767,7 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ isAdmin = tr
               </div>
             </div>
 
-            {/* Section 4: 历史处理记录 */}
+            {/* 历史处理记录 */}
             {(selectedApproval.approver || selectedApproval.approval_comment || selectedApproval.status !== 'pending') && (
               <div className="code-approvals-panel code-approvals-history-panel">
                 <div className="code-approvals-panel-heading code-approvals-panel-heading--sm">
@@ -477,8 +793,36 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ isAdmin = tr
               </div>
             )}
 
-            {/* Section 5: 在线审批决议控制台 (支持亮色/暗色双主题高对比度显示) */}
-            {isAdmin && selectedApproval.status === 'pending' && (
+            {/* 申请人撤回 / 重提动作条 */}
+            {(selectedApproval.can_withdraw ||
+              ((selectedApproval.status === 'rejected' || selectedApproval.status === 'withdrawn') &&
+                selectedApproval.type === 'repo_create')) && (
+              <div className="code-approvals-applicant-actions">
+                {selectedApproval.can_withdraw && (
+                  <button
+                    type="button"
+                    disabled={isProcessing}
+                    onClick={() => handleWithdraw(selectedApproval)}
+                    className="btn btn-danger btn-small"
+                  >
+                    <Undo2 size={14} /> 撤回申请
+                  </button>
+                )}
+                {(selectedApproval.status === 'rejected' || selectedApproval.status === 'withdrawn') &&
+                  selectedApproval.type === 'repo_create' && (
+                    <button
+                      type="button"
+                      onClick={() => handleResubmit(selectedApproval)}
+                      className="btn btn-primary btn-small"
+                    >
+                      <RotateCcw size={14} /> 基于此单修改重提
+                    </button>
+                  )}
+              </div>
+            )}
+
+            {/* 在线审批决议控制台：仅当后端判定当前用户拥有该单审核权时展示 */}
+            {selectedApproval.can_review ? (
               <div className="code-approvals-decision-panel">
                 <div className="code-approvals-decision-header">
                   <span className="code-approvals-decision-title">
@@ -491,13 +835,11 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ isAdmin = tr
                         : 'code-approvals-decision-hint--prompt'
                     }`}
                   >
-                    {decisionAction === 'approve' ? '已点选：核准通过' : decisionAction === 'reject' ? '已点选：驳回申请' : '👉 请点击下方单选框选择决议动作'}
+                    {decisionAction === 'approve' ? '已点选：核准通过' : decisionAction === 'reject' ? '已点选：驳回申请' : '请点击下方单选框选择决议动作'}
                   </span>
                 </div>
 
-                {/* 决议动作 Radio 单选选项卡片 (完美兼容 Light / Dark 主题) */}
                 <div className="code-approvals-radio-row">
-                  {/* 单选框 1: 核准通过 */}
                   <label
                     onClick={() => setDecisionAction('approve')}
                     className={`code-approvals-radio-card ${
@@ -505,9 +847,7 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ isAdmin = tr
                     }`}
                   >
                     <div className="code-approvals-radio-circle">
-                      {decisionAction === 'approve' && (
-                        <div className="code-approvals-radio-dot" />
-                      )}
+                      {decisionAction === 'approve' && <div className="code-approvals-radio-dot" />}
                     </div>
                     <input
                       type="radio"
@@ -522,7 +862,6 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ isAdmin = tr
                     </div>
                   </label>
 
-                  {/* 单选框 2: 驳回申请 */}
                   <label
                     onClick={() => setDecisionAction('reject')}
                     className={`code-approvals-radio-card ${
@@ -530,9 +869,7 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ isAdmin = tr
                     }`}
                   >
                     <div className="code-approvals-radio-circle">
-                      {decisionAction === 'reject' && (
-                        <div className="code-approvals-radio-dot" />
-                      )}
+                      {decisionAction === 'reject' && <div className="code-approvals-radio-dot" />}
                     </div>
                     <input
                       type="radio"
@@ -548,7 +885,6 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ isAdmin = tr
                   </label>
                 </div>
 
-                {/* 审批意见文本框 & 严格按需可用的提交按钮 */}
                 <div className="code-approvals-comment-area">
                   <textarea
                     className="input code-approvals-textarea"
@@ -569,6 +905,7 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ isAdmin = tr
                     )}
 
                     <button
+                      type="button"
                       onClick={() => decisionAction && handleActionSubmit(decisionAction)}
                       disabled={!decisionAction || isProcessing || (decisionAction === 'reject' && !comment.trim())}
                       className={`btn ${
@@ -590,6 +927,17 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ isAdmin = tr
                   </div>
                 </div>
               </div>
+            ) : (
+              selectedApproval.status === 'pending' && (
+                <div className="code-approvals-readonly-notice">
+                  <ShieldCheck size={15} />
+                  <span>
+                    {selectedApproval.can_withdraw
+                      ? '本人提交的申请单不允许自审，请等待具备对应作用域的审核人员处理。'
+                      : '当前账号不在该审批单的独立审核人员名单或审核作用域内，仅支持查看单据详情。'}
+                  </span>
+                </div>
+              )
             )}
           </>
         )}

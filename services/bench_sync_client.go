@@ -20,28 +20,58 @@ import (
 
 const benchSyncBatchLimit = 200
 
+// BenchExistingArchBind 表示绑定既有架构节点入参。
+type BenchExistingArchBind struct {
+	ElementID    uint   `json:"element_id"`
+	Subdirectory string `json:"subdirectory,omitempty"`
+	BuildDir     string `json:"build_dir,omitempty"`
+}
+
+// BenchCreateArchSpec 表示单向同步时新建架构节点规格。
+type BenchCreateArchSpec struct {
+	ParentID     uint   `json:"parent_id"`
+	Type         string `json:"type"`
+	Identifier   string `json:"identifier"`
+	NameCn       string `json:"name_cn"`
+	NameEn       string `json:"name_en"`
+	FDCode       string `json:"fd_code,omitempty"`
+	Subdirectory string `json:"subdirectory,omitempty"`
+	BuildDir     string `json:"build_dir,omitempty"`
+	Artifacts    string `json:"artifacts,omitempty"`
+	Description  string `json:"description,omitempty"`
+}
+
+// BenchArchBindingInput 表示推送至 code-bench 时附带的架构绑定指令。
+type BenchArchBindingInput struct {
+	Mode       string                  `json:"mode"` // "existing" | "create"
+	Bindings   []BenchExistingArchBind `json:"bindings,omitempty"`
+	CreateSpec *BenchCreateArchSpec    `json:"create_spec,omitempty"`
+}
+
 // BenchSyncItem 对应 code-bench POST /api/repos/sync-from-managed 的单条请求结构。
 type BenchSyncItem struct {
-	ProjectID        string    `json:"project_id"`
-	Name             string    `json:"name"`
-	URL              string    `json:"url"`
-	HTTPURL          string    `json:"http_url"`
-	Branch           *string   `json:"branch"`
-	OwnerID          *uint     `json:"owner_id"`
-	DepartmentID     *uint     `json:"department_id"`
-	SubsystemID      *uint     `json:"subsystem_id"`
-	RelatedMembers   *[]string `json:"related_members"`
-	ManagedGroupPath *string   `json:"managed_group_path"`
-	IsArchived       *bool     `json:"is_archived"`
-	IsActive         *bool     `json:"is_active"`
+	ProjectID        string                 `json:"project_id"`
+	Name             string                 `json:"name"`
+	URL              string                 `json:"url"`
+	HTTPURL          string                 `json:"http_url"`
+	Branch           *string                `json:"branch"`
+	OwnerID          *uint                  `json:"owner_id"`
+	DepartmentID     *uint                  `json:"department_id"`
+	SubsystemID      *uint                  `json:"subsystem_id"`
+	RelatedMembers   *[]string              `json:"related_members"`
+	ManagedGroupPath *string                `json:"managed_group_path"`
+	IsArchived       *bool                  `json:"is_archived"`
+	IsActive         *bool                  `json:"is_active"`
+	ArchBinding      *BenchArchBindingInput `json:"arch_binding,omitempty"`
 }
 
 // BenchSyncResult 对应 code-bench 单条代码仓同步返回。
 type BenchSyncResult struct {
-	ProjectID   string `json:"project_id"`
-	BenchRepoID uint   `json:"bench_repo_id,omitempty"`
-	Action      string `json:"action"` // "created" | "updated" | "conflict" | "error"
-	Error       string `json:"error,omitempty"`
+	ProjectID           string `json:"project_id"`
+	BenchRepoID         uint   `json:"bench_repo_id,omitempty"`
+	Action              string `json:"action"` // "created" | "updated" | "conflict" | "error"
+	Error               string `json:"error,omitempty"`
+	BoundArchElementIDs []uint `json:"bound_arch_element_ids,omitempty"`
 }
 
 // BenchSyncResponse 对应 code-bench 同步响应体。
@@ -157,6 +187,7 @@ func (s *GormBenchSyncStore) WritebackSyncResults(results []BenchSyncResult) {
 type BenchSyncClient interface {
 	SyncManagedRepoIDsToBench(ctx context.Context, repoIDs []uint, callerToken string) ([]BenchSyncResult, error)
 	SyncManagedReposToBench(ctx context.Context, repos []models.ManagedRepository, callerToken string) ([]BenchSyncResult, error)
+	SyncManagedRepoWithArchToBench(ctx context.Context, repoID uint, archBinding *BenchArchBindingInput) (*BenchSyncResult, error)
 	DeactivateManagedRepoProjectIDsInBench(ctx context.Context, projectIDs []string, reason string, callerToken string) ([]BenchDeactivateResult, error)
 }
 
@@ -233,6 +264,59 @@ func (c *HTTPBenchSyncClient) SyncManagedReposToBench(ctx context.Context, repos
 	}
 
 	return allResults, nil
+}
+
+// SyncManagedRepoWithArchToBench 使用内部服务 JWT 将代码仓与架构绑定指令原子同步至 code-bench。
+func (c *HTTPBenchSyncClient) SyncManagedRepoWithArchToBench(ctx context.Context, repoID uint, archBinding *BenchArchBindingInput) (*BenchSyncResult, error) {
+	baseURL := strings.TrimRight(strings.TrimSpace(c.cfg.BaseURL), "/")
+	if baseURL == "" {
+		if c.store != nil {
+			c.store.MarkReposSyncFailed([]uint{repoID}, "bench_sync.base_url 未配置")
+		}
+		return nil, fmt.Errorf("bench_sync.base_url 未配置，无法同步台账与绑定架构元素")
+	}
+	if c.store == nil {
+		return nil, fmt.Errorf("bench sync store is not initialized")
+	}
+
+	repos, err := c.store.LoadManagedReposByIDs([]uint{repoID})
+	if err != nil {
+		return nil, err
+	}
+	if len(repos) == 0 {
+		return nil, fmt.Errorf("managed repository %d not found for bench sync", repoID)
+	}
+
+	groupPathMap := c.resolveManagedGroupPaths(repos)
+	item := buildBenchSyncItem(repos[0], groupPathMap[repos[0].ManagedGroupID])
+	item.ArchBinding = archBinding
+
+	reqBody := struct {
+		Items []BenchSyncItem `json:"items"`
+	}{Items: []BenchSyncItem{item}}
+
+	var resp BenchSyncResponse
+	// 传空 callerToken 强制签发具备 pipeline_admin 的内部服务 JWT，避免非管理员审核人触发 code-bench 403
+	if err := c.doBenchSyncRequest(ctx, baseURL+"/api/repos/sync-from-managed", reqBody, "", &resp); err != nil {
+		c.store.MarkReposSyncFailed([]uint{repoID}, err.Error())
+		return nil, err
+	}
+	c.store.WritebackSyncResults(resp.Results)
+
+	if len(resp.Results) == 0 {
+		errMsg := "code-bench 未返回同步结果"
+		c.store.MarkReposSyncFailed([]uint{repoID}, errMsg)
+		return nil, fmt.Errorf("%s", errMsg)
+	}
+	res := resp.Results[0]
+	if res.Action != "created" && res.Action != "updated" {
+		errMsg := res.Error
+		if errMsg == "" {
+			errMsg = fmt.Sprintf("同步状态异常 (%s)", res.Action)
+		}
+		return &res, fmt.Errorf("%s", errMsg)
+	}
+	return &res, nil
 }
 
 // DeactivateManagedRepoProjectIDsInBench 通知 code-bench 对取消纳管或已删除的代码仓执行软停用。

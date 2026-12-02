@@ -45,6 +45,11 @@ func (f *failingBenchClient) SyncManagedReposToBench(_ context.Context, _ []mode
 	return nil, errors.New("bench downstream timeout")
 }
 
+func (f *failingBenchClient) SyncManagedRepoWithArchToBench(_ context.Context, _ uint, _ *BenchArchBindingInput) (*BenchSyncResult, error) {
+	f.calls++
+	return nil, errors.New("bench downstream timeout")
+}
+
 func (f *failingBenchClient) DeactivateManagedRepoProjectIDsInBench(_ context.Context, _ []string, _ string, _ string) ([]BenchDeactivateResult, error) {
 	return nil, nil
 }
@@ -109,21 +114,42 @@ func TestManagedApprovalService_BenchSyncFailureIsolationAndProtectedBranch(t *t
 	db := setupIsolatedTestDB(t, "services_approval_isolation")
 	store := repositories.NewStore(db)
 
+	dept := models.Department{Name: "基础研发部"}
+	db.Create(&dept)
+	prod := models.Subsystem{Identifier: "SVC_PROD", NameCn: "服务产品", NameEn: "SvcProd", Type: "product"}
+	db.Create(&prod)
+	sub := models.Subsystem{Identifier: "SVC_SUB", NameCn: "服务子系统", NameEn: "SvcSub", Type: "subsystem", ParentID: &prod.ID}
+	db.Create(&sub)
+	mod := models.Subsystem{Identifier: "SVC_MOD", NameCn: "服务模块", NameEn: "SvcMod", Type: "module", ParentID: &sub.ID}
+	db.Create(&mod)
+
 	user := models.User{Username: "u1", Email: "u1@example.com", Name: "U1", IsActive: true}
+	reviewer := models.User{Username: "rev1", Email: "rev1@example.com", Name: "Reviewer1", IsActive: true}
 	db.Create(&user)
+	db.Create(&reviewer)
+	db.Create(&models.ApprovalReviewer{
+		UserID:       reviewer.ID,
+		ApprovalType: "all",
+		ScopeType:    "global",
+		ScopeID:      0,
+		IsActive:     true,
+	})
 	grp := models.ManagedGroup{ID: 50, Name: "grp", Path: "grp", FullPath: "org/grp"}
 	db.Create(&grp)
 
 	ch := &mockCodeHubClient{createRepoID: 5001}
 	pClient := &mockPipelineClient{}
 	bench := &failingBenchClient{}
-	svc := NewManagedApprovalService(store.Approvals, store.Users, store.ManagedGroups, store.ManagedRepos, ch, pClient, bench)
+	svc := NewManagedApprovalService(store.Approvals, store.ApprovalReviewers, store.Users, store.ManagedGroups, store.ManagedRepos, ch, pClient, bench)
 
-	// 1. CreateApproval 默认 sync_to_bench=true
+	// 1. CreateApproval 强制 sync_to_bench=true 且强制绑定架构元素
 	approval, err := svc.CreateApproval(context.Background(), user.ID, CreateApprovalInput{
 		Type:           "repo_create",
 		ManagedGroupID: grp.ID,
 		RepoName:       "new-svc",
+		DepartmentID:   &dept.ID,
+		ArchBindMode:   "existing",
+		ArchBindings:   []models.ApprovalArchBindingItem{{ElementID: mod.ID}},
 	})
 	if err != nil {
 		t.Fatalf("CreateApproval failed: %v", err)
@@ -132,12 +158,12 @@ func TestManagedApprovalService_BenchSyncFailureIsolationAndProtectedBranch(t *t
 		t.Fatal("expected CreateApproval default sync_to_bench=true")
 	}
 
-	// 2. 审批通过时即便 Bench 同步失败，仍应隔离错误并完成审批与本地建仓
-	_, approved, err := svc.Approve(context.Background(), approval.ID, user.ID, "ok", nil, "")
+	// 2. 审批通过时即便 Bench 同步失败，仍应隔离错误并记录 partial_failed 供后续补偿重试
+	_, approved, err := svc.Approve(context.Background(), approval.ID, reviewer.ID, "ok", nil, "")
 	if err != nil {
-		t.Fatalf("Approve should succeed even when bench sync fails, got %v", err)
+		t.Fatalf("Approve should succeed with partial_failed when bench sync fails, got %v", err)
 	}
-	if approved.Status != "approved" || approved.RepoID == nil || *approved.RepoID != 5001 {
+	if approved.Status != "approved" || approved.ProvisionStatus != "partial_failed" || approved.RepoID == nil || *approved.RepoID != 5001 {
 		t.Fatalf("unexpected approved record: %+v", approved)
 	}
 	if bench.calls != 1 {
@@ -155,7 +181,7 @@ func TestManagedApprovalService_BenchSyncFailureIsolationAndProtectedBranch(t *t
 	if err != nil {
 		t.Fatalf("CreateApproval protected_branch failed: %v", err)
 	}
-	if _, _, err := svc.Approve(context.Background(), brApp.ID, user.ID, "lgtm", nil, ""); err != nil {
+	if _, _, err := svc.Approve(context.Background(), brApp.ID, reviewer.ID, "lgtm", nil, ""); err != nil {
 		t.Fatalf("Approve protected_branch failed: %v", err)
 	}
 	if ch.createBranchCalled != 1 || ch.protectCalled != 1 {

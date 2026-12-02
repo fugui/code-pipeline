@@ -64,6 +64,23 @@ func TestAuditLogPersistenceForNewlyCoveredWriteEndpoints(t *testing.T) {
 		t.Fatalf("generate token: %v", err)
 	}
 
+	dept := models.Department{Name: "审计测试部"}
+	if err := db.Create(&dept).Error; err != nil {
+		t.Fatalf("seed dept: %v", err)
+	}
+	prod := models.Subsystem{Identifier: "AUD_PROD", NameCn: "审计产品", NameEn: "AudProd", Type: "product"}
+	if err := db.Create(&prod).Error; err != nil {
+		t.Fatalf("seed prod: %v", err)
+	}
+	sub := models.Subsystem{Identifier: "AUD_SUB", NameCn: "审计子系统", NameEn: "AudSub", Type: "subsystem", ParentID: &prod.ID}
+	if err := db.Create(&sub).Error; err != nil {
+		t.Fatalf("seed sub: %v", err)
+	}
+	mod := models.Subsystem{Identifier: "AUD_MOD", NameCn: "审计模块", NameEn: "AudMod", Type: "module", ParentID: &sub.ID}
+	if err := db.Create(&mod).Error; err != nil {
+		t.Fatalf("seed mod: %v", err)
+	}
+
 	grp := models.ManagedGroup{ID: 8001, Name: "audit-grp", Path: "audit-grp", FullPath: "org/audit-grp"}
 	if err := db.Create(&grp).Error; err != nil {
 		t.Fatalf("seed group: %v", err)
@@ -77,7 +94,7 @@ func TestAuditLogPersistenceForNewlyCoveredWriteEndpoints(t *testing.T) {
 
 	// 1. 创建审批单 (POST /api/managed-approvals)
 	wApp := performBaselineRequest(r, http.MethodPost, "/api/managed-approvals", token,
-		[]byte(`{"type":"repo_create","managed_group_id":8001,"repo_name":"audit-repo"}`))
+		[]byte(fmt.Sprintf(`{"type":"repo_create","managed_group_id":8001,"repo_name":"audit-repo","department_id":%d,"arch_bind_mode":"existing","arch_bindings":[{"element_id":%d}]}`, dept.ID, mod.ID)))
 	if wApp.Code != http.StatusCreated {
 		t.Fatalf("create approval status=%d body=%s", wApp.Code, wApp.Body.String())
 	}

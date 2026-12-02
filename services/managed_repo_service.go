@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
 	"code-pipeline/models"
 	"code-pipeline/repositories"
@@ -49,21 +48,6 @@ func uintPtrEqual(a, b *uint) bool {
 		return false
 	}
 	return *a == *b
-}
-
-// CreateManagedRepoInput 直接创建被管代码仓入参
-type CreateManagedRepoInput struct {
-	Name           string `json:"name" binding:"required"`
-	ManagedGroupID uint   `json:"managed_group_id" binding:"required"`
-	OwnerID        uint   `json:"owner_id"`
-	SubsystemID    *uint  `json:"subsystem_id"`
-	DepartmentID   *uint  `json:"department_id"`
-	Language       string `json:"language"`
-	MachineType    string `json:"machine_type"`
-	Tags           string `json:"tags"`
-	Description    string `json:"description"`
-	DefaultBranch  string `json:"default_branch"`
-	SyncToBench    *bool  `json:"sync_to_bench"`
 }
 
 // UpdateManagedRepoInput 修订单个被管代码仓元数据入参
@@ -237,79 +221,6 @@ func NewManagedRepoService(
 		benchClient:    benchClient,
 		branchAuditor:  branchAuditor,
 	}
-}
-
-// CreateRepo 在远程与本地创建被管代码仓（默认 sync_to_bench=false）
-func (s *ManagedRepoService) CreateRepo(ctx context.Context, req CreateManagedRepoInput, currentUserID uint, headers map[string]string, callerToken string) (*models.ManagedRepository, error) {
-	group, err := s.groupRepo.FindByID(ctx, req.ManagedGroupID)
-	if err != nil {
-		return nil, NewServiceError(http.StatusBadRequest, "Managed group not found")
-	}
-
-	ownerID := currentUserID
-	if req.OwnerID > 0 {
-		ownerID = req.OwnerID
-	}
-
-	defaultBranch := req.DefaultBranch
-	if defaultBranch == "" {
-		defaultBranch = "master"
-	}
-
-	remoteID, sshURL, httpURL, err := s.codehubClient.CreateRemoteRepo(ctx, req.Name, group.FullPath, group.ID, req.Tags, req.Description)
-	if err != nil {
-		return nil, WrapServiceError(http.StatusBadGateway, fmt.Sprintf("Failed to create remote repository: %v", err), err)
-	}
-
-	projectIDStr := strconv.Itoa(int(remoteID))
-	if whErr := s.pipelineClient.RegisterWebhook(ctx, projectIDStr, headers); whErr != nil {
-		log.Printf("[CreateManagedRepo] Warning: register webhook for repo %d failed: %v", remoteID, whErr)
-	}
-	if setErr := s.pipelineClient.UpdateRepoSettings(ctx, projectIDStr, headers); setErr != nil {
-		log.Printf("[CreateManagedRepo] Warning: update repo settings for repo %d failed: %v", remoteID, setErr)
-	}
-
-	syncToBench := false
-	if req.SyncToBench != nil {
-		syncToBench = *req.SyncToBench
-	}
-
-	repo := &models.ManagedRepository{
-		ID:                remoteID,
-		ManagedGroupID:    req.ManagedGroupID,
-		Name:              req.Name,
-		SSHURL:            sshURL,
-		HTTPURL:           httpURL,
-		OwnerID:           ownerID,
-		DepartmentID:      req.DepartmentID,
-		SubsystemID:       req.SubsystemID,
-		Language:          req.Language,
-		MachineType:       req.MachineType,
-		Tags:              req.Tags,
-		Description:       req.Description,
-		DefaultBranch:     defaultBranch,
-		IsActive:          true,
-		WebhookRegistered: true,
-		SyncToBench:       syncToBench,
-		CreatedAt:         time.Now(),
-	}
-
-	if err := s.managedRepo.Create(ctx, repo); err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("Failed to save repository to db: %v", err), err)
-	}
-
-	if syncToBench && s.benchClient != nil {
-		if _, syncErr := s.benchClient.SyncManagedRepoIDsToBench(ctx, []uint{repo.ID}, callerToken); syncErr != nil {
-			log.Printf("[CreateManagedRepo] Warning: synced local repo %d but failed pushing to CodeBench: %v", repo.ID, syncErr)
-		}
-		if reloaded, reloadErr := s.managedRepo.FindByID(ctx, repo.ID); reloadErr != nil {
-			log.Printf("[CreateManagedRepo] Warning: reload repo %d after bench sync failed: %v", repo.ID, reloadErr)
-		} else {
-			repo = reloaded
-		}
-	}
-
-	return repo, nil
 }
 
 // ListRepos 按条件查询被管代码仓列表

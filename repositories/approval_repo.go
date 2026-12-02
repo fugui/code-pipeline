@@ -18,10 +18,13 @@ type ApprovalListFilter struct {
 // ApprovalRepository 定义被管仓库审批单访问契约
 type ApprovalRepository interface {
 	List(ctx context.Context, filter ApprovalListFilter) ([]models.ManagedRepoApproval, error)
+	ListActiveByType(ctx context.Context, appType string) ([]models.ManagedRepoApproval, error)
 	FindByID(ctx context.Context, id uint) (*models.ManagedRepoApproval, error)
 	FindByIDPreloaded(ctx context.Context, id uint, full bool) (*models.ManagedRepoApproval, error)
 	Create(ctx context.Context, approval *models.ManagedRepoApproval) error
 	Save(ctx context.Context, approval *models.ManagedRepoApproval) error
+	TransitionStatus(ctx context.Context, id uint, fromStatus, toStatus string, extra map[string]interface{}) (int64, error)
+	UpdateFields(ctx context.Context, id uint, updates map[string]interface{}) error
 	CountPending(ctx context.Context) (int64, error)
 }
 
@@ -92,6 +95,40 @@ func (r *GormApprovalRepository) Create(ctx context.Context, approval *models.Ma
 
 func (r *GormApprovalRepository) Save(ctx context.Context, approval *models.ManagedRepoApproval) error {
 	return r.db.WithContext(ctx).Save(approval).Error
+}
+
+func (r *GormApprovalRepository) ListActiveByType(ctx context.Context, appType string) ([]models.ManagedRepoApproval, error) {
+	query := r.db.WithContext(ctx).Model(&models.ManagedRepoApproval{}).
+		Where("status IN ? OR (status = ? AND provision_status = ?)",
+			[]string{"pending", "approving"}, "approved", "partial_failed")
+	if appType != "" {
+		query = query.Where("type = ?", appType)
+	}
+	var items []models.ManagedRepoApproval
+	if err := query.Order("id ASC").Find(&items).Error; err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+func (r *GormApprovalRepository) TransitionStatus(ctx context.Context, id uint, fromStatus, toStatus string, extra map[string]interface{}) (int64, error) {
+	updates := map[string]interface{}{
+		"status": toStatus,
+	}
+	for k, v := range extra {
+		updates[k] = v
+	}
+	res := r.db.WithContext(ctx).Model(&models.ManagedRepoApproval{}).
+		Where("id = ? AND status = ?", id, fromStatus).
+		Updates(updates)
+	return res.RowsAffected, res.Error
+}
+
+func (r *GormApprovalRepository) UpdateFields(ctx context.Context, id uint, updates map[string]interface{}) error {
+	if len(updates) == 0 {
+		return nil
+	}
+	return r.db.WithContext(ctx).Model(&models.ManagedRepoApproval{}).Where("id = ?", id).Updates(updates).Error
 }
 
 func (r *GormApprovalRepository) CountPending(ctx context.Context) (int64, error) {

@@ -60,13 +60,19 @@ func RegisterRoutes(r *gin.Engine, h *Handlers) {
 			// 独立被管代码仓与嵌套组管理路由 (只读与全员接口)
 			api.GET("/managed-groups", h.GetManagedGroups)
 			api.GET("/managed-repos", h.GetManagedRepos)
+			api.GET("/managed-repos/arch-tree", h.GetManagedRepoArchTree)
 			api.GET("/managed-repos/linkage-summary", h.GetManagedReposLinkageSummary)
 			api.GET("/managed-repos/:id/branches_audit", h.GetManagedRepoBranchAudit)
 			api.POST("/managed-repos/:id/branches_audit/notify", h.NotifyBranchOwner)
 
-			// 审批单据全员接口
+			// 审批单据与独立审核接口（审批权由独立审核人名单与作用域判定，与 admin 角色解耦）
+			api.GET("/managed-approvals/capabilities", h.GetApprovalCapabilities)
 			api.GET("/managed-approvals", h.GetManagedApprovals)
 			api.POST("/managed-approvals", h.CreateManagedApproval)
+			api.POST("/managed-approvals/:id/withdraw", h.WithdrawManagedApproval)
+			api.POST("/managed-approvals/:id/approve", h.ApproveManagedApproval)
+			api.POST("/managed-approvals/:id/reject", h.RejectManagedApproval)
+			api.POST("/managed-approvals/:id/retry-provision", h.RetryManagedApprovalProvision)
 
 			// 合规管控只读接口
 			api.GET("/managed-repos/compliance/baseline", h.GetGlobalComplianceBaseline)
@@ -96,9 +102,11 @@ func RegisterRoutes(r *gin.Engine, h *Handlers) {
 			admin := api.Group("")
 			admin.Use(commonAuth.RequireAdmin(commonAuth.RolePipelineAdmin))
 			{
-				// 审批单据核准与驳回
-				admin.POST("/managed-approvals/:id/approve", h.ApproveManagedApproval)
-				admin.POST("/managed-approvals/:id/reject", h.RejectManagedApproval)
+				// 审批审核人员配置（配置权归管理员，与审批权解耦）
+				admin.GET("/managed-approvals/reviewers", h.ListApprovalReviewers)
+				admin.POST("/managed-approvals/reviewers", h.CreateApprovalReviewer)
+				admin.PUT("/managed-approvals/reviewers/:id", h.UpdateApprovalReviewer)
+				admin.DELETE("/managed-approvals/reviewers/:id", h.DeleteApprovalReviewer)
 
 				// 仓库 Webhook 注册
 				admin.POST("/repos/:id/webhook", h.RegisterRepoWebhook)
@@ -108,7 +116,6 @@ func RegisterRoutes(r *gin.Engine, h *Handlers) {
 				admin.POST("/managed-groups/:id/sync", h.SyncManagedGroup)
 				admin.POST("/managed-groups/:id/toggle-hide", h.ToggleGroupHide)
 				admin.DELETE("/managed-groups/:id", h.DeleteManagedGroup)
-				admin.POST("/managed-repos", h.CreateManagedRepo)
 				admin.PATCH("/managed-repos/batch", h.BatchUpdateManagedRepos)
 				admin.PATCH("/managed-repos/:id", h.UpdateManagedRepo)
 				admin.POST("/managed-repos/onboard-bench", h.OnboardManagedReposToBench)

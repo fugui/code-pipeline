@@ -8,6 +8,7 @@ func PipelineModels() []interface{} {
 	return []interface{}{
 		&models.User{},
 		&models.Department{},
+		&models.Subsystem{},
 		&models.Repository{},
 		&models.PipelineGroup{},
 		&models.Pipeline{},
@@ -25,6 +26,7 @@ func PipelineModels() []interface{} {
 		&models.RepoComplianceReport{},
 		&models.ManagedCommitter{},
 		&models.MergeGateLog{},
+		&models.ApprovalReviewer{},
 		&models.SysAuditLog{},
 	}
 }

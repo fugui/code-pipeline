@@ -12,15 +12,16 @@ var ErrNotFound = errors.New("record not found")
 
 // Repos 聚合各业务域仓储接口，供 Service 与 TxManager 统一消费
 type Repos struct {
-	Users         UserDeptRepository
-	CodeRepos     CodeRepoRepository
-	Pipelines     PipelineRepository
-	ManagedGroups ManagedGroupRepository
-	ManagedRepos  ManagedRepoRepository
-	Approvals     ApprovalRepository
-	Compliance    ComplianceRepository
-	Committers    CommitterRepository
-	MrExec        MrExecutionRepository
+	Users             UserDeptRepository
+	CodeRepos         CodeRepoRepository
+	Pipelines         PipelineRepository
+	ManagedGroups     ManagedGroupRepository
+	ManagedRepos      ManagedRepoRepository
+	Approvals         ApprovalRepository
+	ApprovalReviewers ApprovalReviewerRepository
+	Compliance        ComplianceRepository
+	Committers        CommitterRepository
+	MrExec            MrExecutionRepository
 }
 
 // TxManager 提供跨多个仓储的原子数据库事务边界
@@ -38,15 +39,16 @@ type Store struct {
 func NewStore(db *gorm.DB) *Store {
 	return &Store{
 		Repos: Repos{
-			Users:         NewGormUserDeptRepository(db),
-			CodeRepos:     NewGormCodeRepoRepository(db),
-			Pipelines:     NewGormPipelineRepository(db),
-			ManagedGroups: NewGormManagedGroupRepository(db),
-			ManagedRepos:  NewGormManagedRepoRepository(db),
-			Approvals:     NewGormApprovalRepository(db),
-			Compliance:    NewGormComplianceRepository(db),
-			Committers:    NewGormCommitterRepository(db),
-			MrExec:        NewGormMrExecutionRepository(db),
+			Users:             NewGormUserDeptRepository(db),
+			CodeRepos:         NewGormCodeRepoRepository(db),
+			Pipelines:         NewGormPipelineRepository(db),
+			ManagedGroups:     NewGormManagedGroupRepository(db),
+			ManagedRepos:      NewGormManagedRepoRepository(db),
+			Approvals:         NewGormApprovalRepository(db),
+			ApprovalReviewers: NewGormApprovalReviewerRepository(db),
+			Compliance:        NewGormComplianceRepository(db),
+			Committers:        NewGormCommitterRepository(db),
+			MrExec:            NewGormMrExecutionRepository(db),
 		},
 		db: db,
 	}

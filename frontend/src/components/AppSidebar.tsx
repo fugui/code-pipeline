@@ -14,11 +14,17 @@ import type { User } from '../types';
 
 interface AppSidebarProps {
   user: User;
+  pendingReviewCount?: number;
   onNavigate?: () => void;
   onLogout: () => void;
 }
 
-export const AppSidebar: React.FC<AppSidebarProps> = ({ user, onNavigate, onLogout }) => {
+export const AppSidebar: React.FC<AppSidebarProps> = ({
+  user,
+  pendingReviewCount = 0,
+  onNavigate,
+  onLogout,
+}) => {
   const navigate = useNavigate();
   const location = useLocation();
   const path = location.pathname;
@@ -102,7 +108,11 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({ user, onNavigate, onLogo
             onClick={() => goTo('/managed-repos/approvals')}
             className={`btn code-pipeline-sidebar__nav-btn--compact ${isActive('/managed-repos/approvals') ? 'btn-primary' : 'btn-secondary'}`}
           >
-            <FileText size={15} /> 审批管理中心
+            <FileText size={15} />
+            <span className="code-pipeline-sidebar__nav-label">审批管理中心</span>
+            {pendingReviewCount > 0 && (
+              <span className="code-pipeline-sidebar__badge">{pendingReviewCount}</span>
+            )}
           </button>
           <button
             type="button"

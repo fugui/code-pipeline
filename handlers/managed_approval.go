@@ -8,10 +8,31 @@ import (
 
 	commonAudit "code-common/backend/audit"
 	"code-pipeline/models"
+	"code-pipeline/repositories"
 	"code-pipeline/services"
 
 	"github.com/gin-gonic/gin"
 )
+
+// GetManagedRepoArchTree 获取四级架构元素树及在途建仓占用状态（兼容独立与嵌入模式）
+func (h *Handlers) GetManagedRepoArchTree(c *gin.Context) {
+	nodes, err := h.svc.Approvals.ListArchTreeForApproval(c.Request.Context())
+	if err != nil {
+		respondServiceError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, nodes)
+}
+
+// GetApprovalCapabilities 获取当前用户的审批权限、待我审批数量及个人审核规则
+func (h *Handlers) GetApprovalCapabilities(c *gin.Context) {
+	caps, err := h.svc.ApprovalReviewers.GetCapabilities(c.Request.Context(), getCurrentUserID(c))
+	if err != nil {
+		respondServiceError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, caps)
+}
 
 // GetManagedApprovals 获取被管代码仓与保护分支审批单列表
 func (h *Handlers) GetManagedApprovals(c *gin.Context) {
@@ -20,6 +41,7 @@ func (h *Handlers) GetManagedApprovals(c *gin.Context) {
 		getCurrentUserID(c),
 		c.Query("status"),
 		c.Query("type"),
+		c.Query("view"),
 	)
 	if err != nil {
 		respondServiceError(c, err)
@@ -50,7 +72,29 @@ func (h *Handlers) CreateManagedApproval(c *gin.Context) {
 	c.JSON(http.StatusCreated, approval)
 }
 
-// ApproveManagedApproval 管理员审核通过申请单
+// WithdrawManagedApproval 申请人撤回待审批单据
+func (h *Handlers) WithdrawManagedApproval(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid approval ID"})
+		return
+	}
+
+	before, withdrawn, err := h.svc.Approvals.Withdraw(c.Request.Context(), uint(id), getCurrentUserID(c))
+	if err != nil {
+		respondServiceError(c, err)
+		return
+	}
+
+	commonAudit.SetAuditContext(c, "managed_approval", "withdraw", models.AuditLevelP1,
+		fmt.Sprintf("撤回审批申请 #%d (type=%s, repo=%s)", withdrawn.ID, withdrawn.Type, withdrawn.RepoName),
+		"managed_approval", strconv.FormatUint(uint64(withdrawn.ID), 10), withdrawn.RepoName,
+		before, withdrawn)
+
+	c.JSON(http.StatusOK, withdrawn)
+}
+
+// ApproveManagedApproval 独立审核人核准申请单
 func (h *Handlers) ApproveManagedApproval(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
@@ -86,7 +130,7 @@ func (h *Handlers) ApproveManagedApproval(c *gin.Context) {
 	c.JSON(http.StatusOK, approved)
 }
 
-// RejectManagedApproval 管理员驳回申请单
+// RejectManagedApproval 独立审核人驳回申请单
 func (h *Handlers) RejectManagedApproval(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
@@ -114,4 +158,124 @@ func (h *Handlers) RejectManagedApproval(c *gin.Context) {
 		before, rejected)
 
 	c.JSON(http.StatusOK, rejected)
+}
+
+// RetryManagedApprovalProvision 对 partial_failed 的已通过建仓审批单执行幂等同步与架构绑定补偿重试
+func (h *Handlers) RetryManagedApprovalProvision(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid approval ID"})
+		return
+	}
+
+	before, retried, err := h.svc.Approvals.RetryProvision(c.Request.Context(), uint(id), getCurrentUserID(c))
+	if err != nil {
+		respondServiceError(c, err)
+		return
+	}
+
+	commonAudit.SetAuditContext(c, "managed_approval", "retry_provision", models.AuditLevelP1,
+		fmt.Sprintf("补偿重试同步与架构绑定 #%d (repo=%s)", retried.ID, retried.RepoName),
+		"managed_approval", strconv.FormatUint(uint64(retried.ID), 10), retried.RepoName,
+		before, retried)
+
+	c.JSON(http.StatusOK, retried)
+}
+
+// ListApprovalReviewers 查询审核人员配置列表（管理员专属）
+func (h *Handlers) ListApprovalReviewers(c *gin.Context) {
+	items, err := h.svc.ApprovalReviewers.ListReviewers(c.Request.Context(), repositories.ApprovalReviewerFilter{
+		ApprovalType: c.Query("approval_type"),
+		ScopeType:    c.Query("scope_type"),
+		ActiveOnly:   c.Query("active_only") == "true",
+	})
+	if err != nil {
+		respondServiceError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, items)
+}
+
+// CreateApprovalReviewer 新增审核人员配置（管理员专属）
+func (h *Handlers) CreateApprovalReviewer(c *gin.Context) {
+	var req services.ApprovalReviewerInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request format"})
+		return
+	}
+
+	created, err := h.svc.ApprovalReviewers.CreateReviewer(c.Request.Context(), req, getCurrentUserID(c))
+	if err != nil {
+		respondServiceError(c, err)
+		return
+	}
+
+	targetName := fmt.Sprintf("user#%d", created.UserID)
+	if created.User != nil && created.User.Name != "" {
+		targetName = created.User.Name
+	}
+	commonAudit.SetAuditContext(c, "approval_reviewer", "create", models.AuditLevelP1,
+		fmt.Sprintf("新增审批审核人: %s (type=%s, scope=%s/%d)", targetName, created.ApprovalType, created.ScopeType, created.ScopeID),
+		"approval_reviewer", strconv.FormatUint(uint64(created.ID), 10), targetName,
+		nil, created)
+
+	c.JSON(http.StatusCreated, created)
+}
+
+// UpdateApprovalReviewer 修改审核人员配置（管理员专属）
+func (h *Handlers) UpdateApprovalReviewer(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid reviewer ID"})
+		return
+	}
+
+	var req services.ApprovalReviewerInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request format"})
+		return
+	}
+
+	before, updated, err := h.svc.ApprovalReviewers.UpdateReviewer(c.Request.Context(), uint(id), req)
+	if err != nil {
+		respondServiceError(c, err)
+		return
+	}
+
+	targetName := fmt.Sprintf("user#%d", updated.UserID)
+	if updated.User != nil && updated.User.Name != "" {
+		targetName = updated.User.Name
+	}
+	commonAudit.SetAuditContext(c, "approval_reviewer", "update", models.AuditLevelP1,
+		fmt.Sprintf("更新审批审核人 #%d (%s)", updated.ID, targetName),
+		"approval_reviewer", strconv.FormatUint(uint64(updated.ID), 10), targetName,
+		before, updated)
+
+	c.JSON(http.StatusOK, updated)
+}
+
+// DeleteApprovalReviewer 删除审核人员配置（管理员专属）
+func (h *Handlers) DeleteApprovalReviewer(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid reviewer ID"})
+		return
+	}
+
+	deleted, err := h.svc.ApprovalReviewers.DeleteReviewer(c.Request.Context(), uint(id))
+	if err != nil {
+		respondServiceError(c, err)
+		return
+	}
+
+	targetName := fmt.Sprintf("user#%d", deleted.UserID)
+	if deleted.User != nil && deleted.User.Name != "" {
+		targetName = deleted.User.Name
+	}
+	commonAudit.SetAuditContext(c, "approval_reviewer", "delete", models.AuditLevelP1,
+		fmt.Sprintf("删除审批审核人 #%d (%s)", deleted.ID, targetName),
+		"approval_reviewer", strconv.FormatUint(uint64(deleted.ID), 10), targetName,
+		deleted, nil)
+
+	c.JSON(http.StatusOK, gin.H{"message": "审核人员配置已删除"})
 }

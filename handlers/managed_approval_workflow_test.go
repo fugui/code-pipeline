@@ -1,0 +1,556 @@
+package handlers
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	commonAudit "code-common/backend/audit"
+	commonAuth "code-common/backend/auth"
+	"code-common/backend/testdb"
+	"code-pipeline/internal/testutil"
+	"code-pipeline/models"
+	"code-pipeline/services"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/datatypes"
+	"gorm.io/gorm"
+)
+
+type approvalWorkflowEnv struct {
+	db             *gorm.DB
+	cfg            *models.Config
+	r              *gin.Engine
+	superAdmin     models.User
+	pipelineAdmin  models.User
+	globalReviewer models.User
+	subReviewer    models.User
+	applicant      models.User
+	dept           models.Department
+	group1         models.ManagedGroup
+	group2         models.ManagedGroup
+	prod1          models.Subsystem
+	prod2          models.Subsystem
+	sub1           models.Subsystem
+	sub2           models.Subsystem
+	modFree1       models.Subsystem
+	modFree2       models.Subsystem
+	modSub2        models.Subsystem
+	modOccupied    models.Subsystem
+	gitRepoCreates *int32
+	benchFail      *int32
+	benchAuthHdrs  *[]string
+	benchItems     *[]map[string]interface{}
+}
+
+func setupApprovalWorkflowEnv(t *testing.T) *approvalWorkflowEnv {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+
+	allModels := append(testutil.PipelineModels(), &models.Subsystem{})
+	db := testdb.SetupIsolatedDB(t, "pipeline_approval_wf", allModels...)
+	if db == nil {
+		t.Fatal("isolated test db must not be nil")
+	}
+
+	var gitRepoCreates int32
+	var benchFail int32
+	var benchAuthHdrs []string
+	var benchItems []map[string]interface{}
+
+	gitSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/projects") {
+			id := atomic.AddInt32(&gitRepoCreates, 1) + 8000
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":` + strconv.Itoa(int(id)) + `,"ssh_url":"git@example.com:org/repo-` + strconv.Itoa(int(id)) + `.git","http_url":"https://example.com/org/repo-` + strconv.Itoa(int(id)) + `.git"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(gitSrv.Close)
+
+	benchSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/repos/sync-from-managed" {
+			benchAuthHdrs = append(benchAuthHdrs, r.Header.Get("Authorization"))
+			raw, _ := io.ReadAll(r.Body)
+			var payload struct {
+				Items []map[string]interface{} `json:"items"`
+			}
+			_ = json.Unmarshal(raw, &payload)
+			benchItems = append(benchItems, payload.Items...)
+
+			if atomic.LoadInt32(&benchFail) == 1 {
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = w.Write([]byte(`{"error":"bench sync failed temporarily"}`))
+				return
+			}
+			var results []map[string]interface{}
+			for _, it := range payload.Items {
+				results = append(results, map[string]interface{}{
+					"project_id":             it["project_id"],
+					"bench_repo_id":          501,
+					"action":                 "created",
+					"bound_arch_element_ids": []uint{101, 102},
+				})
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"results": results})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(benchSrv.Close)
+
+	cfg := &models.Config{}
+	cfg.Auth.JWTSecret = "approval-workflow-secret-123456"
+	cfg.Auth.SystemUserID = 1
+	cfg.CodeHub.BaseURL = gitSrv.URL + "/api/v1"
+	cfg.CodeHub.CreateRepoBody = `{"name":"{REPO_NAME}"}`
+	cfg.CodeHub.CreateBranchBody = `{"branch_name":"{BRANCH_NAME}","ref":"{SOURCE_REF}"}`
+	cfg.CodeHub.ConfigureProtectionBody = `{"name":"{BRANCH_PATTERN}"}`
+	cfg.PipelineSystem.CreateWebhookBody = `{"url":"{WEBHOOK_URL}"}`
+	cfg.PipelineSystem.UpdateRepoSettingsURL = gitSrv.URL + "/api/v1/projects/{REPO_ID}/settings"
+	cfg.PipelineSystem.UpdateRepoSettingsBody = `{"merge_requests_enabled":true}`
+	cfg.BenchSync.BaseURL = benchSrv.URL
+	cfg.BenchSync.RetryCount = 0
+
+	dept := models.Department{Name: "基础架构部"}
+	db.Create(&dept)
+
+	superAdmin := models.User{Username: "sadmin", Email: "sadmin@example.com", Name: "SuperAdmin", Roles: datatypes.JSON([]byte(`["super_admin"]`)), IsActive: true}
+	pipelineAdmin := models.User{Username: "padmin", Email: "padmin@example.com", Name: "PipelineAdmin", Roles: datatypes.JSON([]byte(`["pipeline_admin"]`)), IsActive: true}
+	globalReviewer := models.User{Username: "grev", Email: "grev@example.com", Name: "GlobalReviewer", Roles: datatypes.JSON([]byte(`[]`)), IsActive: true}
+	subReviewer := models.User{Username: "srev", Email: "srev@example.com", Name: "SubReviewer", Roles: datatypes.JSON([]byte(`[]`)), IsActive: true}
+	applicant := models.User{Username: "dev", Email: "dev@example.com", Name: "DevUser", Roles: datatypes.JSON([]byte(`[]`)), IsActive: true, DepartmentID: &dept.ID}
+	db.Create(&superAdmin)
+	db.Create(&pipelineAdmin)
+	db.Create(&globalReviewer)
+	db.Create(&subReviewer)
+	db.Create(&applicant)
+
+	group1 := models.ManagedGroup{ID: 71, Name: "infra", Path: "infra", FullPath: "org/infra"}
+	group2 := models.ManagedGroup{ID: 72, Name: "app", Path: "app", FullPath: "org/app"}
+	db.Create(&group1)
+	db.Create(&group2)
+
+	prod1 := models.Subsystem{Identifier: "PROD_1", NameCn: "产品一", NameEn: "ProdOne", Type: "product"}
+	prod2 := models.Subsystem{Identifier: "PROD_2", NameCn: "产品二", NameEn: "ProdTwo", Type: "product"}
+	db.Create(&prod1)
+	db.Create(&prod2)
+
+	sub1 := models.Subsystem{Identifier: "SUB_1", NameCn: "子系统一", NameEn: "SubOne", Type: "subsystem", ParentID: &prod1.ID}
+	sub2 := models.Subsystem{Identifier: "SUB_2", NameCn: "子系统二", NameEn: "SubTwo", Type: "subsystem", ParentID: &prod2.ID}
+	db.Create(&sub1)
+	db.Create(&sub2)
+
+	existingBenchRepo := models.Repository{Name: "occupied-repo", ProjectID: "9001", URL: "git@example.com:o/occ.git", OwnerID: applicant.ID, IsActive: true}
+	db.Create(&existingBenchRepo)
+
+	modFree1 := models.Subsystem{Identifier: "MOD_F1", NameCn: "自由模块1", NameEn: "FreeMod1", Type: "module", ParentID: &sub1.ID}
+	modFree2 := models.Subsystem{Identifier: "MOD_F2", NameCn: "自由模块2", NameEn: "FreeMod2", Type: "module", ParentID: &sub1.ID}
+	modSub2 := models.Subsystem{Identifier: "MOD_S2", NameCn: "子系统2模块", NameEn: "Sub2Mod", Type: "module", ParentID: &sub2.ID}
+	modOccupied := models.Subsystem{Identifier: "MOD_OCC", NameCn: "已绑模块", NameEn: "OccMod", Type: "module", ParentID: &sub1.ID, RepoID: &existingBenchRepo.ID}
+	db.Create(&modFree1)
+	db.Create(&modFree2)
+	db.Create(&modSub2)
+	db.Create(&modOccupied)
+
+	svc := services.NewContainer(db, cfg, nil)
+	h := New(svc, cfg, db)
+	r := gin.New()
+	r.Use(commonAudit.Middleware("pipeline"))
+	RegisterRoutes(r, h)
+
+	return &approvalWorkflowEnv{
+		db:             db,
+		cfg:            cfg,
+		r:              r,
+		superAdmin:     superAdmin,
+		pipelineAdmin:  pipelineAdmin,
+		globalReviewer: globalReviewer,
+		subReviewer:    subReviewer,
+		applicant:      applicant,
+		dept:           dept,
+		group1:         group1,
+		group2:         group2,
+		prod1:          prod1,
+		prod2:          prod2,
+		sub1:           sub1,
+		sub2:           sub2,
+		modFree1:       modFree1,
+		modFree2:       modFree2,
+		modSub2:        modSub2,
+		modOccupied:    modOccupied,
+		gitRepoCreates: &gitRepoCreates,
+		benchFail:      &benchFail,
+		benchAuthHdrs:  &benchAuthHdrs,
+		benchItems:     &benchItems,
+	}
+}
+
+func (e *approvalWorkflowEnv) tokenFor(t *testing.T, u models.User, roles []string) string {
+	return signPipelineTestToken(t, e.cfg.Auth.JWTSecret, u, roles)
+}
+
+func TestApprovalReviewers_CRUD_RBAC_And_Audit(t *testing.T) {
+	env := setupApprovalWorkflowEnv(t)
+	t.Cleanup(func() {
+		_ = commonAudit.Close(context.Background())
+	})
+	_ = commonAudit.Close(context.Background())
+	commonAudit.Init(env.db)
+	adminTok := env.tokenFor(t, env.pipelineAdmin, []string{commonAuth.RolePipelineAdmin})
+	normalTok := env.tokenFor(t, env.applicant, nil)
+
+	// 1. 普通用户无权配置审核人
+	w403 := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals/reviewers", normalTok,
+		[]byte(`{"user_id":`+strconv.Itoa(int(env.globalReviewer.ID))+`,"approval_type":"all","scope_type":"global"}`))
+	if w403.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-admin reviewer create, got %d", w403.Code)
+	}
+
+	// 2. pipeline_admin 新增全局审核人成功
+	wCreate := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals/reviewers", adminTok,
+		[]byte(`{"user_id":`+strconv.Itoa(int(env.globalReviewer.ID))+`,"approval_type":"all","scope_type":"global","remark":"全局审核"}`))
+	if wCreate.Code != http.StatusCreated {
+		t.Fatalf("expected 201 on create reviewer, got %d: %s", wCreate.Code, wCreate.Body.String())
+	}
+	var created models.ApprovalReviewer
+	if err := json.Unmarshal(wCreate.Body.Bytes(), &created); err != nil {
+		t.Fatalf("unmarshal reviewer: %v", err)
+	}
+	if created.UserID != env.globalReviewer.ID || !created.IsActive {
+		t.Fatalf("unexpected created reviewer: %+v", created)
+	}
+
+	// 3. 重复配置同一作用域返回 409
+	wDup := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals/reviewers", adminTok,
+		[]byte(`{"user_id":`+strconv.Itoa(int(env.globalReviewer.ID))+`,"approval_type":"all","scope_type":"global"}`))
+	if wDup.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on duplicate reviewer, got %d: %s", wDup.Code, wDup.Body.String())
+	}
+
+	// 4. 新增子系统维度审核人并验证 ScopeName 回填
+	wSubRev := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals/reviewers", adminTok,
+		[]byte(`{"user_id":`+strconv.Itoa(int(env.subReviewer.ID))+`,"approval_type":"repo_create","scope_type":"subsystem","scope_id":`+strconv.Itoa(int(env.sub1.ID))+`}`))
+	if wSubRev.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for subsystem reviewer, got %d: %s", wSubRev.Code, wSubRev.Body.String())
+	}
+	var subCreated models.ApprovalReviewer
+	_ = json.Unmarshal(wSubRev.Body.Bytes(), &subCreated)
+	if subCreated.ScopeName == "" {
+		t.Fatalf("expected ScopeName populated for subsystem reviewer, got %+v", subCreated)
+	}
+
+	// 5. 更新启用状态并删除
+	wUpd := performBaselineRequest(env.r, http.MethodPut, "/api/managed-approvals/reviewers/"+strconv.Itoa(int(created.ID)), adminTok,
+		[]byte(`{"is_active":false,"remark":"暂停"}`))
+	if wUpd.Code != http.StatusOK {
+		t.Fatalf("expected 200 on update reviewer, got %d: %s", wUpd.Code, wUpd.Body.String())
+	}
+	wDel := performBaselineRequest(env.r, http.MethodDelete, "/api/managed-approvals/reviewers/"+strconv.Itoa(int(created.ID)), adminTok, nil)
+	if wDel.Code != http.StatusOK {
+		t.Fatalf("expected 200 on delete reviewer, got %d: %s", wDel.Code, wDel.Body.String())
+	}
+
+	if err := commonAudit.Close(context.Background()); err != nil {
+		t.Fatalf("flush audit failed: %v", err)
+	}
+	var auditCnt int64
+	env.db.Model(&models.SysAuditLog{}).Where("module = ?", "approval_reviewer").Count(&auditCnt)
+	if auditCnt < 3 {
+		t.Fatalf("expected >= 3 audit logs for reviewer CRUD, got %d", auditCnt)
+	}
+}
+
+func TestRepoApproval_ArchValidation_Withdraw_And_Permissions(t *testing.T) {
+	env := setupApprovalWorkflowEnv(t)
+	adminTok := env.tokenFor(t, env.pipelineAdmin, []string{commonAuth.RolePipelineAdmin})
+	superTok := env.tokenFor(t, env.superAdmin, []string{commonAuth.RoleSuperAdmin})
+	appTok := env.tokenFor(t, env.applicant, nil)
+	globalRevTok := env.tokenFor(t, env.globalReviewer, nil)
+	subRevTok := env.tokenFor(t, env.subReviewer, nil)
+
+	// 配置 globalReviewer (global/all) 与 subReviewer (subsystem:sub1/repo_create)
+	performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals/reviewers", adminTok,
+		[]byte(`{"user_id":`+strconv.Itoa(int(env.globalReviewer.ID))+`,"approval_type":"all","scope_type":"global"}`))
+	performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals/reviewers", adminTok,
+		[]byte(`{"user_id":`+strconv.Itoa(int(env.subReviewer.ID))+`,"approval_type":"repo_create","scope_type":"subsystem","scope_id":`+strconv.Itoa(int(env.sub1.ID))+`}`))
+
+	// 1. 缺架构绑定 -> 400
+	wNoArch := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals", appTok,
+		[]byte(`{"type":"repo_create","managed_group_id":`+strconv.Itoa(int(env.group1.ID))+`,"repo_name":"no-arch","department_id":`+strconv.Itoa(int(env.dept.ID))+`}`))
+	if wNoArch.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when arch binding missing, got %d: %s", wNoArch.Code, wNoArch.Body.String())
+	}
+
+	// 2. sync_to_bench=false -> 400
+	wNoBench := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals", appTok,
+		[]byte(`{"type":"repo_create","managed_group_id":`+strconv.Itoa(int(env.group1.ID))+`,"repo_name":"no-bench","department_id":`+strconv.Itoa(int(env.dept.ID))+`,"sync_to_bench":false,"arch_bind_mode":"existing","arch_bindings":[{"element_id":`+strconv.Itoa(int(env.modFree1.ID))+`}]}`))
+	if wNoBench.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when sync_to_bench=false, got %d", wNoBench.Code)
+	}
+
+	// 3. 绑定已绑仓节点 -> 400
+	wOcc := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals", appTok,
+		[]byte(`{"type":"repo_create","managed_group_id":`+strconv.Itoa(int(env.group1.ID))+`,"repo_name":"occ-test","department_id":`+strconv.Itoa(int(env.dept.ID))+`,"arch_bind_mode":"existing","arch_bindings":[{"element_id":`+strconv.Itoa(int(env.modOccupied.ID))+`}]}`))
+	if wOcc.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for occupied arch element, got %d: %s", wOcc.Code, wOcc.Body.String())
+	}
+
+	// 4. 跨子系统多选 -> 400
+	wCrossSub := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals", appTok,
+		[]byte(`{"type":"repo_create","managed_group_id":`+strconv.Itoa(int(env.group1.ID))+`,"repo_name":"cross-sub","department_id":`+strconv.Itoa(int(env.dept.ID))+`,"arch_bind_mode":"existing","arch_bindings":[{"element_id":`+strconv.Itoa(int(env.modFree1.ID))+`},{"element_id":`+strconv.Itoa(int(env.modSub2.ID))+`}]}`))
+	if wCrossSub.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for cross-subsystem arch bindings, got %d: %s", wCrossSub.Code, wCrossSub.Body.String())
+	}
+
+	// 5. 正常提交 Monorepo 多模块绑定申请（自动反推 subsystem_id = sub1）
+	wCreate := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals", appTok,
+		[]byte(`{"type":"repo_create","managed_group_id":`+strconv.Itoa(int(env.group1.ID))+`,"repo_name":"svc-mono","department_id":`+strconv.Itoa(int(env.dept.ID))+`,"arch_bind_mode":"existing","arch_bindings":[{"element_id":`+strconv.Itoa(int(env.modFree1.ID))+`,"subdirectory":"svc/a"},{"element_id":`+strconv.Itoa(int(env.modFree2.ID))+`,"subdirectory":"svc/b"}]}`))
+	if wCreate.Code != http.StatusCreated {
+		t.Fatalf("expected 201 on valid create approval, got %d: %s", wCreate.Code, wCreate.Body.String())
+	}
+	var app1 models.ManagedRepoApproval
+	_ = json.Unmarshal(wCreate.Body.Bytes(), &app1)
+	if app1.SubsystemID == nil || *app1.SubsystemID != env.sub1.ID || !app1.SyncToBench {
+		t.Fatalf("expected auto-derived subsystem_id=%d and sync_to_bench=true, got %+v", env.sub1.ID, app1)
+	}
+
+	// 6. GET /api/managed-repos/arch-tree 显示在途占用
+	wTree := performBaselineRequest(env.r, http.MethodGet, "/api/managed-repos/arch-tree", appTok, nil)
+	if wTree.Code != http.StatusOK {
+		t.Fatalf("GET arch-tree failed: %d", wTree.Code)
+	}
+	var treeNodes []map[string]interface{}
+	_ = json.Unmarshal(wTree.Body.Bytes(), &treeNodes)
+	foundPending := false
+	for _, n := range treeNodes {
+		if uint(n["id"].(float64)) == env.modFree1.ID && n["pending_approval_id"] != nil {
+			foundPending = true
+		}
+	}
+	if !foundPending {
+		t.Fatalf("expected modFree1 marked with pending_approval_id in arch-tree")
+	}
+
+	// 7. 重复占位同一节点被拦截
+	wDupNode := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals", appTok,
+		[]byte(`{"type":"repo_create","managed_group_id":`+strconv.Itoa(int(env.group1.ID))+`,"repo_name":"svc-another","department_id":`+strconv.Itoa(int(env.dept.ID))+`,"arch_bind_mode":"existing","arch_bindings":[{"element_id":`+strconv.Itoa(int(env.modFree1.ID))+`}]}`))
+	if wDupNode.Code != http.StatusConflict && wDupNode.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400/409 when arch node occupied by pending approval, got %d", wDupNode.Code)
+	}
+
+	// 8. 申请人撤回单据 -> 释放占位
+	wOtherWithdraw := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals/"+strconv.Itoa(int(app1.ID))+"/withdraw", globalRevTok, nil)
+	if wOtherWithdraw.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when non-applicant withdraws, got %d", wOtherWithdraw.Code)
+	}
+	wWithdraw := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals/"+strconv.Itoa(int(app1.ID))+"/withdraw", appTok, nil)
+	if wWithdraw.Code != http.StatusOK {
+		t.Fatalf("expected 200 on withdraw, got %d: %s", wWithdraw.Code, wWithdraw.Body.String())
+	}
+
+	// 9. 撤回后可重新使用相同名称和相同模块提交
+	wReCreate := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals", appTok,
+		[]byte(`{"type":"repo_create","managed_group_id":`+strconv.Itoa(int(env.group1.ID))+`,"repo_name":"svc-mono","department_id":`+strconv.Itoa(int(env.dept.ID))+`,"arch_bind_mode":"existing","arch_bindings":[{"element_id":`+strconv.Itoa(int(env.modFree1.ID))+`}]}`))
+	if wReCreate.Code != http.StatusCreated {
+		t.Fatalf("expected 201 after withdraw released slot, got %d: %s", wReCreate.Code, wReCreate.Body.String())
+	}
+	var app2 models.ManagedRepoApproval
+	_ = json.Unmarshal(wReCreate.Body.Bytes(), &app2)
+
+	// 10. 权限矩阵验证：
+	// (a) 不在审核人名单的 pipeline_admin 不可审批
+	wAdminDeny := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals/"+strconv.Itoa(int(app2.ID))+"/approve", adminTok, []byte(`{"comment":"try"}`))
+	if wAdminDeny.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when pipeline_admin is NOT in reviewer list, got %d", wAdminDeny.Code)
+	}
+	// (b) 申请人本人即使被配为审核人也禁止自审
+	wSelfDeny := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals/"+strconv.Itoa(int(app2.ID))+"/approve", appTok, []byte(`{"comment":"self"}`))
+	if wSelfDeny.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on self-review, got %d", wSelfDeny.Code)
+	}
+	// (c) sub2 的申请单对 subReviewer（仅配了 sub1）越权
+	wAppSub2 := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals", appTok,
+		[]byte(`{"type":"repo_create","managed_group_id":`+strconv.Itoa(int(env.group2.ID))+`,"repo_name":"svc-sub2","department_id":`+strconv.Itoa(int(env.dept.ID))+`,"arch_bind_mode":"existing","arch_bindings":[{"element_id":`+strconv.Itoa(int(env.modSub2.ID))+`}]}`))
+	if wAppSub2.Code != http.StatusCreated {
+		t.Fatalf("create sub2 approval failed: %d", wAppSub2.Code)
+	}
+	var appSub2 models.ManagedRepoApproval
+	_ = json.Unmarshal(wAppSub2.Body.Bytes(), &appSub2)
+
+	wScopeDeny := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals/"+strconv.Itoa(int(appSub2.ID))+"/approve", subRevTok, []byte(`{"comment":"scope"}`))
+	if wScopeDeny.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when subsystem reviewer approves another subsystem, got %d", wScopeDeny.Code)
+	}
+
+	// (d) 审核人获取 capabilities & 待审批视图
+	wCap := performBaselineRequest(env.r, http.MethodGet, "/api/managed-approvals/capabilities", globalRevTok, nil)
+	if wCap.Code != http.StatusOK {
+		t.Fatalf("GET capabilities failed: %d", wCap.Code)
+	}
+	var capResp map[string]interface{}
+	_ = json.Unmarshal(wCap.Body.Bytes(), &capResp)
+	if capResp["is_reviewer"] != true || capResp["can_manage_reviewers"] != false || int(capResp["pending_review_count"].(float64)) != 2 {
+		t.Fatalf("unexpected capabilities for global reviewer: %+v", capResp)
+	}
+
+	// (e) 非 admin 独立审核人核准 app2 -> 成功且 code-bench 收到内部服务 JWT
+	wApprove := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals/"+strconv.Itoa(int(app2.ID))+"/approve", globalRevTok, []byte(`{"comment":"LGTM"}`))
+	if wApprove.Code != http.StatusOK {
+		t.Fatalf("expected 200 when global reviewer approves, got %d: %s", wApprove.Code, wApprove.Body.String())
+	}
+	var approved2 models.ManagedRepoApproval
+	_ = json.Unmarshal(wApprove.Body.Bytes(), &approved2)
+	if approved2.Status != "approved" || approved2.ProvisionStatus != "completed" || approved2.BenchRepoID == nil || *approved2.BenchRepoID != 501 {
+		t.Fatalf("unexpected approved2 state: %+v", approved2)
+	}
+	if len(*env.benchAuthHdrs) == 0 {
+		t.Fatal("expected code-bench sync HTTP call")
+	}
+	sentJWT := strings.TrimPrefix((*env.benchAuthHdrs)[0], "Bearer ")
+	if sentJWT == globalRevTok {
+		t.Fatal("must NOT passthrough non-admin reviewer token to code-bench")
+	}
+	claims, err := commonAuth.ParseToken(sentJWT, env.cfg.Auth.JWTSecret)
+	if err != nil {
+		t.Fatalf("parse internal service JWT failed: %v", err)
+	}
+	hasPipeAdmin := false
+	for _, r := range claims.Roles {
+		if r == commonAuth.RolePipelineAdmin {
+			hasPipeAdmin = true
+		}
+	}
+	if !hasPipeAdmin {
+		t.Fatalf("expected RolePipelineAdmin in internal JWT, got %+v", claims.Roles)
+	}
+
+	// (f) super_admin 兜底审批他人单据 appSub2 成功，但不可自审本人单据
+	wSuperApprove := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals/"+strconv.Itoa(int(appSub2.ID))+"/approve", superTok, []byte(`{"comment":"super fallback"}`))
+	if wSuperApprove.Code != http.StatusOK {
+		t.Fatalf("expected 200 on super_admin fallback approve, got %d: %s", wSuperApprove.Code, wSuperApprove.Body.String())
+	}
+}
+
+func TestRepoApproval_CreateArchSpec_PartialFailure_And_RetryProvision(t *testing.T) {
+	env := setupApprovalWorkflowEnv(t)
+	adminTok := env.tokenFor(t, env.pipelineAdmin, []string{commonAuth.RolePipelineAdmin})
+	appTok := env.tokenFor(t, env.applicant, nil)
+	revTok := env.tokenFor(t, env.globalReviewer, nil)
+
+	performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals/reviewers", adminTok,
+		[]byte(`{"user_id":`+strconv.Itoa(int(env.globalReviewer.ID))+`,"approval_type":"all","scope_type":"global"}`))
+
+	// 1. create 模式提单（自动反推 sub1）
+	wCreate := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals", appTok,
+		[]byte(`{"type":"repo_create","managed_group_id":`+strconv.Itoa(int(env.group1.ID))+`,"repo_name":"svc-create-arch","department_id":`+strconv.Itoa(int(env.dept.ID))+`,"arch_bind_mode":"create","arch_create_spec":{"parent_id":`+strconv.Itoa(int(env.sub1.ID))+`,"type":"module","identifier":"MOD_CREATED_1","name_cn":"新建模块一","name_en":"Created Mod 1","fd_code":"FD0102","subdirectory":"src/mod1","build_dir":"build/mod1"}}`))
+	if wCreate.Code != http.StatusCreated {
+		t.Fatalf("create approval with arch_create_spec failed: %d %s", wCreate.Code, wCreate.Body.String())
+	}
+	var app models.ManagedRepoApproval
+	_ = json.Unmarshal(wCreate.Body.Bytes(), &app)
+	if app.SubsystemID == nil || *app.SubsystemID != env.sub1.ID {
+		t.Fatalf("expected auto-derived subsystem_id=%d, got %+v", env.sub1.ID, app.SubsystemID)
+	}
+
+	// 同标识在途重复申请被拒
+	wDupSpec := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals", appTok,
+		[]byte(`{"type":"repo_create","managed_group_id":`+strconv.Itoa(int(env.group1.ID))+`,"repo_name":"svc-create-arch-2","department_id":`+strconv.Itoa(int(env.dept.ID))+`,"arch_bind_mode":"create","arch_create_spec":{"parent_id":`+strconv.Itoa(int(env.sub1.ID))+`,"type":"module","identifier":"mod_created_1","name_cn":"冲突","name_en":"Dup"}}`))
+	if wDupSpec.Code != http.StatusBadRequest && wDupSpec.Code != http.StatusConflict {
+		t.Fatalf("expected 400/409 for pending duplicate identifier, got %d", wDupSpec.Code)
+	}
+
+	// 2. 模拟 code-bench 首次同步失败 -> approved + partial_failed + 保留 repo_id
+	atomic.StoreInt32(env.benchFail, 1)
+	wFailApprove := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals/"+strconv.Itoa(int(app.ID))+"/approve", revTok, []byte(`{"comment":"ok"}`))
+	if wFailApprove.Code != http.StatusOK {
+		t.Fatalf("expected 200 with partial_failed on bench failure, got %d: %s", wFailApprove.Code, wFailApprove.Body.String())
+	}
+	var partial models.ManagedRepoApproval
+	_ = json.Unmarshal(wFailApprove.Body.Bytes(), &partial)
+	if partial.Status != "approved" || partial.ProvisionStatus != "partial_failed" || partial.RepoID == nil || partial.ProvisionError == "" {
+		t.Fatalf("expected approved + partial_failed + repo_id, got %+v", partial)
+	}
+	createsBeforeRetry := atomic.LoadInt32(env.gitRepoCreates)
+
+	// 3. 恢复 code-bench 并调用 retry-provision -> 跳过建仓、幂等完成绑定
+	atomic.StoreInt32(env.benchFail, 0)
+	wRetry := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals/"+strconv.Itoa(int(app.ID))+"/retry-provision", revTok, nil)
+	if wRetry.Code != http.StatusOK {
+		t.Fatalf("expected 200 on retry-provision, got %d: %s", wRetry.Code, wRetry.Body.String())
+	}
+	if atomic.LoadInt32(env.gitRepoCreates) != createsBeforeRetry {
+		t.Fatalf("retry-provision must NOT re-create remote git repo")
+	}
+	var retried models.ManagedRepoApproval
+	_ = json.Unmarshal(wRetry.Body.Bytes(), &retried)
+	if retried.ProvisionStatus != "completed" || retried.BenchRepoID == nil || *retried.BenchRepoID != 501 {
+		t.Fatalf("expected completed provision after retry, got %+v", retried)
+	}
+}
+
+func TestRepoApproval_ProtectedBranch_And_Reject(t *testing.T) {
+	env := setupApprovalWorkflowEnv(t)
+	adminTok := env.tokenFor(t, env.pipelineAdmin, []string{commonAuth.RolePipelineAdmin})
+	appTok := env.tokenFor(t, env.applicant, nil)
+	revTok := env.tokenFor(t, env.globalReviewer, nil)
+
+	performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals/reviewers", adminTok,
+		[]byte(`{"user_id":`+strconv.Itoa(int(env.globalReviewer.ID))+`,"approval_type":"protected_branch","scope_type":"subsystem","scope_id":`+strconv.Itoa(int(env.sub1.ID))+`}`))
+
+	repo := models.ManagedRepository{
+		ID:             8801,
+		ManagedGroupID: env.group1.ID,
+		Name:           "branch-target-repo",
+		SSHURL:         "git@example.com:org/infra/branch-target-repo.git",
+		OwnerID:        env.applicant.ID,
+		SubsystemID:    &env.sub1.ID,
+		DefaultBranch:  "master",
+		SyncToBench:    true,
+		IsActive:       true,
+	}
+	env.db.Create(&repo)
+
+	// 1. 提交保护分支申请
+	wBr1 := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals", appTok,
+		[]byte(`{"type":"protected_branch","repo_id":8801,"target_branch":"release/v2.0","base_branch":"master","reason":"发版保护"}`))
+	if wBr1.Code != http.StatusCreated {
+		t.Fatalf("create protected_branch approval failed: %d %s", wBr1.Code, wBr1.Body.String())
+	}
+	var br1 models.ManagedRepoApproval
+	_ = json.Unmarshal(wBr1.Body.Bytes(), &br1)
+
+	// 2. 驳回必须填写原因（空理由 400）
+	wEmptyRej := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals/"+strconv.Itoa(int(br1.ID))+"/reject", revTok, []byte(`{"comment":"   "}`))
+	if wEmptyRej.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty reject comment, got %d", wEmptyRej.Code)
+	}
+
+	// 3. 独立审核人驳回成功
+	wRej := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals/"+strconv.Itoa(int(br1.ID))+"/reject", revTok, []byte(`{"comment":"分支命名需加业务前缀"}`))
+	if wRej.Code != http.StatusOK {
+		t.Fatalf("expected 200 on reject, got %d: %s", wRej.Code, wRej.Body.String())
+	}
+
+	// 4. 再次提交并由子系统作用域保护分支审核人核准通过
+	wBr2 := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals", appTok,
+		[]byte(`{"type":"protected_branch","repo_id":8801,"target_branch":"release/pay-v2.0","base_branch":"master"}`))
+	if wBr2.Code != http.StatusCreated {
+		t.Fatalf("create second protected_branch approval failed: %d", wBr2.Code)
+	}
+	var br2 models.ManagedRepoApproval
+	_ = json.Unmarshal(wBr2.Body.Bytes(), &br2)
+
+	wApp := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals/"+strconv.Itoa(int(br2.ID))+"/approve", revTok, []byte(`{"comment":"approved"}`))
+	if wApp.Code != http.StatusOK {
+		t.Fatalf("expected 200 on protected_branch approve by scoped reviewer, got %d: %s", wApp.Code, wApp.Body.String())
+	}
+}

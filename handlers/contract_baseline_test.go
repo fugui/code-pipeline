@@ -300,6 +300,7 @@ func TestContractBaseline_DeprecatedRoutesReturn404(t *testing.T) {
 		{http.MethodGet, "/api/managed-repos/batch-branch-logs", nil},
 		{http.MethodGet, "/api/managed-repos/protected-rules", nil},
 		{http.MethodPost, "/api/managed-repos/protected-rules", []byte(`{}`)},
+		{http.MethodPost, "/api/managed-repos", []byte(`{}`)},
 	}
 
 	for _, tc := range cases {

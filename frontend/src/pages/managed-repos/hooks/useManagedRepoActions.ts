@@ -2,6 +2,15 @@ import { useState, useEffect, useCallback } from 'react'
 import type React from 'react'
 import { useConfirm } from '@code/common'
 import {
+  buildRepoCreateApprovalPayload,
+  type RepoCreateDraft,
+} from '../../../utils/approvalHelpers'
+import type {
+  ApprovalArchBindingItem,
+  ApprovalArchCreateSpec,
+  ArchTreeNodeOption,
+} from '../../../types'
+import {
   buildBatchEditPayload,
   buildEditRepoPayload,
   type BatchEditManagedRepoForm,
@@ -58,6 +67,8 @@ export interface UseManagedRepoActionsParams {
   fetchRepos: (groupId?: number, includeArchivedOverride?: boolean) => void
   fetchLinkageSummary: () => void
   fetchArchElementsForDrawer: () => void
+  archTree: ArchTreeNodeOption[]
+  fetchArchTree: () => void
   clearDeepLinkParams: () => void
   showToast: (type: 'success' | 'error' | 'warning', text: string) => void
 }
@@ -109,6 +120,8 @@ export function useManagedRepoActions({
   fetchRepos,
   fetchLinkageSummary,
   fetchArchElementsForDrawer,
+  archTree,
+  fetchArchTree,
   clearDeepLinkParams,
   showToast,
 }: UseManagedRepoActionsParams) {
@@ -191,7 +204,21 @@ export function useManagedRepoActions({
   const [newRepoTags, setNewRepoTags] = useState('')
   const [newRepoDescription, setNewRepoDescription] = useState('')
   const [newRepoDefaultBranch, setNewRepoDefaultBranch] = useState('master')
-  const [newRepoSyncToBench, setNewRepoSyncToBench] = useState(true)
+  const [newRepoArchBindMode, setNewRepoArchBindMode] = useState<'existing' | 'create'>('existing')
+  const [newRepoArchBindings, setNewRepoArchBindings] = useState<ApprovalArchBindingItem[]>([])
+  const [newRepoArchCreateSpec, setNewRepoArchCreateSpec] = useState<ApprovalArchCreateSpec>({
+    parent_id: 0,
+    type: 'module',
+    identifier: '',
+    name_cn: '',
+    name_en: '',
+    fd_code: '',
+    subdirectory: '',
+    build_dir: '',
+    artifacts: '',
+    description: '',
+  })
+  const [isSubmittingCreateRepo, setIsSubmittingCreateRepo] = useState(false)
 
   // 新建分支表单
   const [newBranchName, setNewBranchName] = useState('')
@@ -760,64 +787,106 @@ export function useManagedRepoActions({
     setNewRepoTags('')
     setNewRepoDescription('')
     setNewRepoDefaultBranch('master')
-    setNewRepoSyncToBench(true)
+    setNewRepoArchBindMode('existing')
+    setNewRepoArchBindings([])
+    setNewRepoArchCreateSpec({
+      parent_id: 0,
+      type: 'module',
+      identifier: '',
+      name_cn: '',
+      name_en: '',
+      fd_code: '',
+      subdirectory: '',
+      build_dir: '',
+      artifacts: '',
+      description: '',
+    })
   }, [systemProducts])
 
-  const openCreateRepoDrawer = useCallback(() => {
-    if (groups.length === 0) {
-      showToast('error', '系统中暂无嵌套组，请先联系管理员创建顶层组！')
-      return
-    }
-    setNewRepoGroup(selectedGroup?.id || groups[0]?.id || 0)
-    setShowRepoModal(true)
-  }, [groups, selectedGroup?.id, showToast])
+  const openCreateRepoDrawer = useCallback(
+    (draft?: RepoCreateDraft) => {
+      if (groups.length === 0) {
+        showToast('error', '系统中暂无嵌套组，请先联系管理员创建顶层组！')
+        return
+      }
+      if (draft) {
+        setNewRepoGroup(draft.managed_group_id || selectedGroup?.id || groups[0]?.id || 0)
+        setNewRepoName(draft.repo_name)
+        setNewRepoDefaultBranch(draft.default_branch)
+        setNewRepoOwnerID(draft.owner_id)
+        setNewRepoDepartmentID(draft.department_id)
+        setNewRepoProductID(draft.product_id)
+        setNewRepoSubsystemID(draft.subsystem_id)
+        setNewRepoLanguage(draft.language)
+        setNewRepoMachineTypes(draft.machine_types)
+        setNewRepoTags(draft.tags)
+        setNewRepoDescription(draft.description)
+        setNewRepoArchBindMode(draft.arch_bind_mode)
+        setNewRepoArchBindings(draft.arch_bindings)
+        setNewRepoArchCreateSpec(draft.arch_create_spec)
+      } else {
+        setNewRepoGroup(selectedGroup?.id || groups[0]?.id || 0)
+      }
+      fetchArchTree()
+      setShowRepoModal(true)
+    },
+    [groups, selectedGroup?.id, showToast, fetchArchTree],
+  )
 
   const handleCreateRepo = useCallback(
     (e: React.FormEvent) => {
       e.preventDefault()
-      if (!newRepoName || !newRepoGroup) return
-
-      const payload = {
-        type: 'repo_create',
-        managed_group_id: newRepoGroup,
-        repo_name: newRepoName,
-        name: newRepoName,
-        owner_id: newRepoOwnerID || undefined,
-        department_id: newRepoDepartmentID || undefined,
-        subsystem_id: newRepoSubsystemID || undefined,
-        language: newRepoLanguage,
-        machine_type: newRepoMachineTypes.join(', '),
-        tags: newRepoTags,
-        description: newRepoDescription,
-        default_branch: newRepoDefaultBranch,
-        target_branch: newRepoDefaultBranch,
-        sync_to_bench: newRepoSyncToBench,
-        reason: newRepoDescription || '申请新建被管代码仓',
+      const built = buildRepoCreateApprovalPayload(
+        {
+          managed_group_id: newRepoGroup,
+          repo_name: newRepoName,
+          default_branch: newRepoDefaultBranch,
+          owner_id: newRepoOwnerID,
+          department_id: newRepoDepartmentID,
+          language: newRepoLanguage,
+          machine_types: newRepoMachineTypes,
+          tags: newRepoTags,
+          description: newRepoDescription,
+          arch_bind_mode: newRepoArchBindMode,
+          arch_bindings: newRepoArchBindings,
+          arch_create_spec: newRepoArchCreateSpec,
+        },
+        archTree,
+      )
+      if (built.error || !built.payload) {
+        showToast('error', built.error || '表单校验失败')
+        return
       }
 
-      createManagedApproval(payload, { apiBase, token })
+      setIsSubmittingCreateRepo(true)
+      createManagedApproval(built.payload, { apiBase, token })
         .then(() => {
-          showToast('success', `代码仓 "${newRepoName}" 创建申请单已成功提交！等待审批核准。`)
+          showToast('success', `代码仓 "${newRepoName}" 创建申请单已成功提交！等待审核人核准。`)
           resetRepoForm()
+          fetchArchTree()
         })
         .catch(err => showToast('error', getErrorMessage(err, '提交申请单失败')))
+        .finally(() => setIsSubmittingCreateRepo(false))
     },
     [
       newRepoName,
       newRepoGroup,
       newRepoOwnerID,
       newRepoDepartmentID,
-      newRepoSubsystemID,
       newRepoLanguage,
       newRepoMachineTypes,
       newRepoTags,
       newRepoDescription,
       newRepoDefaultBranch,
-      newRepoSyncToBench,
+      newRepoArchBindMode,
+      newRepoArchBindings,
+      newRepoArchCreateSpec,
+      archTree,
       apiBase,
       token,
       showToast,
       resetRepoForm,
+      fetchArchTree,
     ],
   )
 
@@ -1008,8 +1077,13 @@ export function useManagedRepoActions({
     setNewRepoDescription,
     newRepoDefaultBranch,
     setNewRepoDefaultBranch,
-    newRepoSyncToBench,
-    setNewRepoSyncToBench,
+    newRepoArchBindMode,
+    setNewRepoArchBindMode,
+    newRepoArchBindings,
+    setNewRepoArchBindings,
+    newRepoArchCreateSpec,
+    setNewRepoArchCreateSpec,
+    isSubmittingCreateRepo,
     newBranchName,
     setNewBranchName,
     newBranchSource,

@@ -13,11 +13,13 @@ import {
 import {
   getErrorMessage,
   getManagedLinkageSummary,
+  getManagedRepoArchTree,
   getSystemOptions,
   listArchElements,
   listManagedGroups,
   listManagedRepos,
 } from '../../../api'
+import type { ArchTreeNodeOption } from '../../../types'
 import {
   getCurrentUser,
   isAnyAncestorHidden,
@@ -53,6 +55,7 @@ export function useManagedReposData({
   const [linkageMap, setLinkageMap] = useState<Record<string, ManagedRepoLinkageItem>>({})
   const [linkageFilter, setLinkageFilter] = useState<LinkageFilterKey>('all')
   const [archElements, setArchElements] = useState<ArchElementOption[]>([])
+  const [archTree, setArchTree] = useState<ArchTreeNodeOption[]>([])
 
   const [systemUsers, setSystemUsers] = useState<SystemUserOption[]>([])
   const [systemDepartments, setSystemDepartments] = useState<Department[]>([])
@@ -169,9 +172,18 @@ export function useManagedReposData({
       .catch(err => console.error('Failed to fetch arch elements:', err))
   }, [isEmbedded, token])
 
+  const fetchArchTree = useCallback(() => {
+    getManagedRepoArchTree({ apiBase, token })
+      .then(data => {
+        setArchTree(Array.isArray(data) ? data : [])
+      })
+      .catch(err => console.error('Failed to fetch arch tree:', err))
+  }, [apiBase, token])
+
   useEffect(() => {
     fetchGroups()
     fetchSystemOptions()
+    fetchArchTree()
   }, [])
 
   // 监听并同步 URL group_id 参数变化到组件 State
@@ -407,6 +419,7 @@ export function useManagedReposData({
     setLinkageFilter,
     linkageStats,
     archElements,
+    archTree,
     systemUsers,
     systemDepartments,
     systemProducts,
@@ -439,6 +452,7 @@ export function useManagedReposData({
     fetchRepos,
     fetchLinkageSummary,
     fetchArchElementsForDrawer,
+    fetchArchTree,
     handleGroupSelect,
     clearDeepLinkParams,
   }

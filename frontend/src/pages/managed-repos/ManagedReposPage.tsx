@@ -1,8 +1,10 @@
-import React, { useCallback, useRef } from 'react'
-import { useNavigate } from 'react-router-dom'
+import React, { useCallback, useEffect, useRef } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { useToast } from '@code/common'
 import { Eye, EyeOff, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import type { ManagedDrawerTab } from '../../utils/managedRepoLinkage'
+import { extractRepoCreateDraftFromApproval } from '../../utils/approvalHelpers'
+import type { ManagedRepoApproval } from '../../types'
 import type { ManagedRepository, ManagedReposProps } from './types'
 import { useManagedReposData } from './hooks/useManagedReposData'
 import { useManagedRepoActions } from './hooks/useManagedRepoActions'
@@ -26,6 +28,7 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
   token,
 }) => {
   const navigate = useNavigate()
+  const location = useLocation()
   const { showToast: toast } = useToast()
   const showToast = useCallback(
     (type: 'success' | 'error' | 'warning', text: string) => {
@@ -63,11 +66,25 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
     fetchRepos: data.fetchRepos,
     fetchLinkageSummary: data.fetchLinkageSummary,
     fetchArchElementsForDrawer: data.fetchArchElementsForDrawer,
+    archTree: data.archTree,
+    fetchArchTree: data.fetchArchTree,
     clearDeepLinkParams: data.clearDeepLinkParams,
     showToast,
   })
 
   onDeepLinkOpenRef.current = actions.handleOpenControlDrawer
+
+  const openCreateDrawerRef = useRef(actions.openCreateRepoDrawer)
+  openCreateDrawerRef.current = actions.openCreateRepoDrawer
+
+  useEffect(() => {
+    const state = location.state as { resubmitApproval?: ManagedRepoApproval } | null
+    const resubmit = state?.resubmitApproval
+    if (!resubmit || data.groups.length === 0) return
+    const draft = extractRepoCreateDraftFromApproval(resubmit, data.archTree)
+    openCreateDrawerRef.current(draft)
+    navigate(location.pathname + location.search, { replace: true, state: null })
+  }, [location.state, location.pathname, location.search, data.groups.length, data.archTree, navigate])
 
   const handleNavigateBenchRepo = useCallback(
     (benchRepoId: number) => {
@@ -216,7 +233,7 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
             )}
             <button
               type="button"
-              onClick={actions.openCreateRepoDrawer}
+              onClick={() => actions.openCreateRepoDrawer()}
               className="btn btn-primary"
             >
               <Plus size={16} /> 申请新建代码仓
@@ -282,7 +299,7 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
             sortOrder={data.sortOrder}
             onSort={data.handleSort}
             onResetFilters={handleResetFilters}
-            onOpenCreateRepo={actions.openCreateRepoDrawer}
+            onOpenCreateRepo={() => actions.openCreateRepoDrawer()}
             onOpenCreateGroup={() => actions.setShowGroupModal(true)}
             onToggleSelectPage={(checked) => {
               const pageIds = data.paginatedRepos.map(r => r.id)
@@ -388,6 +405,7 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         systemDepartments={data.systemDepartments}
         systemProducts={data.systemProducts}
         systemSubsystems={data.systemSubsystems}
+        archTree={data.archTree}
         currentUser={data.currentUser}
         newRepoName={actions.newRepoName}
         newRepoGroup={actions.newRepoGroup}
@@ -402,7 +420,10 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         newRepoTags={actions.newRepoTags}
         newRepoDescription={actions.newRepoDescription}
         newRepoDefaultBranch={actions.newRepoDefaultBranch}
-        newRepoSyncToBench={actions.newRepoSyncToBench}
+        archBindMode={actions.newRepoArchBindMode}
+        archBindings={actions.newRepoArchBindings}
+        archCreateSpec={actions.newRepoArchCreateSpec}
+        isSubmitting={actions.isSubmittingCreateRepo}
         onClose={actions.resetRepoForm}
         onSubmit={actions.handleCreateRepo}
         onRepoNameChange={actions.setNewRepoName}
@@ -418,7 +439,9 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         onRepoTagsChange={actions.setNewRepoTags}
         onRepoDescriptionChange={actions.setNewRepoDescription}
         onRepoDefaultBranchChange={actions.setNewRepoDefaultBranch}
-        onRepoSyncToBenchChange={actions.setNewRepoSyncToBench}
+        onArchBindModeChange={actions.setNewRepoArchBindMode}
+        onArchBindingsChange={actions.setNewRepoArchBindings}
+        onArchCreateSpecChange={actions.setNewRepoArchCreateSpec}
       />
 
       <EditRepoModal

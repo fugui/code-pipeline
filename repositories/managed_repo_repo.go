@@ -48,6 +48,7 @@ type StaleRepoTopItem struct {
 type ManagedRepoRepository interface {
 	FindByID(ctx context.Context, id uint) (*models.ManagedRepository, error)
 	FindByIDPreloaded(ctx context.Context, id uint) (*models.ManagedRepository, error)
+	ExistsByGroupAndName(ctx context.Context, groupID uint, name string) (bool, error)
 	List(ctx context.Context, filter ManagedRepoListFilter) ([]models.ManagedRepository, error)
 	ListByIDs(ctx context.Context, ids []uint) ([]models.ManagedRepository, error)
 	ListForLinkage(ctx context.Context, filter ManagedRepoLinkageFilter) ([]models.ManagedRepository, error)
@@ -88,6 +89,17 @@ func (r *GormManagedRepoRepository) FindByID(ctx context.Context, id uint) (*mod
 		return nil, mapNotFound(err)
 	}
 	return &repo, nil
+}
+
+func (r *GormManagedRepoRepository) ExistsByGroupAndName(ctx context.Context, groupID uint, name string) (bool, error) {
+	var count int64
+	if err := r.db.WithContext(ctx).
+		Model(&models.ManagedRepository{}).
+		Where("managed_group_id = ? AND LOWER(name) = LOWER(?)", groupID, name).
+		Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
 }
 
 func (r *GormManagedRepoRepository) FindByIDPreloaded(ctx context.Context, id uint) (*models.ManagedRepository, error) {

@@ -46,6 +46,7 @@ func buildManagedSyncRouter(db *gorm.DB, cfg *models.Config) *gin.Engine {
 	}))
 	{
 		api.GET("/managed-repos/linkage-summary", h.GetManagedReposLinkageSummary)
+		api.POST("/managed-approvals/:id/approve", h.ApproveManagedApproval)
 
 		admin := api.Group("")
 		admin.Use(commonAuth.RequireAdmin(commonAuth.RolePipelineAdmin))
@@ -55,7 +56,6 @@ func buildManagedSyncRouter(db *gorm.DB, cfg *models.Config) *gin.Engine {
 			admin.POST("/managed-repos/onboard-bench", h.OnboardManagedReposToBench)
 			admin.POST("/managed-repos/offboard-bench", h.OffboardManagedReposFromBench)
 			admin.POST("/managed-repos/:id/retry-sync", h.RetrySyncManagedRepoToBench)
-			admin.POST("/managed-approvals/:id/approve", h.ApproveManagedApproval)
 		}
 	}
 	return r
@@ -330,18 +330,39 @@ func TestBatchUpdateAndOnboardOffboard(t *testing.T) {
 func TestApproveManagedApproval_AutoSyncToBench(t *testing.T) {
 	db := setupManagedRepoSyncTestDB(t)
 
-	admin := models.User{Username: "approver", Email: "approver@example.com", Name: "Approver", Roles: datatypes.JSON([]byte(`["pipeline_admin"]`)), IsActive: true}
-	db.Create(&admin)
+	applicant := models.User{Username: "req_user", Email: "req@example.com", Name: "Requester", IsActive: true}
+	reviewer := models.User{Username: "approver", Email: "approver@example.com", Name: "Approver", Roles: datatypes.JSON([]byte(`[]`)), IsActive: true}
+	db.Create(&applicant)
+	db.Create(&reviewer)
+	db.Create(&models.ApprovalReviewer{
+		UserID:       reviewer.ID,
+		ApprovalType: "all",
+		ScopeType:    "global",
+		ScopeID:      0,
+		IsActive:     true,
+	})
+
+	prod := models.Subsystem{Identifier: "PROD_SYNC", NameCn: "同步产品", NameEn: "SyncProd", Type: "product"}
+	db.Create(&prod)
+	sub := models.Subsystem{Identifier: "SUB_SYNC", NameCn: "同步子系统", NameEn: "SyncSub", Type: "subsystem", ParentID: &prod.ID}
+	db.Create(&sub)
+	mod := models.Subsystem{Identifier: "MOD_SYNC", NameCn: "同步模块", NameEn: "SyncMod", Type: "module", ParentID: &sub.ID}
+	db.Create(&mod)
+
 	grp := models.ManagedGroup{ID: 30, Name: "app", Path: "app", FullPath: "org/app"}
 	db.Create(&grp)
 
+	bindingsJSON, _ := json.Marshal([]models.ApprovalArchBindingItem{{ElementID: mod.ID}})
 	approval := models.ManagedRepoApproval{
 		Type:           "repo_create",
-		ApplicantID:    admin.ID,
+		ApplicantID:    applicant.ID,
 		ManagedGroupID: grp.ID,
 		RepoName:       "approved-repo",
+		SubsystemID:    &sub.ID,
 		DefaultBranch:  "main",
 		SyncToBench:    true,
+		ArchBindMode:   "existing",
+		ArchBindings:   datatypes.JSON(bindingsJSON),
 		Status:         "pending",
 	}
 	db.Create(&approval)
@@ -361,7 +382,7 @@ func TestApproveManagedApproval_AutoSyncToBench(t *testing.T) {
 		if r.URL.Path == "/api/repos/sync-from-managed" {
 			atomic.AddInt32(&benchSynced, 1)
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"results":[{"project_id":"3001","bench_repo_id":301,"action":"created"}]}`))
+			_, _ = w.Write([]byte(`{"results":[{"project_id":"3001","bench_repo_id":301,"action":"created","bound_arch_element_ids":[` + strconv.Itoa(int(mod.ID)) + `]}]}`))
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
@@ -375,7 +396,7 @@ func TestApproveManagedApproval_AutoSyncToBench(t *testing.T) {
 	cfg.BenchSync.BaseURL = benchSrv.URL
 
 	r := buildManagedSyncRouter(db, cfg)
-	tok := signPipelineTestToken(t, cfg.Auth.JWTSecret, admin, []string{commonAuth.RolePipelineAdmin})
+	tok := signPipelineTestToken(t, cfg.Auth.JWTSecret, reviewer, []string{})
 
 	w := httptest.NewRecorder()
 	req, _ := http.NewRequest("POST", "/api/managed-approvals/"+strconv.Itoa(int(approval.ID))+"/approve", bytes.NewBufferString(`{"comment":"ok"}`))
@@ -388,6 +409,17 @@ func TestApproveManagedApproval_AutoSyncToBench(t *testing.T) {
 	}
 	if atomic.LoadInt32(&benchSynced) != 1 {
 		t.Fatalf("expected auto sync to bench on repo_create approval, calls=%d", atomic.LoadInt32(&benchSynced))
+	}
+
+	var approvedOut models.ManagedRepoApproval
+	_ = json.Unmarshal(w.Body.Bytes(), &approvedOut)
+	if approvedOut.ProvisionStatus != "completed" || approvedOut.BenchRepoID == nil || *approvedOut.BenchRepoID != 301 {
+		t.Fatalf("expected completed provision with bench_repo_id=301, got %+v", approvedOut)
+	}
+	var boundIDs []uint
+	_ = json.Unmarshal(approvedOut.BoundArchElementIDs, &boundIDs)
+	if len(boundIDs) != 1 || boundIDs[0] != mod.ID {
+		t.Fatalf("expected bound_arch_element_ids=[%d], got %+v", mod.ID, boundIDs)
 	}
 
 	var created models.ManagedRepository
