@@ -1,0 +1,255 @@
+/* ==========================================================================
+   ManagedBranchHealth 页面样式 (BEM: .code-branch-health-*)
+   复用 @code/common theme.css 语义变量，支持亮暗双模主题
+   ========================================================================== */
+
+.code-branch-health-page {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+/* ── 顶部横幅 ── */
+.code-branch-health-banner {
+  padding: 24px;
+}
+
+.code-branch-health-banner-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.code-branch-health-banner-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: var(--color-danger-subtle);
+  color: var(--color-danger);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.code-branch-health-banner-title {
+  font-size: 20px;
+  font-weight: 700;
+  margin: 0;
+  color: var(--color-text-primary);
+}
+
+.code-branch-health-banner-desc {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
+/* ── 主体左右布局 ── */
+.code-branch-health-layout {
+  display: grid;
+  grid-template-columns: 320px 1fr;
+  gap: 24px;
+}
+
+/* ── 左侧仓库列表 ── */
+.code-branch-health-sidebar {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.code-branch-health-sidebar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.code-branch-health-sidebar-title {
+  font-size: 15px;
+  font-weight: 600;
+  margin: 0;
+  color: var(--color-text-primary);
+}
+
+.code-branch-health-repo-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 600px;
+  overflow-y: auto;
+}
+
+.code-branch-health-repo-item {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-primary);
+  background: var(--color-bg-app);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: var(--transition-fast);
+}
+
+.code-branch-health-repo-item:hover {
+  border-color: var(--color-border-hover);
+}
+
+.code-branch-health-repo-item--active,
+.code-branch-health-repo-item--active:hover {
+  border-color: var(--color-primary);
+  background: var(--color-primary-subtle);
+}
+
+.code-branch-health-repo-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.code-branch-health-repo-name {
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--color-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.code-branch-health-stale-badge {
+  font-size: 10px;
+  padding: 2px 6px;
+  flex-shrink: 0;
+}
+
+.code-branch-health-repo-meta {
+  font-size: 11px;
+  color: var(--color-text-secondary);
+  display: flex;
+  gap: 12px;
+}
+
+/* ── 右侧分支健康诊断表 ── */
+.code-branch-health-detail {
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.code-branch-health-detail-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--color-border-primary);
+  padding-bottom: 16px;
+}
+
+.code-branch-health-detail-title {
+  font-size: 18px;
+  font-weight: 700;
+  margin: 0;
+  color: var(--color-text-primary);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.code-branch-health-detail-meta {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  margin-top: 4px;
+}
+
+.code-branch-health-detail-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.code-branch-health-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* ── 图标语义色 ── */
+.code-branch-health-icon--primary {
+  color: var(--color-primary);
+}
+
+.code-branch-health-icon--success {
+  color: var(--color-success);
+}
+
+/* ── 加载态与空态 ── */
+.code-branch-health-state {
+  padding: 40px;
+  text-align: center;
+  color: var(--color-text-secondary);
+}
+
+.code-branch-health-state-icon {
+  margin-bottom: 8px;
+}
+
+.code-branch-health-state-text {
+  margin: 0;
+}
+
+.code-branch-health-state-text--lg {
+  font-size: 14px;
+}
+
+.code-branch-health-empty {
+  padding: 60px;
+  text-align: center;
+  color: var(--color-text-secondary);
+}
+
+/* ── 分支表格 ── */
+.code-branch-health-table-wrap {
+  overflow-x: auto;
+}
+
+.code-branch-health-table {
+  width: 100%;
+}
+
+.code-branch-health-col-check {
+  width: 40px;
+}
+
+.code-branch-health-branch-cell {
+  font-weight: 600;
+  font-family: var(--font-family-mono);
+}
+
+.code-branch-health-branch-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.code-branch-health-hash-cell {
+  font-family: var(--font-family-mono);
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.code-branch-health-time-cell {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.code-branch-health-author-cell {
+  font-size: 12px;
+}
+
+.code-branch-health-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}

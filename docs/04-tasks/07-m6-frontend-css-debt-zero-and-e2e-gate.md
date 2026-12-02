@@ -17,27 +17,27 @@
 
 | 原文件 / 模块 | 基线 `style={{` | 基线十六进制色值 | 基线 JS hover | M6 完成确认 |
 | :--- | :---: | :---: | :---: | :---: |
-| `App.tsx` | 33 | 3 | 0 | [ ] |
-| `components/ExecutionLogModal.tsx` | 18 | 3 | 0 | [ ] |
-| `components/PipelineModal.tsx` | 41 | 0 | 0 | [ ] |
-| `components/execution-scheme/*` *(原 `ExecutionSchemeModal.tsx`)* | 148 | 43 | 2 | [ ] |
-| `components/sync-diff/*` *(原 `SyncDiffModal.tsx`)* | 146 | 40 | 0 | [ ] |
-| `pages/Dashboard.tsx` | 91 | 27 | 0 | [ ] |
-| `pages/ManagedApprovals.tsx` | 129 | 31 | 0 | [ ] |
-| `pages/ManagedBranchHealth.tsx` | 41 | 5 | 0 | [ ] |
-| `pages/ManagedCompliance.tsx` | 34 | 6 | 0 | [ ] |
-| `pages/ManagedDashboard.tsx` | 45 | 18 | 2 | [ ] |
-| `pages/RealtimeMr.tsx` | 53 | 19 | 10 | [ ] |
-| `pages/RealtimeMrList.tsx` | 39 | 13 | 4 | [ ] |
-| `pages/managed-repos/*` *(原 `ManagedRepos.tsx`)* | 323 | 43 | 8 | [ ] |
-| `pages/pipeline-config/*` *(原 `PipelineConfig.tsx`)* | 193 | 30 | 2 | [ ] |
-| `pages/managed-committers/*` *(原 `ManagedCommitters.tsx`)* | 121 | 13 | 6 | [ ] |
-| `pages/repos/*` *(原 `Repos.tsx`)* | 83 | 15 | 10 | [ ] |
+| `App.tsx` | 33 | 3 | 0 | [x] |
+| `components/ExecutionLogModal.tsx` | 18 | 3 | 0 | [x] |
+| `components/PipelineModal.tsx` | 41 | 0 | 0 | [x] |
+| `components/execution-scheme/*` *(原 `ExecutionSchemeModal.tsx`)* | 148 | 43 | 2 | [x] |
+| `components/sync-diff/*` *(原 `SyncDiffModal.tsx`)* | 146 | 40 | 0 | [x] |
+| `pages/Dashboard.tsx` | 91 | 27 | 0 | [x] |
+| `pages/ManagedApprovals.tsx` | 129 | 31 | 0 | [x] |
+| `pages/ManagedBranchHealth.tsx` | 41 | 5 | 0 | [x] |
+| `pages/ManagedCompliance.tsx` | 34 | 6 | 0 | [x] |
+| `pages/ManagedDashboard.tsx` | 45 | 18 | 2 | [x] |
+| `pages/RealtimeMr.tsx` | 53 | 19 | 10 | [x] |
+| `pages/RealtimeMrList.tsx` | 39 | 13 | 4 | [x] |
+| `pages/managed-repos/*` *(原 `ManagedRepos.tsx`)* | 323 | 43 | 8 | [x] |
+| `pages/pipeline-config/*` *(原 `PipelineConfig.tsx`)* | 193 | 30 | 2 | [x] |
+| `pages/managed-committers/*` *(原 `ManagedCommitters.tsx`)* | 121 | 13 | 6 | [x] |
+| `pages/repos/*` *(原 `Repos.tsx`)* | 83 | 15 | 10 | [x] |
 
 ### 样式迁移规范核对
-- [ ] 在 `frontend/src/index.css` 中补充跨页面复用的通用语义工具类（如卡片标题栏、统计数值格、空状态提示、状态微章变体），避免各页面 CSS 重复 Copy-Paste 相同样式块。
-- [ ] 全部页面亮/暗主题均使用 `var(--color-*)`、`var(--shadow-*)`、`var(--radius-*)`、`var(--z-index-*)` Token。
-- [ ] 逐一检查残留 `style={{`：仅允许保留动态计算样式（如 `width: \`${percent}%\``、`paddingLeft: \`${level * 16}px\``），禁止保留静态 `display`、`margin`、`padding`、`fontSize`、`color`、`background` 等内联对象。
+- [x] 在 `frontend/src/index.css` 中补充跨页面复用的通用语义工具类（如卡片标题栏、统计数值格、空状态提示、状态微章变体），避免各页面 CSS 重复 Copy-Paste 相同样式块。
+- [x] 全部页面亮/暗主题均使用 `var(--color-*)`、`var(--shadow-*)`、`var(--radius-*)`、`var(--z-index-*)` Token。
+- [x] 逐一检查残留 `style={{`：仅允许保留动态计算样式（如 `width: \`${percent}%\``、`paddingLeft: \`${level * 16}px\``），禁止保留静态 `display`、`margin`、`padding`、`fontSize`、`color`、`background` 等内联对象。
 
 ---
 
@@ -45,19 +45,19 @@
 
 执行 [01-verification-and-deployment-guide.md](../06-ops/01-verification-and-deployment-guide.md) 中的全量验收与静态扫描命令，全部必须满足以下终验结果：
 
-- [ ] **后端隔离库测试**：`TEST_DB_DSN=... make test` 全部 PASS，**0 SKIP**，无 `handlers/logs/` 脏文件残留。
-- [ ] **前端门禁检查**：`make lint`（`tsc --noEmit` + `eslint --max-warnings 0` + `check-overlay-guard.mjs`）**0 错误、0 警告**。
-- [ ] **全量单二进制构建**：`make build` 成功生成 `frontend/dist`（含 `remoteEntry.js`）与 `code-pipeline` 二进制。
-- [ ] **静态债终验归零**：
-  - [ ] `gofmt -l .` 输出为空；
-  - [ ] 非测试 Go 文件 `_ =` 忽略错误 = `0`；
-  - [ ] `handlers/` / `services/` / `repositories/` 中 `database.DB` 引用 = `0`；
-  - [ ] 全部写接口均接入 `commonAudit.SetAuditContext`（或明确 `commonAudit.Skip`）；
-  - [ ] `frontend/src` 中 `any` = `0`；
-  - [ ] `frontend/src` 中原生 `alert(` / `confirm(` = `0`；
-  - [ ] `frontend/src` 中除 `src/api/client.ts` 外的 `fetch(` = `0`；
-  - [ ] `frontend/src` 中硬编码 `#xxx` 十六进制色值 = `0`；
-  - [ ] `frontend/src` 中 `onMouseEnter` / `onMouseLeave` 改写样式 = `0`；
-  - [ ] `frontend/src` 中非动态内联 `style={{` = `0`；
-  - [ ] 工作区与 `frontend/` 无 `package-lock.json`。
-- [ ] 更新 `README.md` 目录树描述（同步重构后的 `repositories/`、`services/clients/`、前端模块化结构），完成本任务卡勾选，执行最终 `git commit && git push`。
+- [x] **后端隔离库测试**：`TEST_DB_DSN=... make test` 全部 PASS，**0 SKIP**，无 `handlers/logs/` 脏文件残留。
+- [x] **前端门禁检查**：`make lint`（`tsc --noEmit` + `eslint --max-warnings 0` + `check-overlay-guard.mjs`）**0 错误、0 警告**。
+- [x] **全量单二进制构建**：`make build` 成功生成 `frontend/dist`（含 `remoteEntry.js`）与 `code-pipeline` 二进制。
+- [x] **静态债终验归零**：
+  - [x] `gofmt -l .` 输出为空；
+  - [x] 非测试 Go 文件 `_ =` 忽略错误 = `0`；
+  - [x] `handlers/` / `services/` / `repositories/` 中 `database.DB` 引用 = `0`；
+  - [x] 全部写接口均接入 `commonAudit.SetAuditContext`（或明确 `commonAudit.Skip`）；
+  - [x] `frontend/src` 中 `any` = `0`；
+  - [x] `frontend/src` 中原生 `alert(` / `confirm(` = `0`；
+  - [x] `frontend/src` 中除 `src/api/client.ts` 外的 `fetch(` = `0`；
+  - [x] `frontend/src` 中硬编码 `#xxx` 十六进制色值 = `0`；
+  - [x] `frontend/src` 中 `onMouseEnter` / `onMouseLeave` 改写样式 = `0`；
+  - [x] `frontend/src` 中非动态内联 `style={{` = `0`；
+  - [x] 工作区与 `frontend/` 无 `package-lock.json`。
+- [x] 更新 `README.md` 目录树描述（同步重构后的 `repositories/`、`services/clients/`、前端模块化结构），完成本任务卡勾选，执行最终 `git commit && git push`。

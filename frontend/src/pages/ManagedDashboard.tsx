@@ -6,6 +6,7 @@ import {
 } from 'lucide-react'
 import { ManagedDashboardStats } from '../types'
 import { getManagedDashboardStats, triggerComplianceAudit } from '../api'
+import './ManagedDashboard.css'
 
 interface ManagedDashboardProps {
   apiBase: string
@@ -13,18 +14,21 @@ interface ManagedDashboardProps {
   isAdmin?: boolean
 }
 
-const gradeColor: Record<string, string> = {
-  A: '#10b981',
-  B: '#f59e0b',
-  C: '#f97316',
-  D: '#f43f5e',
-}
+type KpiTone = 'primary' | 'success' | 'orange' | 'info' | 'warning'
 
-const gradeBg: Record<string, string> = {
-  A: 'rgba(16, 185, 129, 0.15)',
-  B: 'rgba(245, 158, 11, 0.15)',
-  C: 'rgba(249, 115, 22, 0.15)',
-  D: 'rgba(244, 63, 94, 0.15)',
+const getGradeModifier = (grade: string): string => {
+  switch (grade) {
+    case 'A':
+      return 'a'
+    case 'B':
+      return 'b'
+    case 'C':
+      return 'c'
+    case 'D':
+      return 'd'
+    default:
+      return 'unknown'
+  }
 }
 
 export const ManagedDashboard: React.FC<ManagedDashboardProps> = ({ apiBase, token, isAdmin }) => {
@@ -61,8 +65,8 @@ export const ManagedDashboard: React.FC<ManagedDashboardProps> = ({ apiBase, tok
 
   if (loading && !stats) {
     return (
-      <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '60vh', color: 'var(--text-secondary)' }}>
-        <RefreshCw size={20} className="animate-spin" style={{ marginRight: 8 }} />
+      <div className="code-mdash-loading">
+        <RefreshCw size={20} className="animate-spin code-mdash-loading-icon" />
         加载中...
       </div>
     )
@@ -77,19 +81,19 @@ export const ManagedDashboard: React.FC<ManagedDashboardProps> = ({ apiBase, tok
   const gradeTotal = stats.compliance_grade_a + stats.compliance_grade_b + stats.compliance_grade_c + stats.compliance_grade_d
 
   return (
-    <div className="animate-fade-in" style={{ display: 'flex', flexDirection: 'column', gap: 24, paddingBottom: 40 }}>
+    <div className="animate-fade-in code-mdash-page">
       {/* 页头 */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      <div className="code-mdash-header">
         <div>
-          <h2 style={{ margin: 0, fontSize: 24, fontWeight: 700, color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: 10 }}>
-            <BarChart3 size={24} style={{ color: '#6366f1' }} />
+          <h2 className="code-mdash-title">
+            <BarChart3 size={24} className="code-mdash-icon--primary" />
             管控 Dashboard
           </h2>
-          <p style={{ margin: '6px 0 0', color: 'var(--text-secondary)', fontSize: 14 }}>
+          <p className="code-mdash-subtitle">
             代码仓资产全景、合规度量与风险预警
           </p>
         </div>
-        <div style={{ display: 'flex', gap: 10 }}>
+        <div className="code-mdash-actions">
           <button
             onClick={fetchStats}
             disabled={loading}
@@ -112,56 +116,56 @@ export const ManagedDashboard: React.FC<ManagedDashboardProps> = ({ apiBase, tok
       </div>
 
       {/* KPI 卡片行 */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 16 }}>
-        <KpiCard icon={<Package size={18} />} label="纳管代码仓" value={`${stats.active_repos}`} sub={`总计 ${stats.total_repos} / 纳管率 ${managedRate}%`} color="#6366f1" />
-        <KpiCard icon={<Shield size={18} />} label="合规率" value={`${stats.compliance_rate.toFixed(1)}%`} sub={`平均分 ${stats.compliance_avg_score.toFixed(0)} / 已巡检 ${stats.compliance_total_reports}`} color="#10b981" />
-        <KpiCard icon={<GitBranch size={18} />} label="僵死分支" value={`${stats.total_stale_unmerged}`} sub={`已合并待清理 ${stats.total_stale_merged}`} color="#f97316" />
-        <KpiCard icon={<Webhook size={18} />} label="保护覆盖率" value={`${protectionRate}%`} sub={`Webhook ${webhookRate}%`} color="#0ea5e9" />
-        <KpiCard icon={<FileText size={18} />} label="待审批" value={`${stats.pending_approvals}`} sub={`有负责人 ${stats.repos_with_owner}/${stats.active_repos}`} color="#f59e0b" onClick={() => navigate('/managed-repos/approvals')} />
+      <div className="code-mdash-kpi-grid">
+        <KpiCard icon={<Package size={18} />} label="纳管代码仓" value={`${stats.active_repos}`} sub={`总计 ${stats.total_repos} / 纳管率 ${managedRate}%`} tone="primary" />
+        <KpiCard icon={<Shield size={18} />} label="合规率" value={`${stats.compliance_rate.toFixed(1)}%`} sub={`平均分 ${stats.compliance_avg_score.toFixed(0)} / 已巡检 ${stats.compliance_total_reports}`} tone="success" />
+        <KpiCard icon={<GitBranch size={18} />} label="僵死分支" value={`${stats.total_stale_unmerged}`} sub={`已合并待清理 ${stats.total_stale_merged}`} tone="orange" />
+        <KpiCard icon={<Webhook size={18} />} label="保护覆盖率" value={`${protectionRate}%`} sub={`Webhook ${webhookRate}%`} tone="info" />
+        <KpiCard icon={<FileText size={18} />} label="待审批" value={`${stats.pending_approvals}`} sub={`有负责人 ${stats.repos_with_owner}/${stats.active_repos}`} tone="warning" onClick={() => navigate('/managed-repos/approvals')} />
       </div>
 
       {/* 中部：合规等级分布 + 排行榜 */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+      <div className="code-mdash-mid-grid">
         {/* 合规等级分布 */}
         <div className="glass-card">
-          <h3 style={{ margin: '0 0 16px', fontSize: 16, fontWeight: 600, color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Shield size={16} style={{ color: '#6366f1' }} />
+          <h3 className="code-mdash-section-title">
+            <Shield size={16} className="code-mdash-icon--primary" />
             合规等级分布
           </h3>
           {gradeTotal > 0 ? (
             <div>
               {/* 条形图 */}
-              <div style={{ display: 'flex', borderRadius: 8, overflow: 'hidden', height: 32, marginBottom: 16, border: '1px solid var(--border-color)' }}>
+              <div className="code-mdash-grade-bar">
                 {(['A', 'B', 'C', 'D'] as const).map(g => {
                   const count = stats[`compliance_grade_${g.toLowerCase()}` as keyof ManagedDashboardStats] as number
                   const pct = gradeTotal > 0 ? (count / gradeTotal) * 100 : 0
                   if (pct === 0) return null
                   return (
-                    <div key={g} style={{
-                      width: `${pct}%`, background: gradeColor[g], display: 'flex',
-                      alignItems: 'center', justifyContent: 'center', fontSize: 12, fontWeight: 700, color: '#fff',
-                      minWidth: pct > 3 ? 'auto' : 0, transition: 'width 0.5s ease'
-                    }}>
+                    <div
+                      key={g}
+                      className={`code-mdash-grade-segment code-mdash-grade-segment--${g.toLowerCase()}${pct <= 3 ? ' code-mdash-grade-segment--narrow' : ''}`}
+                      style={{ width: `${pct}%` }}
+                    >
                       {pct > 8 ? `${g} ${count}` : ''}
                     </div>
                   )
                 })}
               </div>
               {/* 图例 */}
-              <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap' }}>
+              <div className="code-mdash-grade-legend">
                 {(['A', 'B', 'C', 'D'] as const).map(g => {
                   const count = stats[`compliance_grade_${g.toLowerCase()}` as keyof ManagedDashboardStats] as number
                   return (
-                    <div key={g} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, color: 'var(--text-secondary)' }}>
-                      <span style={{ width: 10, height: 10, borderRadius: 2, background: gradeColor[g], display: 'inline-block' }} />
-                      {g} 级: <strong style={{ color: 'var(--text-main)' }}>{count}</strong> 个 ({gradeTotal > 0 ? ((count / gradeTotal) * 100).toFixed(0) : 0}%)
+                    <div key={g} className="code-mdash-grade-legend-item">
+                      <span className={`code-mdash-grade-dot code-mdash-grade-dot--${g.toLowerCase()}`} />
+                      {g} 级: <strong className="code-mdash-grade-count">{count}</strong> 个 ({gradeTotal > 0 ? ((count / gradeTotal) * 100).toFixed(0) : 0}%)
                     </div>
                   )
                 })}
               </div>
             </div>
           ) : (
-            <div style={{ color: 'var(--text-muted)', fontSize: 14, textAlign: 'center', padding: '24px 0' }}>
+            <div className="code-mdash-empty">
               暂无合规巡检数据，请先执行巡检
             </div>
           )}
@@ -169,34 +173,25 @@ export const ManagedDashboard: React.FC<ManagedDashboardProps> = ({ apiBase, tok
 
         {/* 僵死分支 Top5 */}
         <div className="glass-card">
-          <h3 style={{ margin: '0 0 16px', fontSize: 16, fontWeight: 600, color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: 8 }}>
-            <AlertTriangle size={16} style={{ color: '#f97316' }} />
+          <h3 className="code-mdash-section-title">
+            <AlertTriangle size={16} className="code-mdash-icon--orange" />
             僵死分支 Top5
           </h3>
           {stats.stale_top5 && stats.stale_top5.length > 0 ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div className="code-mdash-stale-list">
               {stats.stale_top5.map((item, i) => (
-                <div key={item.repo_id} style={{
-                  display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                  padding: '10px 14px', background: 'var(--portal-bg-color, rgba(255,255,255,0.03))', borderRadius: 8,
-                  border: '1px solid var(--border-color)'
-                }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                    <span style={{
-                      width: 22, height: 22, borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center',
-                      fontSize: 12, fontWeight: 700,
-                      background: i === 0 ? '#f43f5e' : i === 1 ? '#f97316' : i === 2 ? '#f59e0b' : 'var(--border-color)',
-                      color: i < 3 ? '#fff' : 'var(--text-secondary)'
-                    }}>{i + 1}</span>
-                    <span style={{ color: 'var(--text-main)', fontSize: 14, fontWeight: 500 }}>{item.repo_name}</span>
+                <div key={item.repo_id} className="code-mdash-stale-item">
+                  <div className="code-mdash-stale-left">
+                    <span className={`code-mdash-rank code-mdash-rank--${i < 3 ? i + 1 : 'other'}`}>{i + 1}</span>
+                    <span className="code-mdash-stale-name">{item.repo_name}</span>
                   </div>
-                  <span style={{ color: '#f97316', fontWeight: 700, fontSize: 14 }}>{item.stale_unmerged_count} 个分支</span>
+                  <span className="code-mdash-stale-count">{item.stale_unmerged_count} 个分支</span>
                 </div>
               ))}
             </div>
           ) : (
-            <div style={{ color: 'var(--text-muted)', fontSize: 14, textAlign: 'center', padding: '24px 0' }}>
-              <CheckCircle2 size={20} style={{ marginBottom: 6, color: '#10b981' }} /><br />所有仓库分支状况良好
+            <div className="code-mdash-empty">
+              <CheckCircle2 size={20} className="code-mdash-empty-icon code-mdash-icon--success" /><br />所有仓库分支状况良好
             </div>
           )}
         </div>
@@ -204,42 +199,36 @@ export const ManagedDashboard: React.FC<ManagedDashboardProps> = ({ apiBase, tok
 
       {/* 底部：合规评分最低仓库 */}
       <div className="glass-card">
-        <h3 style={{ margin: '0 0 16px', fontSize: 16, fontWeight: 600, color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: 8 }}>
-          <TrendingDown size={16} style={{ color: '#f43f5e' }} />
+        <h3 className="code-mdash-section-title">
+          <TrendingDown size={16} className="code-mdash-icon--danger" />
           合规评分最低仓库 Top5
         </h3>
         {stats.compliance_bottom5 && stats.compliance_bottom5.length > 0 ? (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
-            {stats.compliance_bottom5.map(item => (
-              <div key={item.repo_id} style={{
-                display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                padding: '12px 16px', background: 'var(--portal-bg-color, rgba(255,255,255,0.03))', borderRadius: 8,
-                border: '1px solid var(--border-color)', cursor: 'pointer',
-                transition: 'var(--transition)'
-              }}
-                onClick={() => navigate(`/managed-repos/hub?repo_id=${item.repo_id}`)}
-                onMouseEnter={e => (e.currentTarget.style.borderColor = 'var(--border-active)')}
-                onMouseLeave={e => (e.currentTarget.style.borderColor = 'var(--border-color)')}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10, overflow: 'hidden' }}>
-                  <span style={{
-                    fontWeight: 700, fontSize: 15, color: gradeColor[item.grade] || 'var(--text-secondary)',
-                    padding: '2px 8px', borderRadius: 4, background: gradeBg[item.grade] || 'var(--border-color)',
-                    minWidth: 24, textAlign: 'center'
-                  }}>{item.grade}</span>
-                  <span style={{ color: 'var(--text-main)', fontSize: 13, fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {item.repo_name}
-                  </span>
+          <div className="code-mdash-bottom-grid">
+            {stats.compliance_bottom5.map(item => {
+              const gradeMod = getGradeModifier(item.grade)
+              return (
+                <div
+                  key={item.repo_id}
+                  className="code-mdash-bottom-card"
+                  onClick={() => navigate(`/managed-repos/hub?repo_id=${item.repo_id}`)}
+                >
+                  <div className="code-mdash-bottom-left">
+                    <span className={`code-mdash-grade-badge code-mdash-grade-badge--${gradeMod}`}>{item.grade}</span>
+                    <span className="code-mdash-bottom-name">
+                      {item.repo_name}
+                    </span>
+                  </div>
+                  <div className="code-mdash-bottom-right">
+                    <span className={`code-mdash-bottom-score code-mdash-bottom-score--${gradeMod}`}>{item.score}分</span>
+                    <ArrowRight size={14} className="code-mdash-bottom-arrow" />
+                  </div>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <span style={{ color: gradeColor[item.grade] || 'var(--text-secondary)', fontWeight: 700, fontSize: 15 }}>{item.score}分</span>
-                  <ArrowRight size={14} style={{ color: 'var(--text-muted)' }} />
-                </div>
-              </div>
-            ))}
+              )
+            })}
           </div>
         ) : (
-          <div style={{ color: 'var(--text-muted)', fontSize: 14, textAlign: 'center', padding: '24px 0' }}>
+          <div className="code-mdash-empty">
             暂无合规巡检数据
           </div>
         )}
@@ -254,23 +243,18 @@ const KpiCard: React.FC<{
   label: string
   value: string
   sub: string
-  color: string
+  tone: KpiTone
   onClick?: () => void
-}> = ({ icon, label, value, sub, color, onClick }) => (
+}> = ({ icon, label, value, sub, tone, onClick }) => (
   <div
-    className="glass-card"
+    className={`glass-card code-mdash-kpi-card code-mdash-kpi-card--${tone}${onClick ? ' code-mdash-kpi-card--clickable' : ''}`}
     onClick={onClick}
-    style={{
-      padding: '18px 20px', cursor: onClick ? 'pointer' : 'default',
-      borderLeft: `4px solid ${color}`,
-      display: 'flex', flexDirection: 'column', gap: 4
-    }}
   >
-    <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--text-secondary)', fontSize: 13, fontWeight: 500 }}>
-      <span style={{ color }}>{icon}</span>
+    <div className="code-mdash-kpi-label">
+      <span className={`code-mdash-kpi-icon code-mdash-kpi-icon--${tone}`}>{icon}</span>
       {label}
     </div>
-    <div style={{ fontSize: 28, fontWeight: 700, color: 'var(--text-main)', letterSpacing: '-0.5px', marginTop: 4 }}>{value}</div>
-    <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>{sub}</div>
+    <div className="code-mdash-kpi-value">{value}</div>
+    <div className="code-mdash-kpi-sub">{sub}</div>
   </div>
 )

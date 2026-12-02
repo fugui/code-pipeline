@@ -106,7 +106,7 @@ make run
 ### 3. 前端独立开发
 ```bash
 cd frontend
-npm install
+npm install --no-package-lock
 npm run dev
 ```
 
@@ -116,30 +116,60 @@ npm run dev
 
 ```text
 code-pipeline/
-├── config.yaml             # 服务配置文件
-├── main.go                 # 程序入口与路由定义
-├── models/                 # 实体模型（引用 code-common/backend）
-│   ├── config.go           # 本地配置解析
-│   └── models.go           # Pipeline / Scheme / Baseline / Report 等模型
-├── handlers/               # HTTP API 控制层
-│   ├── execution.go        # 方案与执行管理（支持在线修改与脱敏）
-│   ├── pipeline_sync.go    # 三方流水线与方案同步逻辑
-│   ├── managed_repo.go     # 被管代码仓与组管理
-│   ├── managed_approval.go # 建仓与保护分支审批流
-│   ├── managed_batch_branch.go # 跨仓批量拉分支
-│   ├── compliance.go       # 合规基线与报告接口
-│   ├── auth.go             # 统一鉴权
-│   └── helpers.go          # 公共 Header 与 SSO 异常处理
-├── services/               # 核心业务服务
-│   ├── pipeline_client.go  # 三方 CI/CD 接口客户端
-│   ├── pipeline_client_apig.go # APIG 规范客户端
-│   ├── compliance_engine.go # 6 大维度合规巡检引擎
-│   ├── branch_audit.go     # 分支健康度审计
-│   └── token_manager.go    # APIG Token 内存缓存与自动刷新
-├── utils/                  # 模板引擎与占位符解析
-├── frontend/               # React 前端工程 (接入 @code/common)
-├── docs/                   # SDD/TDD 文档知识库（总索引见 docs/README.md）
-└── Makefile                # 自动化编译脚本
+├── config.yaml                   # 服务配置文件
+├── main.go                       # 程序入口与 DI 容器装配（含优雅停机）
+├── models/                       # 按域拆分的 GORM 实体模型（16 张存量表显式 TableName）
+│   ├── config.go                 # 本地配置解析（含 ExecutionLogDir 可配置）
+│   ├── shared.go                 # 共享只读模型声明
+│   ├── pipeline.go               # Pipeline / PipelineGroup / ExecutionScheme
+│   ├── execution.go              # ExecutionLog / ExecutionReport / MR Hook
+│   ├── managed_repo.go           # ManagedGroup / ManagedRepository / Branch
+│   ├── managed_approval.go       # ManagedRepoApproval / BatchBranchLog
+│   ├── compliance.go             # ComplianceBaseline / RepoComplianceReport
+│   └── committer.go              # ManagedCommitter / MergeGateLog
+├── repositories/                 # 数据访问仓储层（注入 *gorm.DB，统一 WithContext）
+│   ├── store.go                  # Repos 聚合容器与 TxManager 事务管理器
+│   ├── user_dept_repo.go         # 用户、部门与架构选项查询
+│   ├── repo_repo.go              # 代码仓与筛选选项查询
+│   ├── pipeline_repo.go          # 流水线、流水线组与执行方案仓储
+│   ├── managed_group_repo.go     # 被管组仓储与级联隐藏/删除
+│   ├── managed_repo_repo.go      # 被管代码仓与分支审计仓储
+│   ├── approval_repo.go          # 建仓与保护分支审批仓储
+│   ├── compliance_repo.go        # 合规基线与报告仓储
+│   ├── committer_repo.go         # Committer 与 Merge Gate 日志仓储
+│   └── mr_execution_repo.go      # MR Hook 与执行日志仓储
+├── services/                     # 核心业务服务层（纯领域逻辑，无 Gin/全局 DB 依赖）
+│   ├── container.go              # 服务 DI 容器装配
+│   ├── errors.go / types.go      # 领域错误与 DTO 定义
+│   ├── clients/
+│   │   ├── pipeline/             # 三方 CI/CD 与 APIG 客户端拆解子包
+│   │   └── codehub/              # CodeHub / Git 托管平台客户端拆解子包
+│   ├── pipeline_service.go       # 流水线与流水线组服务
+│   ├── execution_scheme_service.go # 执行方案 CRUD、校验与三方联动
+│   ├── pipeline_sync_service.go  # 双向差异比对与定向同步
+│   ├── managed_group_service.go  # 被管组管理与异步队列（GroupSyncQueue）
+│   ├── managed_repo_service.go   # 被管仓治理、纳管/取消纳管与分支清理
+│   ├── managed_approval_service.go # 审批流与建仓回滚保障
+│   ├── compliance_engine.go      # 多维度合规巡检引擎
+│   ├── committer_service.go      # Committer 管理与 Star 同步
+│   ├── merge_gate.go             # 线程安全 CommitterCache 门禁拦截
+│   ├── mr_fetcher.go             # MR 并发限流拉取器
+│   └── token_manager.go          # APIG Token 内存缓存与并发安全自动刷新
+├── handlers/                     # 薄 HTTP 适配层（参数校验、鉴权、审计上下文与响应映射）
+│   ├── handlers.go / routes.go   # Handler 依赖注入容器与集中路由注册
+│   ├── pagination.go / respond.go # 统一分页解析与错误映射
+│   └── *.go                      # 各领域路由处理器与契约/审计集成测试
+├── utils/                        # 模板引擎与占位符解析
+├── frontend/                     # React 18 + Vite 5 + TS 前端工程（接入 @code/common）
+│   └── src/
+│       ├── api/                  # 统一请求客户端（client.ts）与 9 个领域 API 模块
+│       ├── contexts/             # PipelineSchemeContext 共享弹窗与调度状态
+│       ├── routes/               # React Router 声明式路由表（兼容双模挂载）
+│       ├── components/           # 通用与模块化拆解组件（execution-scheme/、sync-diff/ 等）
+│       ├── pages/                # 模块化业务页面（managed-repos/、pipeline-config/、managed-committers/、repos/ 等）
+│       └── utils/                # 纯函数工具与单元测试
+├── docs/                         # SDD/TDD 文档知识库（总索引见 docs/README.md）
+└── Makefile                      # 自动化构建、测试、Lint 与 OverlayGuard 门禁脚本
 ```
 
 ---

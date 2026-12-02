@@ -11,6 +11,7 @@ import {
   triggerComplianceAudit,
   updateComplianceBaseline,
 } from '../api'
+import './ManagedCompliance.css'
 
 interface ManagedComplianceProps {
   isAdmin?: boolean
@@ -18,10 +19,10 @@ interface ManagedComplianceProps {
   token: string
 }
 
-const severityLabel: Record<string, { text: string; color: string; bg: string }> = {
-  critical: { text: '严重', color: '#f43f5e', bg: 'rgba(244, 63, 94, 0.15)' },
-  important: { text: '重要', color: '#f97316', bg: 'rgba(249, 115, 22, 0.15)' },
-  suggestion: { text: '建议', color: '#6366f1', bg: 'rgba(99, 102, 241, 0.15)' },
+const severityLabel: Record<string, { text: string; modifier: string }> = {
+  critical: { text: '严重', modifier: 'critical' },
+  important: { text: '重要', modifier: 'important' },
+  suggestion: { text: '建议', modifier: 'suggestion' },
 }
 
 const dimensionLabel: Record<string, string> = {
@@ -220,19 +221,19 @@ export const ManagedCompliance: React.FC<ManagedComplianceProps> = ({ isAdmin = 
   }
 
   return (
-    <div className="animate-fade-in" style={{ display: 'flex', flexDirection: 'column', gap: 24, paddingBottom: 40 }}>
+    <div className="animate-fade-in code-compliance-page">
       {/* 页头 */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      <div className="code-compliance-header">
         <div>
-          <h2 style={{ margin: 0, fontSize: 24, fontWeight: 700, color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: 10 }}>
-            <Shield size={24} style={{ color: '#6366f1' }} />
+          <h2 className="code-compliance-title">
+            <Shield size={24} className="code-compliance-title-icon" />
             代码仓合规基线配置
           </h2>
-          <p style={{ margin: '6px 0 0', color: 'var(--text-secondary)', fontSize: 14 }}>
+          <p className="code-compliance-subtitle">
             全域代码仓统一适用的研发安全、MR 审核防线、质量门禁与分支合规基准规范
           </p>
         </div>
-        <div style={{ display: 'flex', gap: 10 }}>
+        <div className="code-compliance-actions">
           <button onClick={triggerAudit} disabled={auditing} className="btn btn-secondary btn-small">
             <RefreshCw size={14} className={auditing ? 'animate-spin' : ''} />
             {auditing ? '巡检中...' : '全量合规巡检'}
@@ -243,7 +244,11 @@ export const ManagedCompliance: React.FC<ManagedComplianceProps> = ({ isAdmin = 
                 <RotateCcw size={14} />
                 恢复默认
               </button>
-              <button onClick={handleSave} disabled={submitting || !isDirty} className="btn btn-primary btn-small" style={{ opacity: (!isDirty && !submitting) ? 0.6 : 1 }}>
+              <button
+                onClick={handleSave}
+                disabled={submitting || !isDirty}
+                className={`btn btn-primary btn-small${(!isDirty && !submitting) ? ' code-compliance-save-btn--clean' : ''}`}
+              >
                 <Save size={14} />
                 {submitting ? '保存中...' : (isDirty ? '保存全局配置 *' : '已保存')}
               </button>
@@ -253,43 +258,43 @@ export const ManagedCompliance: React.FC<ManagedComplianceProps> = ({ isAdmin = 
       </div>
 
       {loading ? (
-        <div style={{ textAlign: 'center', padding: '60px 0', color: 'var(--text-secondary)' }}>
-          <RefreshCw size={20} className="animate-spin" style={{ marginBottom: 8 }} />
+        <div className="code-compliance-loading">
+          <RefreshCw size={20} className="animate-spin code-compliance-loading-icon" />
           <div>加载合规基线中...</div>
         </div>
       ) : (
         <>
           {/* 概览统计行 */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 14 }}>
+          <div className="code-compliance-kpi-grid">
             {[
-              { label: '生效规则数', value: enabledCount, sub: `共 ${rules.length} 项`, color: '#6366f1', bg: 'rgba(99,102,241,0.12)' },
-              { label: '严重 (Critical)', value: criticalCount, sub: '项已启用', color: severityLabel.critical.color, bg: severityLabel.critical.bg },
-              { label: '重要 (Important)', value: importantCount, sub: '项已启用', color: severityLabel.important.color, bg: severityLabel.important.bg },
-              { label: '建议 (Suggestion)', value: suggestionCount, sub: '项已启用', color: severityLabel.suggestion.color, bg: severityLabel.suggestion.bg },
+              { label: '生效规则数', value: enabledCount, sub: `共 ${rules.length} 项`, tone: 'primary' },
+              { label: '严重 (Critical)', value: criticalCount, sub: '项已启用', tone: 'critical' },
+              { label: '重要 (Important)', value: importantCount, sub: '项已启用', tone: 'important' },
+              { label: '建议 (Suggestion)', value: suggestionCount, sub: '项已启用', tone: 'suggestion' },
             ].map(kpi => (
-              <div key={kpi.label} className="glass-card" style={{ padding: '16px 20px' }}>
-                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 6 }}>{kpi.label}</div>
-                <div style={{ fontSize: 28, fontWeight: 700, color: kpi.color }}>{kpi.value}</div>
-                <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>{kpi.sub}</div>
+              <div key={kpi.label} className="glass-card code-compliance-kpi-card">
+                <div className="code-compliance-kpi-label">{kpi.label}</div>
+                <div className={`code-compliance-kpi-value code-compliance-kpi-value--${kpi.tone}`}>{kpi.value}</div>
+                <div className="code-compliance-kpi-sub">{kpi.sub}</div>
               </div>
             ))}
           </div>
 
           {/* 基线描述 + 更新时间 */}
           {isAdmin && (
-            <div className="glass-card" style={{ padding: '14px 18px', display: 'flex', alignItems: 'center', gap: 16 }}>
-              <label style={{ fontSize: 13, fontWeight: 500, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap' }}>
-                <Info size={14} style={{ color: '#6366f1' }} />
+            <div className="glass-card code-compliance-desc-bar">
+              <label className="code-compliance-desc-label">
+                <Info size={14} className="code-compliance-desc-icon" />
                 基线描述说明
               </label>
               <input
                 value={description}
                 onChange={e => { setDescription(e.target.value); setIsDirty(true) }}
                 placeholder="说明本全局合规基线的制定原则与管控要求..."
-                style={{ flex: 1 }}
+                className="code-compliance-desc-input"
               />
               {baseline?.updated_at && (
-                <span style={{ fontSize: 12, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
+                <span className="code-compliance-desc-updated">
                   最近更新: {new Date(baseline.updated_at).toLocaleString('zh-CN')}
                 </span>
               )}
@@ -307,51 +312,47 @@ export const ManagedCompliance: React.FC<ManagedComplianceProps> = ({ isAdmin = 
 
             const renderRule = (rule: ComplianceRule) => {
               const sev = severityLabel[rule.severity]
+              const severityModifier = rule.enabled && sev
+                ? `code-compliance-rule-severity--${sev.modifier}`
+                : 'code-compliance-rule-severity--disabled'
               return (
-                <div key={rule.check_key} style={{
-                  display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                  padding: '11px 14px',
-                  background: 'var(--portal-bg-color, rgba(255,255,255,0.02))',
-                  borderRadius: 8, border: '1px solid var(--border-color)',
-                  opacity: rule.enabled ? 1 : 0.55, transition: 'var(--transition)'
-                }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, minWidth: 0 }}>
+                <div
+                  key={rule.check_key}
+                  className={`code-compliance-rule-item${rule.enabled ? '' : ' code-compliance-rule-item--disabled'}`}
+                >
+                  <div className="code-compliance-rule-main">
                     <input
                       type="checkbox"
                       disabled={!isAdmin}
                       checked={rule.enabled}
                       onChange={() => toggleRule(rule.check_key)}
-                      style={{ width: 'auto', flexShrink: 0, cursor: isAdmin ? 'pointer' : 'default' }}
+                      className={`code-compliance-rule-checkbox${isAdmin ? ' code-compliance-rule-checkbox--interactive' : ''}`}
                     />
-                    <span style={{
-                      fontSize: 11, padding: '2px 7px', borderRadius: 4, flexShrink: 0,
-                      background: rule.enabled ? sev?.bg : 'var(--border-color)',
-                      color: rule.enabled ? sev?.color : 'var(--text-muted)', fontWeight: 600,
-                    }}>
+                    <span className={`code-compliance-rule-severity ${severityModifier}`}>
                       {sev?.text}
                     </span>
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontSize: 13, fontWeight: 500, color: rule.enabled ? 'var(--text-main)' : 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    <div className="code-compliance-rule-info">
+                      <div className={`code-compliance-rule-label${rule.enabled ? '' : ' code-compliance-rule-label--disabled'}`}>
                         {rule.label}
                       </div>
                       {ruleDescriptions[rule.check_key] && (
-                        <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 1 }}>
+                        <div className="code-compliance-rule-desc">
                           {ruleDescriptions[rule.check_key]}
                         </div>
                       )}
                     </div>
                   </div>
                   {rule.threshold > 0 && (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginLeft: 10, flexShrink: 0 }}>
-                      <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{getThresholdPrefix(rule.check_key)}</span>
+                    <div className="code-compliance-rule-threshold">
+                      <span className="code-compliance-threshold-prefix">{getThresholdPrefix(rule.check_key)}</span>
                       <input
                         type="number"
                         disabled={!isAdmin || !rule.enabled}
                         value={rule.threshold}
                         onChange={e => updateThreshold(rule.check_key, parseInt(e.target.value) || 0)}
-                        style={{ width: 68, padding: '3px 6px', textAlign: 'center', fontSize: 12 }}
+                        className="code-compliance-threshold-input"
                       />
-                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{getThresholdUnit(rule.check_key)}</span>
+                      <span className="code-compliance-threshold-unit">{getThresholdUnit(rule.check_key)}</span>
                     </div>
                   )}
                 </div>
@@ -359,13 +360,13 @@ export const ManagedCompliance: React.FC<ManagedComplianceProps> = ({ isAdmin = 
             }
 
             return (
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 16, alignItems: 'start' }}>
+              <div className="code-compliance-dim-grid">
                 {sorted.map(([dim, dimRules]) => (
-                  <div key={dim} className="glass-card" style={{ padding: '18px 22px' }}>
-                    <h3 style={{ margin: '0 0 14px', fontSize: 15, fontWeight: 600, color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <div key={dim} className="glass-card code-compliance-dim-card">
+                    <h3 className="code-compliance-dim-title">
                       {dimensionLabel[dim] || dim}
                     </h3>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <div className="code-compliance-rule-list">
                       {dimRules.map(renderRule)}
                     </div>
                   </div>

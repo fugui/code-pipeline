@@ -2,6 +2,7 @@ import React from 'react'
 import { Drawer } from '@code/common'
 import { Terminal, Square, AlertCircle } from 'lucide-react'
 import { ExecutionLog } from '../types'
+import './ExecutionLogModal.css'
 
 interface ExecutionLogModalProps {
   activeExec: ExecutionLog | null
@@ -21,9 +22,9 @@ export const ExecutionLogModal: React.FC<ExecutionLogModalProps> = ({
   }
 
   const drawerTitle = activeExec ? (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-      <Terminal size={18} color="#6366f1" />
-      <span style={{ fontSize: 16, fontWeight: 700, color: 'var(--text-main)' }}>
+    <div className="code-exec-log-title">
+      <Terminal size={18} className="code-exec-log-title__icon" />
+      <span className="code-exec-log-title__text">
         控制台执行日志 #{activeExec.task_id || activeExec.id}
       </span>
     </div>
@@ -31,7 +32,8 @@ export const ExecutionLogModal: React.FC<ExecutionLogModalProps> = ({
 
   const drawerSubtitle = activeExec ? (
     <span>
-      项目: <strong style={{ color: 'var(--text-main)' }}>{activeExec.repo_name}</strong> | 分支: <strong style={{ color: 'var(--text-main)' }}>{activeExec.branch}</strong>
+      项目: <strong className="code-exec-log-subtitle__strong">{activeExec.repo_name}</strong> | 分支:{' '}
+      <strong className="code-exec-log-subtitle__strong">{activeExec.branch}</strong>
     </span>
   ) : undefined
 
@@ -42,27 +44,28 @@ export const ExecutionLogModal: React.FC<ExecutionLogModalProps> = ({
       width="max(520px, 50%)"
       title={drawerTitle}
       subtitle={drawerSubtitle}
-      bodyStyle={{ padding: 24, display: 'flex', flexDirection: 'column', gap: 20 }}
     >
       {activeExec && (
-        <>
+        <div className="code-exec-log-body">
           {/* Status overview */}
-          <div className="glass-card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '14px 20px' }}>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-              <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>运行状态</span>
-              <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-main)' }}>{activeExec.status}</span>
+          <div className="glass-card code-exec-log-overview">
+            <div className="code-exec-log-meta">
+              <span className="code-exec-log-meta__label">运行状态</span>
+              <span className="code-exec-log-meta__value--status">{activeExec.status}</span>
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-              <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>开始时间</span>
-              <span style={{ fontSize: 13, color: 'var(--text-main)' }}>{formatTime(activeExec.start_time)}</span>
+            <div className="code-exec-log-meta">
+              <span className="code-exec-log-meta__label">开始时间</span>
+              <span className="code-exec-log-meta__value">{formatTime(activeExec.start_time)}</span>
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-              <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>运行时长</span>
-              <span style={{ fontSize: 13, color: 'var(--text-main)' }}>{activeExec.duration_sec ? `${activeExec.duration_sec} 秒` : '运行中'}</span>
+            <div className="code-exec-log-meta">
+              <span className="code-exec-log-meta__label">运行时长</span>
+              <span className="code-exec-log-meta__value">
+                {activeExec.duration_sec ? `${activeExec.duration_sec} 秒` : '运行中'}
+              </span>
             </div>
 
             {(activeExec.status === 'running' || activeExec.status === 'pending') && (
-              <button className="btn btn-danger btn-small" onClick={() => onCancel(activeExec.id)}>
+              <button type="button" className="btn btn-danger btn-small" onClick={() => onCancel(activeExec.id)}>
                 <Square size={12} /> 停止任务
               </button>
             )}
@@ -70,19 +73,17 @@ export const ExecutionLogModal: React.FC<ExecutionLogModalProps> = ({
 
           {/* Error Message if failed */}
           {activeExec.error_msg && (
-            <div className="glass-card" style={{ borderLeft: '4px solid #f43f5e', background: 'rgba(244, 63, 94, 0.08)', padding: '12px 16px' }}>
-              <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 14, fontWeight: 600, color: '#f43f5e', marginBottom: 4 }}>
+            <div className="glass-card code-exec-log-error">
+              <span className="code-exec-log-error__title">
                 <AlertCircle size={16} /> 报错中断原因
               </span>
-              <p style={{ fontSize: 13, color: 'var(--text-main)', fontFamily: 'var(--font-mono)', whiteSpace: 'pre-wrap' }}>
-                {activeExec.error_msg}
-              </p>
+              <p className="code-exec-log-error__msg">{activeExec.error_msg}</p>
             </div>
           )}
 
           {/* Execution Log Terminal */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <h4 style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-main)' }}>控制台日志输出 (Execution Console Output)</h4>
+          <div className="code-exec-log-terminal-section">
+            <h4 className="code-exec-log-terminal-section__title">控制台日志输出 (Execution Console Output)</h4>
             <div className="terminal">
               <div className="terminal-header">
                 <div className="terminal-dots">
@@ -90,14 +91,14 @@ export const ExecutionLogModal: React.FC<ExecutionLogModalProps> = ({
                   <div className="terminal-dot dot-yellow"></div>
                   <div className="terminal-dot dot-green"></div>
                 </div>
-                <span>bash -c "{activeExec.log_content || activeExec.build_log || activeExec.check_log ? 'completed' : 'waiting'}"</span>
+                <span>bash -c &quot;{activeExec.log_content || activeExec.build_log || activeExec.check_log ? 'completed' : 'waiting'}&quot;</span>
               </div>
               <div className="terminal-body">
                 {activeExec.log_content || activeExec.build_log || activeExec.check_log || '$ (无控制台日志上报内容 / No execution log content)'}
               </div>
             </div>
           </div>
-        </>
+        </div>
       )}
     </Drawer>
   )

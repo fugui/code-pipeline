@@ -29,11 +29,11 @@ const PipelineAppShell: React.FC<RouteContextProps & { user: User; onLogout: () 
   const { setActiveExec } = usePipelineScheme();
   return (
     <div className="pipeline-app">
-      <div style={{ display: 'flex', minHeight: '100vh' }}>
+      <div className="code-pipeline-shell">
         {!routeProps.isEmbedded && (
           <AppSidebar user={user} onNavigate={() => setActiveExec(null)} onLogout={onLogout} />
         )}
-        <main style={{ flex: 1, padding: '32px 40px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 24 }}>
+        <main className="code-pipeline-main">
           <PipelineRoutes {...routeProps} allowPrefixFallback />
         </main>
       </div>
@@ -73,9 +73,9 @@ const PipelineAppContent: React.FC<AppProps> = ({ isEmbedded = false }) => {
 
   if (meLoading) {
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 16, justifyContent: 'center', alignItems: 'center', height: '100vh' }}>
-        <Loader2 className="animate-spin" size={48} color="#6366f1" />
-        <p style={{ color: 'var(--text-secondary)' }}>正在校验用户身份，请稍后...</p>
+      <div className="code-pipeline-fullscreen-loader">
+        <Loader2 className="animate-spin code-pipeline-loader-icon" size={48} />
+        <p className="code-pipeline-loader-text">正在校验用户身份，请稍后...</p>
       </div>
     );
   }
@@ -85,9 +85,9 @@ const PipelineAppContent: React.FC<AppProps> = ({ isEmbedded = false }) => {
       if (window.top && window.top !== window) window.top.location.href = '/';
       else window.location.href = '/';
       return (
-        <div className="pipeline-app" style={{ display: 'flex', flexDirection: 'column', gap: 16, justifyContent: 'center', alignItems: 'center', height: '100vh' }}>
-          <Loader2 className="animate-spin" size={48} color="#6366f1" />
-          <p style={{ color: 'var(--text-secondary)' }}>登录凭证已失效，正在重定向至统一登录页面...</p>
+        <div className="pipeline-app code-pipeline-fullscreen-loader">
+          <Loader2 className="animate-spin code-pipeline-loader-icon" size={48} />
+          <p className="code-pipeline-loader-text">登录凭证已失效，正在重定向至统一登录页面...</p>
         </div>
       );
     }

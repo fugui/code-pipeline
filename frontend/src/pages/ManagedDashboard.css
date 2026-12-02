@@ -1,0 +1,443 @@
+/* ==========================================================================
+   ManagedDashboard 页面样式 (BEM: .code-mdash-*)
+   复用 @code/common theme.css 语义变量，支持亮暗双模主题
+   ========================================================================== */
+
+.code-mdash-loading {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  height: 60vh;
+  color: var(--color-text-secondary);
+}
+
+.code-mdash-loading-icon {
+  margin-right: 8px;
+}
+
+.code-mdash-page {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  padding-bottom: 40px;
+}
+
+/* ── 页头 ── */
+.code-mdash-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.code-mdash-title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  color: var(--color-text-primary);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.code-mdash-subtitle {
+  margin: 6px 0 0;
+  color: var(--color-text-secondary);
+  font-size: 14px;
+}
+
+.code-mdash-actions {
+  display: flex;
+  gap: 10px;
+}
+
+/* ── 图标语义色 ── */
+.code-mdash-icon--primary {
+  color: var(--color-primary);
+}
+
+.code-mdash-icon--success {
+  color: var(--color-success);
+}
+
+.code-mdash-icon--orange {
+  color: var(--color-orange);
+}
+
+.code-mdash-icon--danger {
+  color: var(--color-danger);
+}
+
+/* ── KPI 卡片行 ── */
+.code-mdash-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 16px;
+}
+
+.code-mdash-kpi-card {
+  padding: 18px 20px;
+  cursor: default;
+  border-left-width: 4px;
+  border-left-style: solid;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.code-mdash-kpi-card--clickable {
+  cursor: pointer;
+}
+
+.code-mdash-kpi-card--primary {
+  border-left-color: var(--color-primary);
+}
+
+.code-mdash-kpi-card--success {
+  border-left-color: var(--color-success);
+}
+
+.code-mdash-kpi-card--orange {
+  border-left-color: var(--color-orange);
+}
+
+.code-mdash-kpi-card--info {
+  border-left-color: var(--color-info);
+}
+
+.code-mdash-kpi-card--warning {
+  border-left-color: var(--color-warning);
+}
+
+.code-mdash-kpi-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.code-mdash-kpi-icon {
+  display: inline-flex;
+  align-items: center;
+}
+
+.code-mdash-kpi-icon--primary {
+  color: var(--color-primary);
+}
+
+.code-mdash-kpi-icon--success {
+  color: var(--color-success);
+}
+
+.code-mdash-kpi-icon--orange {
+  color: var(--color-orange);
+}
+
+.code-mdash-kpi-icon--info {
+  color: var(--color-info);
+}
+
+.code-mdash-kpi-icon--warning {
+  color: var(--color-warning);
+}
+
+.code-mdash-kpi-value {
+  font-size: 28px;
+  font-weight: 700;
+  color: var(--color-text-primary);
+  letter-spacing: -0.5px;
+  margin-top: 4px;
+}
+
+.code-mdash-kpi-sub {
+  font-size: 12px;
+  color: var(--color-text-muted);
+  margin-top: 2px;
+}
+
+/* ── 中部双列 ── */
+.code-mdash-mid-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
+.code-mdash-section-title {
+  margin: 0 0 16px;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ── 合规等级分布 ── */
+.code-mdash-grade-bar {
+  display: flex;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  height: 32px;
+  margin-bottom: 16px;
+  border: 1px solid var(--color-border-primary);
+}
+
+.code-mdash-grade-segment {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-text-white);
+  min-width: auto;
+  transition: width 0.5s ease;
+}
+
+.code-mdash-grade-segment--narrow {
+  min-width: 0;
+}
+
+.code-mdash-grade-segment--a {
+  background: var(--color-success);
+}
+
+.code-mdash-grade-segment--b {
+  background: var(--color-warning);
+}
+
+.code-mdash-grade-segment--c {
+  background: var(--color-orange);
+}
+
+.code-mdash-grade-segment--d {
+  background: var(--color-danger);
+}
+
+.code-mdash-grade-legend {
+  display: flex;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+
+.code-mdash-grade-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
+.code-mdash-grade-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  display: inline-block;
+}
+
+.code-mdash-grade-dot--a {
+  background: var(--color-success);
+}
+
+.code-mdash-grade-dot--b {
+  background: var(--color-warning);
+}
+
+.code-mdash-grade-dot--c {
+  background: var(--color-orange);
+}
+
+.code-mdash-grade-dot--d {
+  background: var(--color-danger);
+}
+
+.code-mdash-grade-count {
+  color: var(--color-text-primary);
+}
+
+/* ── 僵死分支 Top5 ── */
+.code-mdash-stale-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.code-mdash-stale-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  background: var(--color-bg-muted);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-primary);
+}
+
+.code-mdash-stale-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.code-mdash-rank {
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-full);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.code-mdash-rank--1 {
+  background: var(--color-danger);
+  color: var(--color-text-white);
+}
+
+.code-mdash-rank--2 {
+  background: var(--color-orange);
+  color: var(--color-text-white);
+}
+
+.code-mdash-rank--3 {
+  background: var(--color-warning);
+  color: var(--color-text-white);
+}
+
+.code-mdash-rank--other {
+  background: var(--color-border-primary);
+  color: var(--color-text-secondary);
+}
+
+.code-mdash-stale-name {
+  color: var(--color-text-primary);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.code-mdash-stale-count {
+  color: var(--color-orange);
+  font-weight: 700;
+  font-size: 14px;
+}
+
+/* ── 底部：合规评分最低仓库 Top5 ── */
+.code-mdash-bottom-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.code-mdash-bottom-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  background: var(--color-bg-muted);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-primary);
+  cursor: pointer;
+  transition: var(--transition-normal);
+}
+
+.code-mdash-bottom-card:hover {
+  border-color: var(--color-primary);
+}
+
+.code-mdash-bottom-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  overflow: hidden;
+}
+
+.code-mdash-grade-badge {
+  font-weight: 700;
+  font-size: 15px;
+  padding: 2px 8px;
+  border-radius: var(--radius-xs);
+  min-width: 24px;
+  text-align: center;
+}
+
+.code-mdash-grade-badge--a {
+  color: var(--color-success);
+  background: var(--color-success-subtle);
+}
+
+.code-mdash-grade-badge--b {
+  color: var(--color-warning);
+  background: var(--color-warning-subtle);
+}
+
+.code-mdash-grade-badge--c {
+  color: var(--color-orange);
+  background: var(--color-orange-subtle);
+}
+
+.code-mdash-grade-badge--d {
+  color: var(--color-danger);
+  background: var(--color-danger-subtle);
+}
+
+.code-mdash-grade-badge--unknown {
+  color: var(--color-text-secondary);
+  background: var(--color-border-primary);
+}
+
+.code-mdash-bottom-name {
+  color: var(--color-text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.code-mdash-bottom-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.code-mdash-bottom-score {
+  font-weight: 700;
+  font-size: 15px;
+}
+
+.code-mdash-bottom-score--a {
+  color: var(--color-success);
+}
+
+.code-mdash-bottom-score--b {
+  color: var(--color-warning);
+}
+
+.code-mdash-bottom-score--c {
+  color: var(--color-orange);
+}
+
+.code-mdash-bottom-score--d {
+  color: var(--color-danger);
+}
+
+.code-mdash-bottom-score--unknown {
+  color: var(--color-text-secondary);
+}
+
+.code-mdash-bottom-arrow {
+  color: var(--color-text-muted);
+}
+
+/* ── 空态 ── */
+.code-mdash-empty {
+  color: var(--color-text-muted);
+  font-size: 14px;
+  text-align: center;
+  padding: 24px 0;
+}
+
+.code-mdash-empty-icon {
+  margin-bottom: 6px;
+}

@@ -2,6 +2,7 @@ import React from 'react'
 import { Loader2, HelpCircle, RefreshCw, Cloud, Info } from 'lucide-react'
 import { Modal } from '@code/common'
 import { Pipeline, PipelineGroup } from '../types'
+import './PipelineModal.css'
 
 interface PipelineModalProps {
   isAdmin?: boolean
@@ -31,7 +32,7 @@ export const PipelineModal: React.FC<PipelineModalProps> = ({
   if (!activePipeline) return null
 
   const modalFooter = (
-    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, width: '100%' }}>
+    <div className="code-pipeline-modal-footer">
       <button type="button" className="btn btn-secondary" onClick={onClose}>
         {isAdmin ? '取消' : '关闭'}
       </button>
@@ -55,6 +56,8 @@ export const PipelineModal: React.FC<PipelineModalProps> = ({
     </div>
   )
 
+  const isInfoNotice = pipelineFetchError.includes('提示')
+
   return (
     <Modal
       open={visible}
@@ -64,32 +67,30 @@ export const PipelineModal: React.FC<PipelineModalProps> = ({
       width="lg"
       footer={modalFooter}
     >
-      <form id="pipeline-modal-form" onSubmit={onSave} style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      <form id="pipeline-modal-form" onSubmit={onSave} className="code-pipeline-modal-form">
         {/* 1. 流水线唯一 ID */}
         <div>
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 13, fontWeight: 500, color: 'var(--color-text-secondary)', marginBottom: 8 }}>
+          <label className="code-pipeline-modal-label--inline">
             流水线唯一 ID (Pipeline ID)
-            <span title="从三方流水线系统获取的唯一标识" style={{ display: 'inline-flex', alignItems: 'center' }}>
-              <HelpCircle size={14} style={{ cursor: 'help', color: 'var(--color-text-muted)' }} />
+            <span title="从三方流水线系统获取的唯一标识" className="code-pipeline-modal-help-wrap">
+              <HelpCircle size={14} className="code-pipeline-modal-help-icon" />
             </span>
           </label>
-          <div style={{ display: 'flex', gap: 10, alignItems: 'stretch' }}>
-            <input 
-              type="text" 
-              className="code-input"
+          <div className="code-pipeline-modal-id-row">
+            <input
+              type="text"
+              className="code-input code-pipeline-modal-id-input"
               placeholder="例如: pipeline_demo_01"
-              value={activePipeline.pipeline_id || ''} 
+              value={activePipeline.pipeline_id || ''}
               onChange={(e) => onChange({ ...activePipeline, pipeline_id: e.target.value })}
               onBlur={() => !activePipeline.id && activePipeline.pipeline_id && onFetchRemoteInfo(activePipeline.pipeline_id)}
               disabled={!!activePipeline.id || !isAdmin}
-              required 
-              style={{ flex: 1, width: '100%' }}
+              required
             />
             {!activePipeline.id && isAdmin && (
-              <button 
-                type="button" 
-                className="btn btn-secondary"
-                style={{ flexShrink: 0, padding: '0 16px', display: 'inline-flex', alignItems: 'center', gap: 6 }}
+              <button
+                type="button"
+                className="btn btn-secondary code-pipeline-modal-fetch-btn"
                 onClick={() => onFetchRemoteInfo(activePipeline.pipeline_id)}
                 disabled={isFetchingPipeline || !activePipeline.pipeline_id}
                 title="根据流水线 ID 自动拉取三方服务信息与方案名称"
@@ -100,19 +101,12 @@ export const PipelineModal: React.FC<PipelineModalProps> = ({
             )}
           </div>
           {pipelineFetchError && (
-            <div style={{
-              display: 'flex',
-              alignItems: 'flex-start',
-              gap: 8,
-              padding: '10px 14px',
-              borderRadius: 8,
-              fontSize: 12,
-              marginTop: 8,
-              background: pipelineFetchError.includes('提示') ? 'var(--color-primary-subtle)' : 'var(--color-danger-subtle)',
-              border: pipelineFetchError.includes('提示') ? '1px solid var(--color-primary-border)' : '1px solid var(--color-danger-border)',
-              color: pipelineFetchError.includes('提示') ? 'var(--color-primary)' : 'var(--color-danger)'
-            }}>
-              <Info size={16} style={{ flexShrink: 0, marginTop: 1 }} />
+            <div
+              className={`code-pipeline-modal-notice ${
+                isInfoNotice ? 'code-pipeline-modal-notice--info' : 'code-pipeline-modal-notice--danger'
+              }`}
+            >
+              <Info size={16} className="code-pipeline-modal-notice__icon" />
               <span>{pipelineFetchError}</span>
             </div>
           )}
@@ -120,61 +114,58 @@ export const PipelineModal: React.FC<PipelineModalProps> = ({
 
         {/* 2. 流水线名称 */}
         <div>
-          <label style={{ display: 'block', fontSize: 13, fontWeight: 500, color: 'var(--color-text-secondary)', marginBottom: 8 }}>
-            流水线名称
-          </label>
-          <input 
-            type="text" 
-            className="code-input"
+          <label className="code-pipeline-modal-label">流水线名称</label>
+          <input
+            type="text"
+            className="code-input code-pipeline-modal-full-input"
             placeholder="例如: 每日合并扫描流水线"
-            value={activePipeline.name || ''} 
+            value={activePipeline.name || ''}
             onChange={(e) => onChange({ ...activePipeline, name: e.target.value })}
             disabled={!isAdmin}
-            required 
-            style={{ width: '100%' }}
+            required
           />
         </div>
 
         {/* 3. 流水线类型与所属分组 */}
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+        <div className="code-pipeline-modal-grid">
           <div>
-            <label style={{ display: 'block', fontSize: 13, fontWeight: 500, color: 'var(--color-text-secondary)', marginBottom: 8 }}>
-              流水线类型
-            </label>
-            <div style={{ display: 'flex', gap: 16, alignItems: 'center', minHeight: 38 }}>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, cursor: isAdmin ? 'pointer' : 'default', fontSize: 13, color: 'var(--color-text-primary)', userSelect: 'none' }}>
-                <input 
-                  type="checkbox" 
-                  checked={(activePipeline.type || '').includes('MR')} 
+            <label className="code-pipeline-modal-label">流水线类型</label>
+            <div className="code-pipeline-modal-type-group">
+              <label
+                className={`code-pipeline-modal-checkbox-label ${
+                  !isAdmin ? 'code-pipeline-modal-checkbox-label--readonly' : ''
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  className="code-pipeline-modal-checkbox"
+                  checked={(activePipeline.type || '').includes('MR')}
                   disabled={!isAdmin}
-                  style={{ width: 16, height: 16, cursor: isAdmin ? 'pointer' : 'default' }}
                   onChange={(e) => {
                     const currentTypes = activePipeline.type ? activePipeline.type.split(',').filter(Boolean) : []
-                    let newTypes: string[]
-                    if (e.target.checked) {
-                      newTypes = [...currentTypes, 'MR']
-                    } else {
-                      newTypes = currentTypes.filter(t => t !== 'MR')
-                    }
+                    const newTypes = e.target.checked
+                      ? [...currentTypes, 'MR']
+                      : currentTypes.filter(t => t !== 'MR')
                     onChange({ ...activePipeline, type: newTypes.join(',') })
                   }}
                 />
                 MR 定时看护
               </label>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, cursor: isAdmin ? 'pointer' : 'default', fontSize: 13, color: 'var(--color-text-primary)', userSelect: 'none' }}>
-                <input 
-                  type="checkbox" 
-                  checked={(activePipeline.type || '').includes('每日构建')} 
+              <label
+                className={`code-pipeline-modal-checkbox-label ${
+                  !isAdmin ? 'code-pipeline-modal-checkbox-label--readonly' : ''
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  className="code-pipeline-modal-checkbox"
+                  checked={(activePipeline.type || '').includes('每日构建')}
                   disabled={!isAdmin}
-                  style={{ width: 16, height: 16, cursor: isAdmin ? 'pointer' : 'default' }}
                   onChange={(e) => {
                     const currentTypes = activePipeline.type ? activePipeline.type.split(',').filter(Boolean) : []
-                    let newTypes: string[]
-                    if (e.target.checked) {
-                      newTypes = [...currentTypes, '每日构建']
-                    } else {
-                      newTypes = currentTypes.filter(t => t !== '每日构建')
-                    }
+                    const newTypes = e.target.checked
+                      ? [...currentTypes, '每日构建']
+                      : currentTypes.filter(t => t !== '每日构建')
                     onChange({ ...activePipeline, type: newTypes.join(',') })
                   }}
                 />
@@ -183,12 +174,9 @@ export const PipelineModal: React.FC<PipelineModalProps> = ({
             </div>
           </div>
           <div>
-            <label style={{ display: 'block', fontSize: 13, fontWeight: 500, color: 'var(--color-text-secondary)', marginBottom: 8 }}>
-              所属流水线组 (资源池)
-            </label>
+            <label className="code-pipeline-modal-label">所属流水线组 (资源池)</label>
             <select
-              className="code-select"
-              style={{ width: '100%' }}
+              className="code-select code-pipeline-modal-full-input"
               value={activePipeline.group_id || ''}
               onChange={(e) => {
                 const val = e.target.value ? Number(e.target.value) : undefined
@@ -207,46 +195,52 @@ export const PipelineModal: React.FC<PipelineModalProps> = ({
         </div>
 
         {/* 4. 三方平台只读元数据 (卡片展示) */}
-        <div style={{
-          background: 'var(--color-bg-muted)',
-          border: '1px solid var(--color-border-primary)',
-          borderRadius: 'var(--radius-md, 8px)',
-          padding: '14px 16px',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 12
-        }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--color-text-primary)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <Cloud size={15} style={{ color: 'var(--color-primary)' }} />
+        <div className="code-pipeline-modal-remote-card">
+          <div className="code-pipeline-modal-remote-card__header">
+            <span className="code-pipeline-modal-remote-card__title">
+              <Cloud size={15} className="code-pipeline-modal-remote-card__icon" />
               三方平台关联属性
             </span>
-            <span style={{ fontSize: 11, color: 'var(--color-text-muted)', background: 'var(--color-bg-hover)', padding: '2px 8px', borderRadius: 4 }}>
-              只读同步
-            </span>
+            <span className="code-pipeline-modal-remote-card__badge">只读同步</span>
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, fontSize: 12 }}>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ color: 'var(--color-text-secondary)' }}>三方服务 ID (ServiceID)</span>
-              <span style={{ fontFamily: 'var(--font-family-mono)', color: activePipeline.service_id ? 'var(--color-text-primary)' : 'var(--color-text-muted)', background: 'var(--color-bg-input)', padding: '6px 10px', borderRadius: 6, border: '1px solid var(--color-border-subtle)' }}>
+          <div className="code-pipeline-modal-remote-grid">
+            <div className="code-pipeline-modal-remote-item">
+              <span className="code-pipeline-modal-remote-item__label">三方服务 ID (ServiceID)</span>
+              <span
+                className={`code-pipeline-modal-remote-item__value ${
+                  !activePipeline.service_id ? 'code-pipeline-modal-remote-item__value--empty' : ''
+                }`}
+              >
                 {activePipeline.service_id || '未拉取'}
               </span>
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ color: 'var(--color-text-secondary)' }}>三方 Workspace ID</span>
-              <span style={{ fontFamily: 'var(--font-family-mono)', color: activePipeline.workspace_id ? 'var(--color-text-primary)' : 'var(--color-text-muted)', background: 'var(--color-bg-input)', padding: '6px 10px', borderRadius: 6, border: '1px solid var(--color-border-subtle)' }}>
+            <div className="code-pipeline-modal-remote-item">
+              <span className="code-pipeline-modal-remote-item__label">三方 Workspace ID</span>
+              <span
+                className={`code-pipeline-modal-remote-item__value ${
+                  !activePipeline.workspace_id ? 'code-pipeline-modal-remote-item__value--empty' : ''
+                }`}
+              >
                 {activePipeline.workspace_id || '未拉取'}
               </span>
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ color: 'var(--color-text-secondary)' }}>三方项目 ID (OwnerID)</span>
-              <span style={{ fontFamily: 'var(--font-family-mono)', color: activePipeline.owner_id ? 'var(--color-text-primary)' : 'var(--color-text-muted)', background: 'var(--color-bg-input)', padding: '6px 10px', borderRadius: 6, border: '1px solid var(--color-border-subtle)' }}>
+            <div className="code-pipeline-modal-remote-item">
+              <span className="code-pipeline-modal-remote-item__label">三方项目 ID (OwnerID)</span>
+              <span
+                className={`code-pipeline-modal-remote-item__value ${
+                  !activePipeline.owner_id ? 'code-pipeline-modal-remote-item__value--empty' : ''
+                }`}
+              >
                 {activePipeline.owner_id || '未拉取'}
               </span>
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ color: 'var(--color-text-secondary)' }}>三方项目名称 (OwnerName)</span>
-              <span style={{ fontFamily: 'var(--font-family-mono)', color: activePipeline.owner_name ? 'var(--color-text-primary)' : 'var(--color-text-muted)', background: 'var(--color-bg-input)', padding: '6px 10px', borderRadius: 6, border: '1px solid var(--color-border-subtle)' }}>
+            <div className="code-pipeline-modal-remote-item">
+              <span className="code-pipeline-modal-remote-item__label">三方项目名称 (OwnerName)</span>
+              <span
+                className={`code-pipeline-modal-remote-item__value ${
+                  !activePipeline.owner_name ? 'code-pipeline-modal-remote-item__value--empty' : ''
+                }`}
+              >
                 {activePipeline.owner_name || '未拉取'}
               </span>
             </div>
@@ -255,17 +249,14 @@ export const PipelineModal: React.FC<PipelineModalProps> = ({
 
         {/* 5. 描述说明 */}
         <div>
-          <label style={{ display: 'block', fontSize: 13, fontWeight: 500, color: 'var(--color-text-secondary)', marginBottom: 8 }}>
-            描述说明
-          </label>
-          <textarea 
-            className="code-textarea"
+          <label className="code-pipeline-modal-label">描述说明</label>
+          <textarea
+            className="code-textarea code-pipeline-modal-textarea"
             placeholder="请输入流水线的描述与用途..."
             rows={3}
-            value={activePipeline.description || ''} 
+            value={activePipeline.description || ''}
             onChange={(e) => onChange({ ...activePipeline, description: e.target.value })}
             disabled={!isAdmin}
-            style={{ width: '100%', resize: 'vertical', minHeight: 80 }}
           />
         </div>
       </form>

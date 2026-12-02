@@ -1,0 +1,445 @@
+/* ==========================================================================
+   Dashboard 页面样式 (BEM: .code-dashboard-*)
+   复用 @code/common theme.css 语义变量，兼顾亮暗双主题
+   ========================================================================== */
+
+.code-dashboard {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+
+.code-dashboard-title {
+  font-size: 24px;
+  font-weight: 700;
+  margin-bottom: 6px;
+  color: var(--color-text-primary);
+}
+
+.code-dashboard-subtitle {
+  color: var(--color-text-secondary);
+  font-size: 14px;
+}
+
+/* ── Metrics Cards Grid ── */
+.code-dashboard-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 16px;
+}
+
+.code-dashboard-metric-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.code-dashboard-metric-label {
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
+.code-dashboard-metric-value {
+  font-size: 30px;
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+.code-dashboard-metric-value--primary {
+  color: var(--color-primary);
+}
+
+.code-dashboard-metric-value--success {
+  color: var(--color-success);
+}
+
+.code-dashboard-metric-value--warning {
+  color: var(--color-warning);
+}
+
+.code-dashboard-metric-value--duration {
+  color: var(--color-purple);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.code-dashboard-metric-sub {
+  font-size: 11px;
+  color: var(--color-text-muted);
+}
+
+/* ── Top Failed Repos Alert Card ── */
+.code-dashboard-alert-card {
+  background: var(--color-danger-subtle);
+  border-color: var(--color-danger-border);
+  padding: 16px 20px;
+}
+
+.code-dashboard-alert-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.code-dashboard-alert-icon {
+  color: var(--color-danger);
+  flex-shrink: 0;
+}
+
+.code-dashboard-alert-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--color-danger);
+}
+
+.code-dashboard-alert-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.code-dashboard-alert-item {
+  background: var(--color-danger-subtle);
+  border: 1px solid var(--color-danger-border);
+  border-radius: var(--radius-sm);
+  padding: 6px 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.code-dashboard-alert-repo {
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.code-dashboard-alert-count {
+  background: var(--color-danger);
+  color: var(--color-text-white);
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: var(--radius-full);
+}
+
+/* ── Recent Executions Card & Toolbar ── */
+.code-dashboard-table-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.code-dashboard-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.code-dashboard-toolbar-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.code-dashboard-section-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.code-dashboard-record-count {
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+.code-dashboard-toolbar-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* ── Search Input ── */
+.code-dashboard-search {
+  position: relative;
+  width: 200px;
+}
+
+.code-dashboard-search-icon {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--color-text-muted);
+  pointer-events: none;
+}
+
+.pipeline-app .code-dashboard-search-input,
+.code-dashboard-search-input {
+  width: 100%;
+  padding: 6px 10px 6px 30px;
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-muted);
+  border: 1px solid var(--color-border-primary);
+  color: var(--color-text-primary);
+  font-size: 13px;
+}
+
+/* ── Segmented Filter Groups ── */
+.code-dashboard-filter-group {
+  display: flex;
+  background: var(--color-bg-muted);
+  border-radius: var(--radius-sm);
+  padding: 2px;
+  border: 1px solid var(--color-border-primary);
+}
+
+.code-dashboard-filter-btn {
+  padding: 4px 10px;
+  font-size: 12px;
+  border-radius: var(--radius-xs);
+  border: none;
+  cursor: pointer;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-weight: 400;
+  transition: var(--transition-fast);
+}
+
+.code-dashboard-filter-btn:hover {
+  color: var(--color-text-primary);
+  background: var(--color-bg-hover);
+}
+
+.code-dashboard-filter-btn--compact {
+  padding: 4px 8px;
+}
+
+.code-dashboard-filter-btn--active-all,
+.code-dashboard-filter-btn--active-all:hover {
+  background: var(--color-primary);
+  color: var(--color-text-white);
+  font-weight: 600;
+}
+
+.code-dashboard-filter-btn--active-build,
+.code-dashboard-filter-btn--active-build:hover {
+  background: var(--color-primary);
+  color: var(--color-text-white);
+  font-weight: 600;
+}
+
+.code-dashboard-filter-btn--active-check,
+.code-dashboard-filter-btn--active-check:hover {
+  background: var(--color-purple);
+  color: var(--color-text-white);
+  font-weight: 600;
+}
+
+.code-dashboard-filter-btn--active-running,
+.code-dashboard-filter-btn--active-running:hover {
+  background: var(--color-primary);
+  color: var(--color-text-white);
+  font-weight: 600;
+}
+
+.code-dashboard-filter-btn--active-success,
+.code-dashboard-filter-btn--active-success:hover {
+  background: var(--color-success);
+  color: var(--color-text-white);
+  font-weight: 600;
+}
+
+.code-dashboard-filter-btn--active-failed,
+.code-dashboard-filter-btn--active-failed:hover {
+  background: var(--color-danger);
+  color: var(--color-text-white);
+  font-weight: 600;
+}
+
+/* ── Recent Executions Table ── */
+.code-dashboard-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.code-dashboard-table thead tr {
+  text-align: left;
+  border-bottom: 1px solid var(--color-border-primary);
+  color: var(--color-text-secondary);
+}
+
+.code-dashboard-table th,
+.code-dashboard-table td {
+  padding: 12px 8px;
+}
+
+.code-dashboard-table tbody tr {
+  border-bottom: 1px solid var(--color-border-subtle);
+  transition: var(--transition-fast);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .code-dashboard-table tbody tr:hover {
+    background: var(--color-bg-hover);
+  }
+}
+
+.code-dashboard-th--right,
+.code-dashboard-td--right {
+  text-align: right;
+}
+
+.code-dashboard-task-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.code-dashboard-type-tag {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: var(--radius-xs);
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.code-dashboard-type-tag--check {
+  background: var(--color-purple-subtle);
+  color: var(--color-purple);
+}
+
+.code-dashboard-type-tag--build {
+  background: var(--color-primary-subtle);
+  color: var(--color-primary);
+}
+
+.code-dashboard-task-id {
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.code-dashboard-td--repo {
+  font-weight: 500;
+}
+
+.code-dashboard-repo-link {
+  color: var(--color-primary);
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: var(--transition-fast);
+}
+
+.code-dashboard-repo-link:hover {
+  color: var(--color-primary-hover);
+  text-decoration: underline;
+}
+
+.code-dashboard-repo-link-icon {
+  opacity: 0.7;
+}
+
+.code-dashboard-branch-pill {
+  font-family: var(--font-family-mono);
+  font-size: 13px;
+  background: var(--color-bg-muted);
+  border: 1px solid var(--color-border-subtle);
+  padding: 2px 6px;
+  border-radius: var(--radius-xs);
+}
+
+.code-dashboard-trigger-user {
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  display: block;
+}
+
+.code-dashboard-status-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-start;
+}
+
+.code-dashboard-gate-badge {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  font-weight: 600;
+}
+
+.code-dashboard-gate-badge--passed {
+  background: var(--color-success-subtle);
+  color: var(--color-success);
+  border: 1px solid var(--color-success-border);
+}
+
+.code-dashboard-gate-badge--failed {
+  background: var(--color-danger-subtle);
+  color: var(--color-danger);
+  border: 1px solid var(--color-danger-border);
+}
+
+.code-dashboard-td--metrics {
+  font-size: 12px;
+}
+
+.code-dashboard-metrics-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--color-text-secondary);
+}
+
+.code-dashboard-metrics-strong {
+  color: var(--color-text-primary);
+}
+
+.code-dashboard-issue-critical {
+  color: var(--color-danger);
+  margin-left: 6px;
+}
+
+.code-dashboard-issue-major {
+  color: var(--color-warning);
+  margin-left: 6px;
+}
+
+.code-dashboard-metrics-dup {
+  font-size: 11px;
+  color: var(--color-text-muted);
+}
+
+.code-dashboard-duration-muted {
+  color: var(--color-text-muted);
+}
+
+.code-dashboard-td--time {
+  font-size: 13px;
+}
+
+.code-dashboard-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.code-dashboard-report-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.code-dashboard-report-icon {
+  margin-right: 4px;
+}

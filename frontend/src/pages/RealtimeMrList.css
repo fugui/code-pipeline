@@ -1,0 +1,319 @@
+/* Merge Request 全览页面样式（严格复用 @code/common 双模主题 Token） */
+
+@keyframes code-mr-list-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.code-mr-list-page {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+  width: 100%;
+}
+
+.code-mr-list-spin {
+  animation: code-mr-list-spin 0.8s linear infinite;
+}
+
+/* Header Info Panel */
+.code-mr-list-header {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--color-purple) 4%, transparent) 0%,
+    var(--color-purple-subtle) 100%
+  );
+  border: 1px solid var(--color-purple-border);
+  padding: 1.5rem;
+  border-radius: var(--radius-lg);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+
+.code-mr-list-header-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.code-mr-list-title {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+.code-mr-list-subtitle {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--color-text-muted);
+}
+
+/* Stats & Filters Card */
+.code-mr-list-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  background: var(--color-bg-surface);
+  padding: 1.25rem;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--color-border-primary);
+  align-items: center;
+  justify-content: space-between;
+}
+
+.code-mr-list-filters {
+  display: flex;
+  gap: 1rem;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.code-mr-list-filter-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.code-mr-list-filter-field--repo {
+  min-width: 180px;
+}
+
+.code-mr-list-filter-field--state {
+  min-width: 130px;
+}
+
+.code-mr-list-filter-field--search {
+  min-width: 200px;
+}
+
+.code-mr-list-filter-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--color-text-muted);
+}
+
+.code-mr-list-filter-field .code-mr-list-select,
+.code-mr-list-filter-field .code-mr-list-input {
+  padding: 0.55rem 0.85rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-primary);
+  outline: none;
+  font-size: 0.85rem;
+  background: var(--color-bg-input);
+  color: var(--color-text-primary);
+  transition: var(--transition-fast);
+}
+
+.code-mr-list-filter-field .code-mr-list-select {
+  cursor: pointer;
+}
+
+.code-mr-list-filter-field .code-mr-list-select:focus,
+.code-mr-list-filter-field .code-mr-list-input:focus {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px var(--color-primary-subtle);
+  transform: translateY(-1px);
+}
+
+.code-mr-list-actions {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+
+.code-mr-list-count {
+  font-size: 0.85rem;
+  color: var(--color-text-muted);
+}
+
+.code-mr-list-sync-btn {
+  background: var(--color-primary);
+  color: var(--color-text-white);
+  border: none;
+  padding: 0.55rem 1.1rem;
+  border-radius: var(--radius-md);
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  transition: var(--transition-fast);
+  box-shadow: var(--shadow-sm);
+}
+
+.code-mr-list-sync-btn:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.code-mr-list-sync-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* Table Card */
+.code-mr-list-table-card {
+  padding: 0;
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+}
+
+.code-mr-list-loading {
+  padding: 6rem;
+  text-align: center;
+  color: var(--color-text-muted);
+}
+
+.code-mr-list-spinner {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-full);
+  border: 3px solid var(--color-purple-subtle);
+  border-top-color: var(--color-primary);
+  animation: code-mr-list-spin 0.8s linear infinite;
+  margin: 0 auto 1.25rem;
+}
+
+.code-mr-list-col-iid {
+  width: 80px;
+  padding-left: 1.5rem;
+}
+
+.code-mr-list-col-repo {
+  width: 180px;
+}
+
+.code-mr-list-col-branch {
+  width: 140px;
+}
+
+.code-mr-list-col-author {
+  width: 130px;
+}
+
+.code-mr-list-col-status {
+  width: 100px;
+}
+
+.code-mr-list-col-created {
+  width: 160px;
+}
+
+.code-mr-list-col-updated {
+  width: 160px;
+  padding-right: 1.5rem;
+}
+
+.code-mr-list-empty-btn {
+  padding: 0.45rem 1rem;
+  font-size: 0.85rem;
+}
+
+.code-mr-list-row {
+  transition: var(--transition-fast);
+}
+
+.code-mr-list-row:hover {
+  background-color: var(--color-bg-hover);
+}
+
+.code-mr-list-cell-iid {
+  padding-left: 1.5rem;
+  color: var(--color-text-secondary);
+  font-weight: 500;
+}
+
+.code-mr-list-cell-repo {
+  font-weight: 600;
+}
+
+.code-mr-list-repo-name {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: block;
+}
+
+.code-mr-list-mr-link {
+  color: var(--color-text-primary);
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  transition: var(--transition-fast);
+}
+
+.code-mr-list-mr-link:hover {
+  color: var(--color-primary);
+}
+
+.code-mr-list-mr-title {
+  max-width: 380px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.code-mr-list-mr-title-text {
+  font-weight: 600;
+}
+
+.code-mr-list-branch-tag {
+  font-family: var(--font-family-mono);
+  background: var(--color-bg-app);
+  padding: 0.15rem 0.4rem;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--color-border-primary);
+  font-size: 0.75rem;
+}
+
+.code-mr-list-cell-author {
+  color: var(--color-text-primary);
+  font-weight: 500;
+}
+
+.code-mr-list-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.2rem 0.55rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.75rem;
+  font-weight: 600;
+  background-color: var(--color-bg-muted);
+  color: var(--color-text-muted);
+  border: 1px solid var(--color-border-subtle);
+}
+
+.code-mr-list-status-badge--open {
+  background-color: var(--color-primary-subtle);
+  color: var(--color-primary);
+  border-color: var(--color-primary-border);
+}
+
+.code-mr-list-status-badge--merged {
+  background-color: var(--color-success-subtle);
+  color: var(--color-success);
+  border-color: var(--color-success-border);
+}
+
+.code-mr-list-status-badge--closed {
+  background-color: var(--color-danger-subtle);
+  color: var(--color-danger);
+  border-color: var(--color-danger-border);
+}
+
+.code-mr-list-cell-time {
+  color: var(--color-text-muted);
+  font-size: 0.8rem;
+}
+
+.code-mr-list-cell-time--end {
+  padding-right: 1.5rem;
+}
