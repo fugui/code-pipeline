@@ -48,12 +48,12 @@
   min-height: 100%;
 }
 
-.pipeline-app:has(.code-mrepo-layout) {
+.pipeline-app:has(.code-mrepo-layout, .code-branch-health-layout) {
   height: 100vh;
   overflow: hidden;
 }
 
-.pipeline-app--embedded:has(.code-mrepo-layout) {
+.pipeline-app--embedded:has(.code-mrepo-layout, .code-branch-health-layout) {
   height: 100%;
   overflow: hidden;
 }
@@ -396,8 +396,8 @@
   overflow-y: visible;
 }
 
-.pipeline-app:has(.code-mrepo-layout) .code-pipeline-main,
-.pipeline-app--embedded:has(.code-mrepo-layout) .code-pipeline-main {
+.pipeline-app:has(.code-mrepo-layout, .code-branch-health-layout) .code-pipeline-main,
+.pipeline-app--embedded:has(.code-mrepo-layout, .code-branch-health-layout) .code-pipeline-main {
   overflow: hidden;
 }
 

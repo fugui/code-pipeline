@@ -1,106 +1,208 @@
 /* ==========================================================================
    ManagedBranchHealth 页面样式 (BEM: .code-branch-health-*)
-   复用 @code/common theme.css 语义变量，支持亮暗双模主题
+   对齐代码仓大盘双栏独立滚动布局与 @code/common 双模主题 Token
    ========================================================================== */
 
-.code-branch-health-page {
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
-}
-
-/* ── 顶部横幅 ── */
-.code-branch-health-banner {
-  padding: 24px;
-}
-
-.code-branch-health-banner-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.code-branch-health-banner-icon {
-  width: 40px;
-  height: 40px;
-  border-radius: 10px;
-  background: var(--color-danger-subtle);
-  color: var(--color-danger);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.code-branch-health-banner-title {
-  font-size: 20px;
-  font-weight: 700;
-  margin: 0;
-  color: var(--color-text-primary);
-}
-
-.code-branch-health-banner-desc {
-  margin: 4px 0 0;
-  font-size: 13px;
-  color: var(--color-text-secondary);
-}
-
-/* ── 主体左右布局 ── */
 .code-branch-health-layout {
-  display: grid;
-  grid-template-columns: 320px 1fr;
-  gap: 24px;
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  gap: 16px;
+  height: calc(100vh - var(--pipeline-main-pad-y, 24px) * 2);
+  min-height: 0;
+  overflow: hidden;
 }
 
-/* ── 左侧仓库列表 ── */
+.code-branch-health-layout--embedded {
+  height: calc(100vh - var(--portal-header-height, 80px) - var(--pipeline-main-pad-y, 24px) * 2);
+}
+
+.pipeline-app:has(.code-branch-health-layout) .code-branch-health-layout {
+  flex: 1;
+  height: 100%;
+}
+
+/* ── 左侧代码仓导航栏 ── */
 .code-branch-health-sidebar {
-  padding: 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
+  width: 268px;
+  padding: 16px;
+  flex-shrink: 0;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .code-branch-health-sidebar-header {
+  margin-bottom: 12px;
+  flex-shrink: 0;
+}
+
+.code-branch-health-sidebar-heading {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
 }
 
 .code-branch-health-sidebar-title {
   font-size: 15px;
-  font-weight: 600;
+  font-weight: 700;
+  color: var(--color-text-primary);
   margin: 0;
+}
+
+.code-branch-health-sidebar-count {
+  padding: 1px 7px;
+  border-radius: var(--radius-full);
+  background: var(--color-bg-muted);
+  border: 1px solid var(--color-border-subtle);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.code-branch-health-icon-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-subtle);
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  transition: var(--transition-fast);
+}
+
+.code-branch-health-icon-toggle:hover:not(:disabled) {
+  background: var(--color-bg-hover);
+  border-color: var(--color-border-hover);
+  color: var(--color-text-primary);
+}
+
+.code-branch-health-icon-toggle:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.code-branch-health-icon-toggle--active {
+  background: var(--color-primary-subtle);
+  border-color: var(--color-primary-border);
+  color: var(--color-primary);
+}
+
+.code-branch-health-search-wrap {
+  position: relative;
+  margin-bottom: 12px;
+  flex-shrink: 0;
+}
+
+.code-branch-health-search-wrap--inline {
+  position: relative;
+  width: 240px;
+  flex-shrink: 0;
+}
+
+.code-branch-health-search-icon {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--color-text-muted);
+  pointer-events: none;
+}
+
+.code-branch-health-search-input {
+  height: 34px;
+  padding: 0 28px 0 32px;
+  font-size: 13px;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.code-branch-health-search-clear {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--color-text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: var(--transition-fast);
+}
+
+.code-branch-health-search-clear:hover {
+  background: var(--color-bg-hover);
   color: var(--color-text-primary);
 }
 
 .code-branch-health-repo-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  max-height: 600px;
-  overflow-y: auto;
+  gap: 6px;
+  min-height: 0;
+  overscroll-behavior: contain;
+}
+
+.code-branch-health-sidebar-empty {
+  margin-top: 8px;
+  padding: 14px 12px;
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--color-border-subtle);
+  background: var(--color-bg-muted);
+  color: var(--color-text-muted);
+  font-size: 12px;
+  line-height: 1.55;
+  text-align: center;
 }
 
 .code-branch-health-repo-item {
-  padding: 12px 14px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--color-border-primary);
+  position: relative;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-subtle);
   background: var(--color-bg-app);
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
+  flex-shrink: 0;
+  text-align: left;
   transition: var(--transition-fast);
 }
 
 .code-branch-health-repo-item:hover {
+  background: var(--color-bg-hover);
   border-color: var(--color-border-hover);
 }
 
 .code-branch-health-repo-item--active,
 .code-branch-health-repo-item--active:hover {
-  border-color: var(--color-primary);
   background: var(--color-primary-subtle);
+  border-color: var(--color-primary-border);
+}
+
+.code-branch-health-repo-item--active::before {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: var(--radius-xs);
+  background: var(--color-primary);
 }
 
 .code-branch-health-repo-top {
@@ -112,7 +214,7 @@
 
 .code-branch-health-repo-name {
   font-weight: 600;
-  font-size: 14px;
+  font-size: 13px;
   color: var(--color-text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -121,8 +223,13 @@
 
 .code-branch-health-stale-badge {
   font-size: 10px;
-  padding: 2px 6px;
+  padding: 1px 6px;
   flex-shrink: 0;
+}
+
+.code-branch-health-repo-path {
+  font-size: 11px;
+  color: var(--color-text-muted);
 }
 
 .code-branch-health-repo-meta {
@@ -130,96 +237,280 @@
   color: var(--color-text-secondary);
   display: flex;
   gap: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
-/* ── 右侧分支健康诊断表 ── */
-.code-branch-health-detail {
-  padding: 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
+/* ── 右侧独立纵向滚动主栏 ── */
+.code-branch-health-main-col {
+  gap: 14px;
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
 }
 
-.code-branch-health-detail-header {
+/* ── 顶部标题卡 ── */
+.code-branch-health-header-card {
+  padding: 14px 20px;
+  gap: 16px;
+  flex-shrink: 0;
+}
+
+.code-branch-health-header-main {
+  min-width: 0;
+}
+
+.code-branch-health-header-title {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  border-bottom: 1px solid var(--color-border-primary);
-  padding-bottom: 16px;
-}
-
-.code-branch-health-detail-title {
+  justify-content: flex-start;
+  flex-wrap: wrap;
   font-size: 18px;
   font-weight: 700;
-  margin: 0;
   color: var(--color-text-primary);
-  display: flex;
-  align-items: center;
+  margin: 0 0 4px 0;
   gap: 8px;
 }
 
-.code-branch-health-detail-meta {
-  font-size: 12px;
-  color: var(--color-text-secondary);
-  margin-top: 4px;
+.code-branch-health-header-subtitle {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--color-text-muted);
 }
 
-.code-branch-health-detail-actions {
+.code-branch-health-header-actions {
+  flex-shrink: 0;
+}
+
+.code-branch-health-header-btn {
+  padding: 6px 12px;
+}
+
+/* ── 分支诊断主卡片与筛选条 ── */
+.code-branch-health-table-card {
+  padding: 16px 20px;
+  gap: 12px;
+  flex: 1 0 auto;
+  min-width: 0;
+}
+
+.code-branch-health-filter-bar {
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.code-branch-health-section-heading {
   display: flex;
-  gap: 10px;
-}
-
-.code-branch-health-action-btn {
-  display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
-/* ── 图标语义色 ── */
-.code-branch-health-icon--primary {
-  color: var(--color-primary);
-}
-
-.code-branch-health-icon--success {
-  color: var(--color-success);
-}
-
-/* ── 加载态与空态 ── */
-.code-branch-health-state {
-  padding: 40px;
-  text-align: center;
-  color: var(--color-text-secondary);
-}
-
-.code-branch-health-state-icon {
-  margin-bottom: 8px;
-}
-
-.code-branch-health-state-text {
+.code-branch-health-section-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--color-text-primary);
   margin: 0;
 }
 
-.code-branch-health-state-text--lg {
-  font-size: 14px;
-}
-
-.code-branch-health-empty {
-  padding: 60px;
-  text-align: center;
+.code-branch-health-section-count {
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  background: var(--color-bg-muted);
+  border: 1px solid var(--color-border-subtle);
   color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
-/* ── 分支表格 ── */
+.code-branch-health-filter-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* ── KPI 状态筛选芯片条 ── */
+.code-branch-health-kpi-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding-bottom: 4px;
+}
+
+.code-branch-health-kpi-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--color-border-subtle);
+  margin: 0 2px;
+}
+
+.code-branch-health-kpi-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--color-border-primary);
+  background: var(--color-bg-app);
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: var(--transition-fast);
+}
+
+.code-branch-health-kpi-chip:hover:not(:disabled) {
+  background: var(--color-bg-hover);
+  border-color: var(--color-border-hover);
+  color: var(--color-text-primary);
+}
+
+.code-branch-health-kpi-chip:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.code-branch-health-kpi-chip--zero {
+  opacity: 0.68;
+}
+
+.code-branch-health-kpi-chip--zero:hover:not(:disabled) {
+  opacity: 1;
+}
+
+.code-branch-health-kpi-chip--active {
+  background: var(--color-primary-subtle);
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+.code-branch-health-kpi-chip--success.code-branch-health-kpi-chip--active {
+  background: var(--color-success-subtle);
+  border-color: var(--color-success);
+  color: var(--color-success);
+}
+
+.code-branch-health-kpi-chip--warning.code-branch-health-kpi-chip--active {
+  background: var(--color-warning-subtle);
+  border-color: var(--color-warning);
+  color: var(--color-warning);
+}
+
+.code-branch-health-kpi-chip--danger.code-branch-health-kpi-chip--active {
+  background: var(--color-danger-subtle);
+  border-color: var(--color-danger);
+  color: var(--color-danger);
+}
+
+.code-branch-health-kpi-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  flex-shrink: 0;
+}
+
+.code-branch-health-kpi-dot--success {
+  background: var(--color-success);
+}
+
+.code-branch-health-kpi-dot--warning {
+  background: var(--color-warning);
+}
+
+.code-branch-health-kpi-dot--danger {
+  background: var(--color-danger);
+}
+
+.code-branch-health-kpi-count {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 批量操作条 ── */
+.code-branch-health-batch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-primary-border);
+  background: var(--color-primary-subtle);
+}
+
+.code-branch-health-batch-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.code-branch-health-batch-count {
+  color: var(--color-primary);
+}
+
+.code-branch-health-batch-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* ── 分支表格与空态 ── */
 .code-branch-health-table-wrap {
+  flex: 1 0 auto;
   overflow-x: auto;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
 }
 
 .code-branch-health-table {
   width: 100%;
 }
 
+.code-branch-health-table thead th {
+  background: var(--color-bg-elevated);
+}
+
+.code-branch-health-table .code-empty-state {
+  padding: 2.25rem 1.5rem;
+}
+
+.code-branch-health-table tbody tr.code-empty-state-table-row {
+  border-bottom: none;
+}
+
+.code-branch-health-table tbody tr.code-empty-state-table-row:hover {
+  background: transparent;
+}
+
+.code-branch-health-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 3rem 1.5rem;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+
 .code-branch-health-col-check {
-  width: 40px;
+  width: 36px;
+  text-align: center;
+}
+
+.code-branch-health-td-check {
+  text-align: center;
+}
+
+.code-branch-health-icon--primary {
+  color: var(--color-primary);
+  flex-shrink: 0;
 }
 
 .code-branch-health-branch-cell {

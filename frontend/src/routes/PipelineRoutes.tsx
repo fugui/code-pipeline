@@ -151,7 +151,7 @@ export const PipelineRoutes: React.FC<RouteContextProps & { allowPrefixFallback?
     <Route path="managed-repos/compliance" element={<ManagedCompliance isAdmin={isAdmin} apiBase={apiBase} token={token} />} />
     <Route path="managed-repos/approvals" element={<ManagedApprovals isAdmin={isAdmin} apiBase={apiBase} token={token} />} />
     <Route path="managed-repos/committers" element={<ManagedCommitters isSuperAdmin={isSuperAdmin} apiBase={apiBase} token={token} />} />
-    <Route path="managed-repos/branch-health" element={<ManagedBranchHealth isAdmin={isAdmin} apiBase={apiBase} token={token} />} />
+    <Route path="managed-repos/branch-health" element={<ManagedBranchHealth isAdmin={isAdmin} isEmbedded={isEmbedded} apiBase={apiBase} token={token} />} />
     <Route path="managed-repos/hub" element={<ManagedRepos isAdmin={isAdmin} isEmbedded={isEmbedded} canManageArch={canManageArch} apiBase={apiBase} token={token} />} />
     <Route path="managed-repos/*" element={<ManagedRepos isAdmin={isAdmin} isEmbedded={isEmbedded} canManageArch={canManageArch} apiBase={apiBase} token={token} />} />
     <Route path="pipeline-config" element={<PipelineConfigRoute isAdmin={isAdmin} token={token} apiBase={apiBase} />} />

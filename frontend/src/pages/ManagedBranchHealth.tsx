@@ -1,7 +1,21 @@
-import React, { useState, useEffect } from 'react'
-import { Activity, RefreshCw, Send, Trash2, AlertTriangle, CheckCircle2, Server, GitBranch } from 'lucide-react'
-import { BranchAuditItem, ManagedRepository } from '../types'
-import { useConfirm, useToast } from '@code/common'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Filter,
+  FolderGit2,
+  GitBranch,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Send,
+  Server,
+  Trash2,
+  X,
+} from 'lucide-react'
+import { EmptyState, useConfirm, useToast } from '@code/common'
+import type { BranchAuditItem, ManagedRepository } from '../types'
 import {
   cleanupManagedRepoBranches,
   getErrorMessage,
@@ -13,61 +27,93 @@ import './ManagedBranchHealth.css'
 
 interface ManagedBranchHealthProps {
   isAdmin?: boolean
+  isEmbedded?: boolean
   apiBase: string
   token: string
 }
 
-export const ManagedBranchHealth: React.FC<ManagedBranchHealthProps> = ({ isAdmin = true, apiBase, token }) => {
+type BranchStatusFilter = 'all' | 'unmerged_stale' | 'merged_stale' | 'active'
+
+function normalizeBranchStatus(status: string): 'unmerged_stale' | 'merged_stale' | 'active' {
+  if (status === 'merged_stale' || status === 'stale_merged') return 'merged_stale'
+  if (status === 'unmerged_stale' || status === 'stale_unmerged') return 'unmerged_stale'
+  return 'active'
+}
+
+export const ManagedBranchHealth: React.FC<ManagedBranchHealthProps> = ({
+  isAdmin = true,
+  isEmbedded = false,
+  apiBase,
+  token,
+}) => {
+  const navigate = useNavigate()
   const { showToast } = useToast()
   const confirmDialog = useConfirm()
-  
+
   const [repos, setRepos] = useState<ManagedRepository[]>([])
   const [loading, setLoading] = useState(false)
+  const [repoSearchQuery, setRepoSearchQuery] = useState('')
+  const [onlyStaleRepos, setOnlyStaleRepos] = useState(false)
 
-  // Active Audit Details
+  // 当前选中仓库及分支审计明细
   const [activeRepoID, setActiveRepoID] = useState<number | null>(null)
   const [branches, setBranches] = useState<BranchAuditItem[]>([])
   const [loadingBranches, setLoadingBranches] = useState(false)
   const [selectedBranchNames, setSelectedBranchNames] = useState<string[]>([])
+  const [branchStatusFilter, setBranchStatusFilter] = useState<BranchStatusFilter>('all')
+  const [branchSearchQuery, setBranchSearchQuery] = useState('')
   const [isCleaning, setIsCleaning] = useState(false)
 
-  const fetchRepos = async () => {
+  const fetchRepos = useCallback(async () => {
     setLoading(true)
     try {
       const data = await listManagedRepos({ include_hidden: false }, { apiBase, token })
       const list = Array.isArray(data) ? data : []
       setRepos(list)
-      if (list.length > 0 && !activeRepoID) {
-        setActiveRepoID(list[0].id)
-      }
+      setActiveRepoID(prev => (prev && list.some(r => r.id === prev) ? prev : (list[0]?.id ?? null)))
     } catch (err) {
       console.error('Failed to fetch repos:', err)
+      showToast(getErrorMessage(err, '获取被管代码仓列表失败'), 'error')
     } finally {
       setLoading(false)
     }
-  }
+  }, [apiBase, token, showToast])
 
-  const fetchBranchAudit = async (repoID: number) => {
-    setLoadingBranches(true)
-    try {
-      const data = await getManagedRepoBranchesAudit(repoID, undefined, { apiBase, token })
-      setBranches(Array.isArray(data) ? data : [])
-    } catch (err) {
-      console.error('Failed to fetch branch audit:', err)
-    } finally {
-      setLoadingBranches(false)
-    }
-  }
+  const fetchBranchAudit = useCallback(
+    async (repoID: number) => {
+      setLoadingBranches(true)
+      try {
+        const data = await getManagedRepoBranchesAudit(repoID, undefined, { apiBase, token })
+        setBranches(Array.isArray(data) ? data : [])
+      } catch (err) {
+        console.error('Failed to fetch branch audit:', err)
+        showToast(getErrorMessage(err, '获取分支健康诊断失败'), 'error')
+      } finally {
+        setLoadingBranches(false)
+      }
+    },
+    [apiBase, token, showToast],
+  )
 
   useEffect(() => {
     fetchRepos()
-  }, [apiBase, token])
+  }, [fetchRepos])
 
   useEffect(() => {
     if (activeRepoID) {
       fetchBranchAudit(activeRepoID)
+    } else {
+      setBranches([])
+      setSelectedBranchNames([])
     }
-  }, [activeRepoID])
+  }, [activeRepoID, fetchBranchAudit])
+
+  const handleSelectRepo = useCallback((repoID: number) => {
+    setActiveRepoID(repoID)
+    setSelectedBranchNames([])
+    setBranchStatusFilter('all')
+    setBranchSearchQuery('')
+  }, [])
 
   const handleNotifyOwner = async (repoID: number) => {
     try {
@@ -94,8 +140,8 @@ export const ManagedBranchHealth: React.FC<ManagedBranchHealthProps> = ({ isAdmi
       await cleanupManagedRepoBranches(activeRepoID, selectedBranchNames, { apiBase, token })
       showToast(`成功清理 ${selectedBranchNames.length} 个分支`, 'success')
       setSelectedBranchNames([])
-      fetchBranchAudit(activeRepoID)
-      fetchRepos()
+      await fetchBranchAudit(activeRepoID)
+      await fetchRepos()
     } catch (err) {
       showToast(`清理失败: ${getErrorMessage(err, '未知错误')}`, 'error')
     } finally {
@@ -103,190 +149,530 @@ export const ManagedBranchHealth: React.FC<ManagedBranchHealthProps> = ({ isAdmi
     }
   }
 
-  const toggleSelectBranch = (bName: string) => {
-    if (selectedBranchNames.includes(bName)) {
-      setSelectedBranchNames(selectedBranchNames.filter(b => b !== bName))
+  const handleGoToHub = useCallback(() => {
+    navigate(isEmbedded ? '/pipeline/managed-repos/hub' : '/managed-repos/hub')
+  }, [isEmbedded, navigate])
+
+  const handleResetBranchFilters = useCallback(() => {
+    setBranchStatusFilter('all')
+    setBranchSearchQuery('')
+  }, [])
+
+  const filteredRepos = useMemo(() => {
+    const query = repoSearchQuery.trim().toLowerCase()
+    return repos.filter(repo => {
+      const totalStale = (repo.stale_unmerged_count || 0) + (repo.stale_merged_count || 0)
+      if (onlyStaleRepos && totalStale === 0) return false
+      if (!query) return true
+      const nameMatch = repo.name.toLowerCase().includes(query)
+      const pathMatch = (repo.group?.full_path || '').toLowerCase().includes(query)
+      return nameMatch || pathMatch
+    })
+  }, [repos, repoSearchQuery, onlyStaleRepos])
+
+  const branchStats = useMemo(() => {
+    const stats = {
+      total: branches.length,
+      unmerged_stale: 0,
+      merged_stale: 0,
+      active: 0,
+    }
+    for (const b of branches) {
+      const normalized = normalizeBranchStatus(b.status)
+      stats[normalized] += 1
+    }
+    return stats
+  }, [branches])
+
+  const filteredBranches = useMemo(() => {
+    const query = branchSearchQuery.trim().toLowerCase()
+    return branches.filter(b => {
+      if (branchStatusFilter !== 'all' && normalizeBranchStatus(b.status) !== branchStatusFilter) {
+        return false
+      }
+      if (!query) return true
+      const branchMatch = b.branch_name.toLowerCase().includes(query)
+      const author = (b.last_author || b.last_commit_author || '').toLowerCase()
+      return branchMatch || author.includes(query)
+    })
+  }, [branches, branchStatusFilter, branchSearchQuery])
+
+  const selectableBranchNames = useMemo(
+    () => filteredBranches.filter(b => Boolean(b.is_merged)).map(b => b.branch_name),
+    [filteredBranches],
+  )
+
+  const isAllSelectableChecked =
+    selectableBranchNames.length > 0 &&
+    selectableBranchNames.every(name => selectedBranchNames.includes(name))
+
+  const handleToggleSelectAll = (checked: boolean) => {
+    if (checked) {
+      setSelectedBranchNames(prev => Array.from(new Set([...prev, ...selectableBranchNames])))
     } else {
-      setSelectedBranchNames([...selectedBranchNames, bName])
+      setSelectedBranchNames(prev => prev.filter(name => !selectableBranchNames.includes(name)))
     }
   }
 
-  const selectedRepo = repos.find(r => r.id === activeRepoID)
+  const toggleSelectBranch = (bName: string) => {
+    setSelectedBranchNames(prev =>
+      prev.includes(bName) ? prev.filter(b => b !== bName) : [...prev, bName],
+    )
+  }
+
+  const selectedRepo = useMemo(
+    () => repos.find(r => r.id === activeRepoID) ?? null,
+    [repos, activeRepoID],
+  )
+
+  const filterChips: Array<{
+    key: BranchStatusFilter
+    label: string
+    count: number
+    variant: '' | 'danger' | 'warning' | 'success'
+  }> = [
+    { key: 'all', label: '全部', count: branchStats.total, variant: '' },
+    {
+      key: 'unmerged_stale',
+      label: '僵尸未合并',
+      count: branchStats.unmerged_stale,
+      variant: 'danger',
+    },
+    {
+      key: 'merged_stale',
+      label: '已合并待清理',
+      count: branchStats.merged_stale,
+      variant: 'warning',
+    },
+    { key: 'active', label: '活跃分支', count: branchStats.active, variant: 'success' },
+  ]
+
+  const tableColCount = isAdmin ? 6 : 5
 
   return (
-    <div className="code-branch-health-page">
-      {/* Header Banner */}
-      <div className="glass-card code-branch-health-banner">
-        <div className="code-branch-health-banner-row">
-          <div className="code-branch-health-banner-icon">
-            <Activity size={22} />
+    <div
+      className={`code-branch-health-layout${isEmbedded ? ' code-branch-health-layout--embedded' : ''}`}
+    >
+      {/* 左侧代码仓导航栏 */}
+      <aside className="code-card flex-col code-branch-health-sidebar">
+        <div className="flex-between code-branch-health-sidebar-header">
+          <div className="code-branch-health-sidebar-heading">
+            <h3 className="code-branch-health-sidebar-title">被管代码仓</h3>
+            <span className="code-branch-health-sidebar-count">{repos.length}</span>
           </div>
-          <div>
-            <h2 className="code-branch-health-banner-title">分支健康度诊断与沉淀清理</h2>
-            <p className="code-branch-health-banner-desc">
-              全仓监控未合并僵尸分支 (`unmerged_stale`) 和已合并待清理分支 (`merged_stale`)，支持一键催办田主或物理批量清理。
-            </p>
-          </div>
-        </div>
-      </div>
-
-      <div className="code-branch-health-layout">
-        {/* Left Column: Repository Selection List */}
-        <div className="glass-card code-branch-health-sidebar">
-          <div className="code-branch-health-sidebar-header">
-            <h3 className="code-branch-health-sidebar-title">被管代码仓列表</h3>
-            <button onClick={fetchRepos} className="btn btn-secondary btn-small" title="刷新">
-              <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
+          <div className="flex-center gap-xs">
+            <button
+              type="button"
+              onClick={() => setOnlyStaleRepos(prev => !prev)}
+              className={`code-branch-health-icon-toggle${onlyStaleRepos ? ' code-branch-health-icon-toggle--active' : ''}`}
+              aria-pressed={onlyStaleRepos}
+              aria-label={onlyStaleRepos ? '显示全部代码仓' : '仅看待清理代码仓'}
+              title={onlyStaleRepos ? '正在仅看待清理代码仓，点击显示全部' : '仅看待清理代码仓'}
+            >
+              <Filter size={13} />
+            </button>
+            <button
+              type="button"
+              onClick={fetchRepos}
+              disabled={loading}
+              className="code-branch-health-icon-toggle"
+              aria-label="刷新代码仓列表"
+              title="刷新代码仓列表"
+            >
+              <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
             </button>
           </div>
+        </div>
 
-          <div className="code-branch-health-repo-list">
-            {repos.map(repo => {
+        <div className="code-branch-health-search-wrap">
+          <Search size={14} className="code-branch-health-search-icon" />
+          <input
+            type="text"
+            placeholder="搜索代码仓名称或路径..."
+            value={repoSearchQuery}
+            onChange={(e) => setRepoSearchQuery(e.target.value)}
+            className="code-input w-full code-branch-health-search-input"
+            aria-label="搜索代码仓"
+          />
+          {repoSearchQuery && (
+            <button
+              type="button"
+              onClick={() => setRepoSearchQuery('')}
+              className="code-branch-health-search-clear"
+              aria-label="清空代码仓搜索"
+              title="清空搜索"
+            >
+              <X size={13} />
+            </button>
+          )}
+        </div>
+
+        <div className="flex-1 overflow-y-auto code-branch-health-repo-list">
+          {loading && repos.length === 0 ? (
+            <div className="code-branch-health-sidebar-empty">正在加载被管代码仓...</div>
+          ) : filteredRepos.length === 0 ? (
+            <div className="code-branch-health-sidebar-empty">
+              {repos.length === 0
+                ? '暂无被管代码仓，请先前往「代码仓大盘」引入分组或同步仓库'
+                : '未找到符合筛选条件的代码仓'}
+            </div>
+          ) : (
+            filteredRepos.map(repo => {
               const isActive = repo.id === activeRepoID
-              const totalStale = (repo.stale_unmerged_count || 0) + (repo.stale_merged_count || 0)
+              const totalStale =
+                (repo.stale_unmerged_count || 0) + (repo.stale_merged_count || 0)
               return (
-                <div
+                <button
+                  type="button"
                   key={repo.id}
-                  onClick={() => { setActiveRepoID(repo.id); setSelectedBranchNames([]) }}
+                  onClick={() => handleSelectRepo(repo.id)}
                   className={`code-branch-health-repo-item${isActive ? ' code-branch-health-repo-item--active' : ''}`}
                 >
                   <div className="code-branch-health-repo-top">
-                    <span className="code-branch-health-repo-name">
-                      {repo.name}
-                    </span>
+                    <span className="code-branch-health-repo-name">{repo.name}</span>
                     {totalStale > 0 && (
                       <span className="code-badge code-badge--danger code-branch-health-stale-badge">
                         {totalStale} 待处理
                       </span>
                     )}
                   </div>
-
+                  {repo.group?.full_path && (
+                    <div className="text-truncate code-branch-health-repo-path">
+                      {repo.group.full_path}
+                    </div>
+                  )}
                   <div className="code-branch-health-repo-meta">
                     <span>分支: {repo.branch_count || 0}</span>
                     <span>已合并沉淀: {repo.stale_merged_count || 0}</span>
                   </div>
-                </div>
+                </button>
               )
-            })}
+            })
+          )}
+        </div>
+      </aside>
+
+      {/* 右侧独立纵向滚动主栏 */}
+      <div className="flex-1 flex-col code-branch-health-main-col">
+        {/* 顶部标题卡 */}
+        <div className="code-card flex-between code-branch-health-header-card">
+          <div className="code-branch-health-header-main">
+            {selectedRepo ? (
+              <>
+                <h2 className="code-branch-health-header-title">
+                  <Server size={18} className="code-branch-health-icon--primary" />
+                  <span>{selectedRepo.name}</span>
+                  <span className="code-badge code-badge--muted">
+                    {selectedRepo.group?.full_path || '根组'}
+                  </span>
+                  <span className="code-badge code-badge--primary">
+                    主干: {selectedRepo.default_branch || 'master'}
+                  </span>
+                </h2>
+                <p className="code-branch-health-header-subtitle">
+                  全仓监控未合并僵尸分支与已合并待清理分支，支持一键催办田主或物理批量清理。
+                </p>
+              </>
+            ) : (
+              <>
+                <h2 className="code-branch-health-header-title">分支健康度诊断与沉淀清理</h2>
+                <p className="code-branch-health-header-subtitle">
+                  全仓监控未合并僵尸分支与已合并待清理分支，支持一键催办田主或物理批量清理。
+                </p>
+              </>
+            )}
+          </div>
+
+          <div className="flex-center gap-sm code-branch-health-header-actions">
+            {selectedRepo ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => fetchBranchAudit(selectedRepo.id)}
+                  disabled={loadingBranches}
+                  className="btn btn-secondary code-branch-health-header-btn"
+                  title="重新诊断当前代码仓分支状态"
+                >
+                  <RefreshCw size={14} className={loadingBranches ? 'animate-spin' : ''} />
+                  刷新诊断
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleNotifyOwner(selectedRepo.id)}
+                  className="btn btn-primary code-branch-health-header-btn"
+                >
+                  <Send size={14} /> 催办田主
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={fetchRepos}
+                  disabled={loading}
+                  className="btn btn-secondary code-branch-health-header-btn"
+                >
+                  <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+                  刷新列表
+                </button>
+                <button
+                  type="button"
+                  onClick={handleGoToHub}
+                  className="btn btn-primary code-branch-health-header-btn"
+                >
+                  <FolderGit2 size={14} /> 前往代码仓大盘
+                </button>
+              </>
+            )}
           </div>
         </div>
 
-        {/* Right Column: Branch Audit Details for Selected Repo */}
-        <div className="glass-card code-branch-health-detail">
-          {selectedRepo ? (
-            <>
-              <div className="code-branch-health-detail-header">
-                <div>
-                  <h3 className="code-branch-health-detail-title">
-                    <Server size={18} className="code-branch-health-icon--primary" /> {selectedRepo.name} 分支健康诊断表
-                  </h3>
-                  <div className="code-branch-health-detail-meta">
-                    归属组: {selectedRepo.group?.full_path || '根组'} | 主干: <code>master</code>
-                  </div>
-                </div>
+        {/* 分支诊断明细主卡片 */}
+        <div className="code-card flex-col code-branch-health-table-card">
+          <div className="flex-between code-branch-health-filter-bar">
+            <div className="code-branch-health-section-heading">
+              <h3 className="code-branch-health-section-title">分支诊断明细</h3>
+              <span className="code-branch-health-section-count">
+                共 {filteredBranches.length} 项
+              </span>
+            </div>
 
-                <div className="code-branch-health-detail-actions">
+            <div className="code-branch-health-filter-controls">
+              <div className="code-branch-health-search-wrap--inline">
+                <Search size={14} className="code-branch-health-search-icon" />
+                <input
+                  type="text"
+                  placeholder="检索分支名称或提交人..."
+                  value={branchSearchQuery}
+                  onChange={(e) => setBranchSearchQuery(e.target.value)}
+                  disabled={!selectedRepo}
+                  className="code-input code-branch-health-search-input"
+                  aria-label="检索分支名称或提交人"
+                />
+                {branchSearchQuery && (
                   <button
-                    onClick={() => handleNotifyOwner(selectedRepo.id)}
-                    className="btn btn-secondary btn-small code-branch-health-action-btn"
+                    type="button"
+                    onClick={() => setBranchSearchQuery('')}
+                    className="code-branch-health-search-clear"
+                    aria-label="清空分支搜索"
+                    title="清空搜索"
                   >
-                    <Send size={14} /> 催办代码仓田主
+                    <X size={13} />
                   </button>
-
-                  {isAdmin && selectedBranchNames.length > 0 && (
-                    <button
-                      onClick={handleCleanupSelected}
-                      className="btn btn-danger btn-small code-branch-health-action-btn"
-                      disabled={isCleaning}
-                    >
-                      <Trash2 size={14} /> 物理清理已选 ({selectedBranchNames.length})
-                    </button>
-                  )}
-                </div>
+                )}
               </div>
+            </div>
+          </div>
 
-              {/* Branch List Table */}
-              {loadingBranches ? (
-                <div className="code-branch-health-state">
-                  <RefreshCw className="animate-spin code-branch-health-state-icon" size={24} />
-                  <p className="code-branch-health-state-text">正在诊断仓库分支健康状态...</p>
-                </div>
-              ) : branches.length === 0 ? (
-                <div className="code-branch-health-state">
-                  <CheckCircle2 size={32} className="code-branch-health-state-icon code-branch-health-icon--success" />
-                  <p className="code-branch-health-state-text code-branch-health-state-text--lg">该仓库分支非常健康，暂无沉淀僵尸分支！</p>
-                </div>
-              ) : (
-                <div className="code-branch-health-table-wrap">
-                  <table className="table code-table code-branch-health-table">
-                    <thead>
-                      <tr>
-                        {isAdmin && <th className="code-branch-health-col-check">勾选</th>}
-                        <th>分支名称</th>
-                        <th>最后提交 Hash</th>
-                        <th>最后提交时间</th>
-                        <th>最后提交人</th>
-                        <th>状态标记</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {branches.map((b) => {
-                        const isChecked = selectedBranchNames.includes(b.branch_name)
-                        return (
-                          <tr key={b.id}>
-                            {isAdmin && (
-                              <td>
-                                <input
-                                  type="checkbox"
-                                  checked={isChecked}
-                                  onChange={() => toggleSelectBranch(b.branch_name)}
-                                  disabled={!b.is_merged}
-                                />
-                              </td>
-                            )}
-                            <td className="code-branch-health-branch-cell">
-                              <div className="code-branch-health-branch-name">
-                                <GitBranch size={14} className="code-branch-health-icon--primary" />
-                                {b.branch_name}
-                              </div>
-                            </td>
-                            <td className="code-branch-health-hash-cell">
-                              {b.last_commit_hash ? b.last_commit_hash.substring(0, 8) : '-'}
-                            </td>
-                            <td className="code-branch-health-time-cell">
-                              {b.last_commit_time ? new Date(b.last_commit_time).toLocaleString('zh-CN', { hour12: false }) : '-'}
-                            </td>
-                            <td className="code-branch-health-author-cell">{b.last_author || '-'}</td>
-                            <td>
-                              {b.status === 'merged_stale' && (
-                                <span className="code-badge code-badge--warning code-branch-health-status-badge">
-                                  <AlertTriangle size={12} /> 已合并待清理
-                                </span>
-                              )}
-                              {b.status === 'unmerged_stale' && (
-                                <span className="code-badge code-badge--danger code-branch-health-status-badge">
-                                  <AlertTriangle size={12} /> 僵尸未合并
-                                </span>
-                              )}
-                              {b.status === 'active' && (
-                                <span className="code-badge code-badge--success code-branch-health-status-badge">
-                                  <CheckCircle2 size={12} /> 活跃分支
-                                </span>
-                              )}
-                            </td>
-                          </tr>
-                        )
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </>
-          ) : (
-            <div className="code-branch-health-empty">
-              请在左侧选择代码仓查看分支健康度诊断
+          {/* KPI 状态筛选条 */}
+          <div className="code-branch-health-kpi-bar" role="tablist" aria-label="分支状态筛选">
+            {filterChips.map((chip, idx) => {
+              const isActive = branchStatusFilter === chip.key
+              const variantClass = chip.variant ? ` code-branch-health-kpi-chip--${chip.variant}` : ''
+              const isZeroMuted = chip.key !== 'all' && chip.count === 0 && !isActive
+              const showDot = Boolean(chip.variant) && chip.count > 0
+
+              return (
+                <React.Fragment key={chip.key}>
+                  {idx === 1 && <span className="code-branch-health-kpi-divider" aria-hidden="true" />}
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    disabled={!selectedRepo}
+                    onClick={() => setBranchStatusFilter(chip.key)}
+                    className={`code-branch-health-kpi-chip${variantClass}${isActive ? ' code-branch-health-kpi-chip--active' : ''}${isZeroMuted ? ' code-branch-health-kpi-chip--zero' : ''}`}
+                  >
+                    {showDot && (
+                      <span
+                        className={`code-branch-health-kpi-dot code-branch-health-kpi-dot--${chip.variant}`}
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span>{chip.label}</span>
+                    <span className="code-branch-health-kpi-count">{chip.count}</span>
+                  </button>
+                </React.Fragment>
+              )
+            })}
+          </div>
+
+          {/* 批量物理清理操作条 */}
+          {isAdmin && selectedBranchNames.length > 0 && (
+            <div className="code-branch-health-batch-bar">
+              <div className="code-branch-health-batch-label">
+                已勾选{' '}
+                <span className="code-branch-health-batch-count">{selectedBranchNames.length}</span>{' '}
+                个可清理分支
+              </div>
+              <div className="code-branch-health-batch-actions">
+                <button
+                  type="button"
+                  disabled={isCleaning}
+                  onClick={handleCleanupSelected}
+                  className="btn btn-danger btn-small"
+                >
+                  <Trash2 size={13} /> 物理清理已选 ({selectedBranchNames.length})
+                </button>
+                <button
+                  type="button"
+                  disabled={isCleaning}
+                  onClick={() => setSelectedBranchNames([])}
+                  className="btn btn-secondary btn-small"
+                >
+                  清空选择
+                </button>
+              </div>
             </div>
           )}
+
+          {/* 分支诊断表 */}
+          <div className="code-branch-health-table-wrap">
+            <table className="code-table code-branch-health-table">
+              <thead>
+                <tr>
+                  {isAdmin && (
+                    <th className="code-branch-health-col-check">
+                      <input
+                        type="checkbox"
+                        checked={isAllSelectableChecked}
+                        disabled={selectableBranchNames.length === 0}
+                        onChange={(e) => handleToggleSelectAll(e.target.checked)}
+                        aria-label="全选当前可清理分支"
+                      />
+                    </th>
+                  )}
+                  <th>分支名称</th>
+                  <th>最后提交 Hash</th>
+                  <th>最后提交时间</th>
+                  <th>最后提交人</th>
+                  <th>状态标记</th>
+                </tr>
+              </thead>
+              <tbody>
+                {!selectedRepo ? (
+                  repos.length === 0 ? (
+                    <EmptyState
+                      inTable
+                      colSpan={tableColCount}
+                      type="folder"
+                      title="暂无被管代码仓"
+                      description="尚未引入分组或纳管代码仓，可先前往代码仓大盘引入根组并同步代码仓"
+                      action={
+                        <button
+                          type="button"
+                          onClick={handleGoToHub}
+                          className="btn btn-primary btn-small"
+                        >
+                          <FolderGit2 size={13} /> 前往代码仓大盘
+                        </button>
+                      }
+                    />
+                  ) : (
+                    <EmptyState
+                      inTable
+                      colSpan={tableColCount}
+                      type="data"
+                      title="请在左侧选择代码仓"
+                      description="在左侧代码仓列表中点击任意仓库即可查看分支健康诊断与清理详情"
+                    />
+                  )
+                ) : loadingBranches ? (
+                  <tr className="code-empty-state-table-row">
+                    <td colSpan={tableColCount} className="code-empty-state-table-cell">
+                      <div className="code-branch-health-loading">
+                        <RefreshCw
+                          className="animate-spin code-branch-health-icon--primary"
+                          size={24}
+                        />
+                        <span>正在诊断仓库分支健康状态...</span>
+                      </div>
+                    </td>
+                  </tr>
+                ) : branches.length === 0 ? (
+                  <EmptyState
+                    inTable
+                    colSpan={tableColCount}
+                    type="success"
+                    title="该仓库分支状态健康"
+                    description="当前代码仓暂无已合并待清理或僵尸未合并分支"
+                  />
+                ) : filteredBranches.length === 0 ? (
+                  <EmptyState
+                    inTable
+                    colSpan={tableColCount}
+                    type="search"
+                    title="未找到匹配的分支"
+                    description="当前筛选或搜索条件下没有符合要求的分支，您可以调整或重置筛选条件"
+                    action={
+                      <button
+                        type="button"
+                        onClick={handleResetBranchFilters}
+                        className="btn btn-secondary btn-small"
+                      >
+                        <RotateCcw size={13} /> 重置筛选条件
+                      </button>
+                    }
+                  />
+                ) : (
+                  filteredBranches.map((b, index) => {
+                    const isChecked = selectedBranchNames.includes(b.branch_name)
+                    const normalizedStatus = normalizeBranchStatus(b.status)
+                    const commitHash = b.last_commit_hash || b.last_commit_id || ''
+                    const commitAuthor = b.last_author || b.last_commit_author || '-'
+
+                    return (
+                      <tr key={b.id ?? `${b.branch_name}-${index}`}>
+                        {isAdmin && (
+                          <td className="code-branch-health-td-check">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() => toggleSelectBranch(b.branch_name)}
+                              disabled={!b.is_merged}
+                              aria-label={`选择分支 ${b.branch_name}`}
+                            />
+                          </td>
+                        )}
+                        <td className="code-branch-health-branch-cell">
+                          <div className="code-branch-health-branch-name">
+                            <GitBranch size={14} className="code-branch-health-icon--primary" />
+                            <span>{b.branch_name}</span>
+                          </div>
+                        </td>
+                        <td className="code-branch-health-hash-cell">
+                          {commitHash ? commitHash.substring(0, 8) : '-'}
+                        </td>
+                        <td className="code-branch-health-time-cell">
+                          {b.last_commit_time
+                            ? new Date(b.last_commit_time).toLocaleString('zh-CN', { hour12: false })
+                            : '-'}
+                        </td>
+                        <td className="code-branch-health-author-cell">{commitAuthor}</td>
+                        <td>
+                          {normalizedStatus === 'merged_stale' && (
+                            <span className="code-badge code-badge--warning code-branch-health-status-badge">
+                              <AlertTriangle size={12} /> 已合并待清理
+                            </span>
+                          )}
+                          {normalizedStatus === 'unmerged_stale' && (
+                            <span className="code-badge code-badge--danger code-branch-health-status-badge">
+                              <AlertTriangle size={12} /> 僵尸未合并
+                            </span>
+                          )}
+                          {normalizedStatus === 'active' && (
+                            <span className="code-badge code-badge--success code-branch-health-status-badge">
+                              <CheckCircle2 size={12} /> 活跃分支
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    )
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
     </div>
