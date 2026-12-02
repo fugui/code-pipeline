@@ -243,16 +243,16 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
               <button
                 type="button"
                 onClick={() => setActiveTab('approvals')}
-                className={`btn btn-small ${activeTab === 'approvals' ? 'btn-primary' : 'btn-secondary'}`}
+                className={`btn code-approvals-top-tab-btn ${activeTab === 'approvals' ? 'btn-primary' : 'btn-secondary'}`}
               >
-                <FileText size={14} /> 审批单据
+                <FileText size={15} /> 审批单据
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTab('reviewers')}
-                className={`btn btn-small ${activeTab === 'reviewers' ? 'btn-primary' : 'btn-secondary'}`}
+                className={`btn code-approvals-top-tab-btn ${activeTab === 'reviewers' ? 'btn-primary' : 'btn-secondary'}`}
               >
-                <ShieldCheck size={14} /> 审核人员配置
+                <ShieldCheck size={15} /> 审核人员配置
               </button>
             </div>
           )}
@@ -277,7 +277,7 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
                   <button
                     type="button"
                     onClick={() => setViewMode('pending_my_review')}
-                    className={`btn btn-small ${viewMode === 'pending_my_review' ? 'btn-primary' : 'btn-secondary'}`}
+                    className={`btn code-approvals-view-tab-btn ${viewMode === 'pending_my_review' ? 'btn-primary' : 'btn-secondary'}`}
                   >
                     待我审批
                     {capabilities.pending_review_count > 0 && (
@@ -288,7 +288,7 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
                 <button
                   type="button"
                   onClick={() => setViewMode('mine')}
-                  className={`btn btn-small ${viewMode === 'mine' ? 'btn-primary' : 'btn-secondary'}`}
+                  className={`btn code-approvals-view-tab-btn ${viewMode === 'mine' ? 'btn-primary' : 'btn-secondary'}`}
                 >
                   我的申请
                 </button>
@@ -296,7 +296,7 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
                   <button
                     type="button"
                     onClick={() => setViewMode('all')}
-                    className={`btn btn-small ${viewMode === 'all' ? 'btn-primary' : 'btn-secondary'}`}
+                    className={`btn code-approvals-view-tab-btn ${viewMode === 'all' ? 'btn-primary' : 'btn-secondary'}`}
                   >
                     全部单据
                   </button>
@@ -307,7 +307,7 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
                 <>
                   <span className="code-approvals-filter-label code-approvals-filter-label--spaced">单据状态:</span>
                   <select
-                    className="input code-approvals-select--status"
+                    className="code-select code-approvals-select--status"
                     value={statusFilter}
                     onChange={e => setStatusFilter(e.target.value as ApprovalStatusFilter)}
                   >
@@ -322,7 +322,7 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
 
               <span className="code-approvals-filter-label code-approvals-filter-label--spaced">类型:</span>
               <select
-                className="input code-approvals-select--type"
+                className="code-select code-approvals-select--type"
                 value={typeFilter}
                 onChange={e => setTypeFilter(e.target.value as ApprovalTypeFilter)}
               >
@@ -332,8 +332,8 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
               </select>
             </div>
 
-            <button type="button" onClick={fetchApprovals} className="btn btn-secondary btn-small code-approvals-refresh-btn">
-              <RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> 刷新
+            <button type="button" onClick={fetchApprovals} className="btn btn-secondary code-approvals-toolbar-btn">
+              <RefreshCw size={15} className={loading ? 'animate-spin' : ''} /> 刷新
             </button>
           </div>
 
@@ -887,7 +887,7 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
 
                 <div className="code-approvals-comment-area">
                   <textarea
-                    className="input code-approvals-textarea"
+                    className="code-textarea code-approvals-textarea"
                     placeholder={
                       decisionAction === 'approve'
                         ? '可选填写通过说明与备注...'
