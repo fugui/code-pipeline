@@ -171,3 +171,9 @@ star_smart_sheet:
   business_id: "2013567"                                               # 业务 ID
   table_define_id: "71c04187-2b1e-4086-93ff-c9b9e078195a"             # 表单定义 ID
   page_size: 50                                                        # 每页条数
+
+# ── 向 CodeBench 单向同步代码仓配置 ──
+bench_sync:
+  base_url: "http://127.0.0.1:8000"                                    # code-bench 后端基地址；留空时跳过推送（兼容独立部署）
+  timeout: 10s                                                         # 单次内部 HTTP 请求超时时间
+  retry_count: 2                                                       # 网络抖动或 5xx 时的最大重试次数

@@ -99,6 +99,7 @@ func CreateManagedRepo(c *gin.Context) {
 		Tags           string `json:"tags"`
 		Description    string `json:"description"`
 		DefaultBranch  string `json:"default_branch"`
+		SyncToBench    *bool  `json:"sync_to_bench"`
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -140,6 +141,11 @@ func CreateManagedRepo(c *gin.Context) {
 	// 3. 修改远程设置（开启 Merge Request）
 	_ = services.UpdateRepoSettings(c.Request.Context(), projectIDStr, headers)
 
+	syncToBench := false
+	if req.SyncToBench != nil {
+		syncToBench = *req.SyncToBench
+	}
+
 	// 4. 将被管代码仓数据存入本地 DB 隔离表
 	repo := models.ManagedRepository{
 		ID:                remoteID,
@@ -157,12 +163,22 @@ func CreateManagedRepo(c *gin.Context) {
 		DefaultBranch:     defaultBranch,
 		IsActive:          true,
 		WebhookRegistered: true,
+		SyncToBench:       syncToBench,
 		CreatedAt:         time.Now(),
 	}
 
 	if err := database.DB.Create(&repo).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("Failed to save repository to db: %v", err)})
 		return
+	}
+
+	if syncToBench {
+		if _, syncErr := services.SyncManagedRepoIDsToBench(c.Request.Context(), []uint{repo.ID}, extractCallerBearerToken(c)); syncErr != nil {
+			log.Printf("[CreateManagedRepo] Warning: synced local repo %d but failed pushing to CodeBench: %v", repo.ID, syncErr)
+		}
+		if err := database.DB.First(&repo, repo.ID).Error; err != nil {
+			log.Printf("[CreateManagedRepo] Warning: reload repo %d after bench sync failed: %v", repo.ID, err)
+		}
 	}
 
 	c.JSON(http.StatusCreated, repo)
@@ -728,6 +744,12 @@ func ToggleRepoArchive(c *gin.Context) {
 	if err := database.DB.Model(&repo).Updates(updates).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update repository archived status"})
 		return
+	}
+
+	if repo.SyncToBench {
+		if _, syncErr := services.SyncManagedRepoIDsToBench(c.Request.Context(), []uint{repo.ID}, extractCallerBearerToken(c)); syncErr != nil {
+			log.Printf("[ToggleRepoArchive] Warning: failed pushing archived status of repo %d to CodeBench: %v", repo.ID, syncErr)
+		}
 	}
 
 	c.JSON(http.StatusOK, gin.H{

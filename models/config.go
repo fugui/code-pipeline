@@ -25,6 +25,13 @@ type APIGConfig struct {
 	CheckerTaskHeaders map[string]string `yaml:"checker_task_headers"`
 }
 
+// BenchSyncConfig 配置向 code-bench 单向同步代码的内部 HTTP 客户端参数。
+type BenchSyncConfig struct {
+	BaseURL    string        `yaml:"base_url"`
+	Timeout    time.Duration `yaml:"timeout"`
+	RetryCount int           `yaml:"retry_count"`
+}
+
 type Config struct {
 	Server struct {
 		Port         string        `yaml:"port"`
@@ -89,6 +96,7 @@ type Config struct {
 		TableDefineID string `yaml:"table_define_id"` // 表单定义 ID
 		PageSize      int    `yaml:"page_size"`       // 每页条数
 	} `yaml:"star_smart_sheet"`
+	BenchSync BenchSyncConfig `yaml:"bench_sync"`
 }
 
 var AppConfig Config
@@ -191,5 +199,11 @@ func applyDefaults() {
 	}
 	if AppConfig.StarSmartSheet.PageSize <= 0 {
 		AppConfig.StarSmartSheet.PageSize = 50
+	}
+	if AppConfig.BenchSync.Timeout <= 0 {
+		AppConfig.BenchSync.Timeout = 10 * time.Second
+	}
+	if AppConfig.BenchSync.RetryCount <= 0 {
+		AppConfig.BenchSync.RetryCount = 2
 	}
 }

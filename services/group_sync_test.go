@@ -2,8 +2,11 @@ package services
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -144,4 +147,110 @@ func TestSyncGroupRecursiveUpdatesSubgroupTime(t *testing.T) {
 	// 5. 清理测试数据
 	database.DB.Delete(&g1)
 	database.DB.Delete(&g2)
+}
+
+func TestGroupSyncIncrementalPush(t *testing.T) {
+	setupGroupSyncTestDB(t)
+	if database.DB == nil {
+		return
+	}
+
+	oldGit := GitPlatformBaseURL
+	oldBench := models.AppConfig.BenchSync
+	oldSecret := models.AppConfig.Auth.JWTSecret
+	t.Cleanup(func() {
+		GitPlatformBaseURL = oldGit
+		models.AppConfig.BenchSync = oldBench
+		models.AppConfig.Auth.JWTSecret = oldSecret
+	})
+
+	models.AppConfig.Auth.JWTSecret = "group-sync-inc-secret"
+
+	grp := models.ManagedGroup{ID: 9501, Name: "inc", Path: "inc", FullPath: "org/inc"}
+	database.DB.Create(&grp)
+
+	// A: sync_to_bench=true，远端改名+归档
+	// B: sync_to_bench=true，无变化
+	// C: sync_to_bench=false，远端改名
+	// D: sync_to_bench=true，远端已删除
+	repoA := models.ManagedRepository{ID: 9601, ManagedGroupID: grp.ID, Name: "repo-a", SSHURL: "git@example.com:org/inc/repo-a.git", HTTPURL: "https://example.com/org/inc/repo-a.git", SyncToBench: true, IsActive: true}
+	repoB := models.ManagedRepository{ID: 9602, ManagedGroupID: grp.ID, Name: "repo-b", SSHURL: "git@example.com:org/inc/repo-b.git", HTTPURL: "https://example.com/org/inc/repo-b.git", SyncToBench: true, IsActive: true}
+	repoC := models.ManagedRepository{ID: 9603, ManagedGroupID: grp.ID, Name: "repo-c", SSHURL: "git@example.com:org/inc/repo-c.git", HTTPURL: "https://example.com/org/inc/repo-c.git", SyncToBench: false, IsActive: true}
+	repoD := models.ManagedRepository{ID: 9604, ManagedGroupID: grp.ID, Name: "repo-d", SSHURL: "git@example.com:org/inc/repo-d.git", HTTPURL: "https://example.com/org/inc/repo-d.git", SyncToBench: true, IsActive: true}
+	database.DB.Create(&repoA)
+	database.DB.Create(&repoB)
+	database.DB.Create(&repoC)
+	database.DB.Create(&repoD)
+
+	gitSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/groups/9501/projects" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"success","result":[
+				{"id":9601,"name":"repo-a-renamed","ssh_url_to_repo":"git@example.com:org/inc/repo-a-renamed.git","http_url_to_repo":"https://example.com/org/inc/repo-a-renamed.git","archived":true},
+				{"id":9602,"name":"repo-b","ssh_url_to_repo":"git@example.com:org/inc/repo-b.git","http_url_to_repo":"https://example.com/org/inc/repo-b.git","archived":false},
+				{"id":9603,"name":"repo-c-renamed","ssh_url_to_repo":"git@example.com:org/inc/repo-c-renamed.git","http_url_to_repo":"https://example.com/org/inc/repo-c-renamed.git","archived":false}
+			]}`))
+			return
+		}
+		if r.URL.Path == "/api/v1/groups/9501/subgroups" {
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer gitSrv.Close()
+	GitPlatformBaseURL = gitSrv.URL + "/api/v1"
+
+	var mu sync.Mutex
+	var pushedIDs []string
+	var deactivatedIDs []string
+	benchSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		mu.Lock()
+		defer mu.Unlock()
+		if r.URL.Path == "/api/repos/sync-from-managed" {
+			var req struct {
+				Items []struct {
+					ProjectID string `json:"project_id"`
+				} `json:"items"`
+			}
+			_ = json.Unmarshal(b, &req)
+			var res []map[string]interface{}
+			for _, it := range req.Items {
+				pushedIDs = append(pushedIDs, it.ProjectID)
+				res = append(res, map[string]interface{}{"project_id": it.ProjectID, "bench_repo_id": 1, "action": "updated"})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"results": res})
+			return
+		}
+		if r.URL.Path == "/api/repos/deactivate-from-managed" {
+			var req struct {
+				ProjectIDs []string `json:"project_ids"`
+			}
+			_ = json.Unmarshal(b, &req)
+			deactivatedIDs = append(deactivatedIDs, req.ProjectIDs...)
+			var res []map[string]interface{}
+			for _, pid := range req.ProjectIDs {
+				res = append(res, map[string]interface{}{"project_id": pid, "bench_repo_id": 1, "affected_arch_count": 0, "action": "deactivated"})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"results": res})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer benchSrv.Close()
+	models.AppConfig.BenchSync.BaseURL = benchSrv.URL
+	models.AppConfig.BenchSync.Timeout = 3 * time.Second
+
+	if err := syncSingleGroupDirect(context.Background(), 9501, 1); err != nil {
+		t.Fatalf("syncSingleGroupDirect failed: %v", err)
+	}
+
+	if len(pushedIDs) != 1 || pushedIDs[0] != "9601" {
+		t.Fatalf("expected only changed sync_to_bench=true repo 9601 pushed, got %+v", pushedIDs)
+	}
+	if len(deactivatedIDs) != 1 || deactivatedIDs[0] != "9604" {
+		t.Fatalf("expected deleted sync_to_bench=true repo 9604 deactivated, got %+v", deactivatedIDs)
+	}
 }

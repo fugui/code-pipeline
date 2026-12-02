@@ -122,6 +122,7 @@ func main() {
 					// 独立被管代码仓与嵌套组管理路由 (只读与全员接口)
 					api.GET("/managed-groups", handlers.GetManagedGroups)
 					api.GET("/managed-repos", handlers.GetManagedRepos)
+					api.GET("/managed-repos/linkage-summary", handlers.GetManagedReposLinkageSummary)
 					api.GET("/managed-repos/:id/branches_audit", handlers.GetManagedRepoBranchAudit)
 					api.POST("/managed-repos/:id/branches_audit/notify", handlers.NotifyBranchOwner)
 
@@ -174,6 +175,11 @@ func main() {
 						admin.POST("/managed-groups/:id/toggle-hide", handlers.ToggleGroupHide)
 						admin.DELETE("/managed-groups/:id", handlers.DeleteManagedGroup)
 						admin.POST("/managed-repos", handlers.CreateManagedRepo)
+						admin.PATCH("/managed-repos/batch", handlers.BatchUpdateManagedRepos)
+						admin.PATCH("/managed-repos/:id", handlers.UpdateManagedRepo)
+						admin.POST("/managed-repos/onboard-bench", handlers.OnboardManagedReposToBench)
+						admin.POST("/managed-repos/offboard-bench", handlers.OffboardManagedReposFromBench)
+						admin.POST("/managed-repos/:id/retry-sync", handlers.RetrySyncManagedRepoToBench)
 						admin.POST("/managed-repos/:id/branches", handlers.CreateManagedBranch)
 						admin.POST("/managed-repos/:id/toggle-archive", handlers.ToggleRepoArchive)
 						admin.POST("/managed-repos/:id/toggle-hide", handlers.ToggleRepoHide)
@@ -188,7 +194,7 @@ func main() {
 						admin.DELETE("/managed-repos/compliance/baselines/:id", handlers.DeleteComplianceBaseline)
 						admin.POST("/managed-repos/compliance/audit", handlers.TriggerComplianceAudit)
 						admin.POST("/managed-repos/:id/compliance/audit", handlers.TriggerSingleRepoComplianceAudit)
-					admin.POST("/managed-repos/:id/compliance/remote-check", handlers.TriggerRepoRemoteProtectionCheck)
+						admin.POST("/managed-repos/:id/compliance/remote-check", handlers.TriggerRepoRemoteProtectionCheck)
 
 						// Committer 个体管理写/管控接口
 						admin.POST("/managed-repos/committers", handlers.CreateCommitter)

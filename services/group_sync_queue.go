@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strconv"
 	"time"
 
 	"code-pipeline/database"
@@ -169,9 +170,14 @@ func syncSingleGroupDirect(ctx context.Context, groupID uint, userID uint) error
 	}
 
 	var deletedRepoIDs []uint
+	var deletedBenchProjectIDs []string
+	var changedSyncRepoIDs []uint
 	for _, lr := range localRepos {
 		if !remoteRepoIDMap[lr.ID] {
 			deletedRepoIDs = append(deletedRepoIDs, lr.ID)
+			if lr.SyncToBench {
+				deletedBenchProjectIDs = append(deletedBenchProjectIDs, strconv.FormatUint(uint64(lr.ID), 10))
+			}
 		}
 	}
 
@@ -203,6 +209,13 @@ func syncSingleGroupDirect(ctx context.Context, groupID uint, userID uint) error
 		var existing models.ManagedRepository
 		errDb := tx.Where("id = ?", rp.ID).First(&existing).Error
 		if errDb == nil {
+			changed := existing.Name != rp.Name ||
+				existing.SSHURL != sshURL ||
+				existing.HTTPURL != httpURL ||
+				existing.ManagedGroupID != startGroup.ID ||
+				(rp.Archived && !existing.IsArchived) ||
+				existing.BenchSyncStatus == "failed"
+
 			updates := map[string]interface{}{
 				"name":             rp.Name,
 				"ssh_url":          sshURL,
@@ -217,6 +230,9 @@ func syncSingleGroupDirect(ctx context.Context, groupID uint, userID uint) error
 			if err := tx.Model(&existing).Updates(updates).Error; err != nil {
 				tx.Rollback()
 				return err
+			}
+			if existing.SyncToBench && changed {
+				changedSyncRepoIDs = append(changedSyncRepoIDs, existing.ID)
 			}
 		} else {
 			newRepo := models.ManagedRepository{
@@ -289,6 +305,14 @@ func syncSingleGroupDirect(ctx context.Context, groupID uint, userID uint) error
 			}
 
 			if len(subRepoIDs) > 0 {
+				var onboardedSubRepoIDs []uint
+				if err := tx.Model(&models.ManagedRepository{}).
+					Where("id IN ? AND sync_to_bench = ?", subRepoIDs, true).
+					Pluck("id", &onboardedSubRepoIDs).Error; err == nil {
+					for _, sid := range onboardedSubRepoIDs {
+						deletedBenchProjectIDs = append(deletedBenchProjectIDs, strconv.FormatUint(uint64(sid), 10))
+					}
+				}
 				if err := tx.Where("managed_repository_id IN ?", subRepoIDs).Delete(&models.ManagedBranchMonitor{}).Error; err != nil {
 					tx.Rollback()
 					return err
@@ -352,5 +376,21 @@ func syncSingleGroupDirect(ctx context.Context, groupID uint, userID uint) error
 		}
 	}
 
-	return tx.Commit().Error
+	if err := tx.Commit().Error; err != nil {
+		return err
+	}
+
+	// 事务提交后再执行外部 HTTP 增量推送（严禁在事务内发起 HTTP 请求）
+	if len(changedSyncRepoIDs) > 0 {
+		if _, syncErr := SyncManagedRepoIDsToBench(ctx, changedSyncRepoIDs, ""); syncErr != nil {
+			log.Printf("[SyncQueue] Warning: failed incremental bench sync for group %d: %v", groupID, syncErr)
+		}
+	}
+	if len(deletedBenchProjectIDs) > 0 {
+		if _, deactErr := DeactivateManagedRepoProjectIDsInBench(ctx, deletedBenchProjectIDs, "远程仓库在托管平台已删除", ""); deactErr != nil {
+			log.Printf("[SyncQueue] Warning: failed bench deactivation for deleted repos in group %d: %v", groupID, deactErr)
+		}
+	}
+
+	return nil
 }

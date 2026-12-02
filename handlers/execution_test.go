@@ -17,8 +17,14 @@ import (
 
 func setupTestDB(t *testing.T) {
 	// handlers 的部分逻辑依赖 config.yaml 中的默认配置（如三方系统 body 模板），
-	// 这里显式加载配置；数据库本身使用隔离临时库，不读取 config 中的 DSN。
-	_ = models.LoadConfig("../config.yaml")
+	// 这里显式加载配置（若无 config.yaml 则回退 config.yaml.example）；数据库本身使用隔离临时库。
+	oldCfg := models.AppConfig
+	t.Cleanup(func() { models.AppConfig = oldCfg })
+	if err := models.LoadConfig("../config.yaml"); err != nil {
+		if fallbackErr := models.LoadConfig("../config.yaml.example"); fallbackErr != nil {
+			t.Fatalf("failed to load test config: %v / %v", err, fallbackErr)
+		}
+	}
 
 	oldDB := database.DB
 	t.Cleanup(func() { database.DB = oldDB })

@@ -3,6 +3,7 @@ package handlers
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"time"
@@ -71,6 +72,7 @@ func CreateManagedApproval(c *gin.Context) {
 		Tags           string `json:"tags"`
 		Description    string `json:"description"`
 		DefaultBranch  string `json:"default_branch"`
+		SyncToBench    *bool  `json:"sync_to_bench"`
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -101,6 +103,11 @@ func CreateManagedApproval(c *gin.Context) {
 		defaultBranch = "master"
 	}
 
+	syncToBench := true
+	if req.SyncToBench != nil {
+		syncToBench = *req.SyncToBench
+	}
+
 	approval := models.ManagedRepoApproval{
 		Type:           req.Type,
 		ApplicantID:    userID,
@@ -119,6 +126,7 @@ func CreateManagedApproval(c *gin.Context) {
 		Tags:           req.Tags,
 		Description:    req.Description,
 		DefaultBranch:  defaultBranch,
+		SyncToBench:    syncToBench,
 		Status:         "pending",
 		CreatedAt:      time.Now(),
 		UpdatedAt:      time.Now(),
@@ -217,12 +225,19 @@ func ApproveManagedApproval(c *gin.Context) {
 			DefaultBranch:     defaultBranch,
 			IsActive:          true,
 			WebhookRegistered: true,
+			SyncToBench:       approval.SyncToBench,
 			CreatedAt:         time.Now(),
 		}
 
 		if err := database.DB.Create(&newRepo).Error; err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("Failed to save approved repo to database: %v", err)})
 			return
+		}
+
+		if newRepo.SyncToBench {
+			if _, syncErr := services.SyncManagedRepoIDsToBench(c.Request.Context(), []uint{newRepo.ID}, extractCallerBearerToken(c)); syncErr != nil {
+				log.Printf("[ApproveManagedApproval] Warning: repo %d approved but failed pushing to CodeBench: %v", newRepo.ID, syncErr)
+			}
 		}
 
 		approval.RepoID = &newRepo.ID
