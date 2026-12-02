@@ -7,8 +7,6 @@ import (
 
 	"code-pipeline/models"
 
-	"golang.org/x/crypto/bcrypt"
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -55,27 +53,6 @@ func InitDB() {
 
 	// 自动迁移并初始化默认流水线组
 	migratePipelineGroups(DB)
-
-	// Seed admin user (仅在共享 users 表已由 code-bench 初始化时检查)
-	if DB.Migrator().HasTable(&models.User{}) {
-		var count int64
-		DB.Model(&models.User{}).Count(&count)
-		if count == 0 {
-			hashed, _ := bcrypt.GenerateFromPassword([]byte("admin123"), bcrypt.DefaultCost)
-			admin := models.User{
-				Email:    "admin@code-shield.com",
-				Name:     "管理员",
-				Password: string(hashed),
-				Roles:    datatypes.JSON([]byte("[\"super_admin\"]")),
-				IsActive: true,
-			}
-			if err := DB.Create(&admin).Error; err != nil {
-				log.Printf("[Database] Failed to seed default admin: %v", err)
-			} else {
-				log.Println("[Database] Seeded default admin user (email: admin@code-shield.com, password: admin123)")
-			}
-		}
-	}
 }
 
 // migratePipelineGroups 统一初始化所有 status 为空或为未设置状态的流水线为 active

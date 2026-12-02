@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react'
-import { AUTH_TOKEN_KEY } from '@code/common'
+import { AUTH_TOKEN_KEY, Drawer } from '@code/common'
 import { 
   PlusCircle, 
   AlertTriangle, 
@@ -13,7 +13,6 @@ import {
   Check
 } from 'lucide-react'
 import { Pipeline } from '../types'
-import { Drawer } from './Drawer'
 
 export interface DiffItemChange {
   category: 'scheme' | 'mr_binding' | 'execution_plan'

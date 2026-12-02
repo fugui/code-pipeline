@@ -1,6 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { Pagination, usePagination, EmptyState } from '@code/common';
-import { useToast } from '../components/Toast';
+import { Pagination, usePagination, EmptyState, useToast } from '@code/common';
 
 
 // Premium SVG Icons

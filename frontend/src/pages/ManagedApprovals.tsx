@@ -1,8 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react'
-import { Pagination, usePagination, Drawer, getDepartmentDisplayPath } from '@code/common'
+import { Pagination, usePagination, Drawer, getDepartmentDisplayPath, useToast } from '@code/common'
 import { FileText, CheckCircle2, XCircle, Clock, RefreshCw, Server, GitBranch, Eye } from 'lucide-react'
 import { ManagedRepoApproval } from '../types'
-import { useToast } from '../components/Toast'
 
 interface ManagedApprovalsProps {
   isAdmin?: boolean

@@ -5,6 +5,7 @@ server:
   write_timeout: 120s
   worker_count: 4                # 并发执行流水线的 Worker 协程数量
   sandbox_dir: "./workspace"     # 流水线代码克隆与执行命令的本地沙箱目录
+  execution_log_dir: "./logs"    # 第三方上报构建与代码检查日志落盘根目录
 
 database:
   driver: "postgres"

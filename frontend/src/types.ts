@@ -258,26 +258,6 @@ export interface ManagedRepoApproval {
   updated_at: string
 }
 
-export interface BatchRepoResult {
-  repo_id: number
-  repo_name: string
-  status: 'success' | 'skipped' | 'failed'
-  message: string
-}
-
-export interface ManagedBatchBranchLog {
-  id: number
-  batch_id: string
-  feature_name: string
-  base_branch: string
-  creator_id: number
-  creator?: User
-  repo_ids: number[]
-  results: BatchRepoResult[]
-  description?: string
-  created_at: string
-}
-
 export interface ManagedProtectedBranchRule {
   id: number
   managed_repository_id: number

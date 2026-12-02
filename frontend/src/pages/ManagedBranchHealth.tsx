@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react'
 import { Activity, RefreshCw, Send, Trash2, AlertTriangle, CheckCircle2, Server, GitBranch } from 'lucide-react'
 import { ManagedRepository } from '../types'
-import { useToast } from '../components/Toast'
+import { useToast } from '@code/common'
 
 interface ManagedBranchHealthProps {
   isAdmin?: boolean

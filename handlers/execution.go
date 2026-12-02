@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -231,7 +232,11 @@ func sanitizeFilename(name string) string {
 
 // saveExecutionReportToFile 将第三方系统上报的完整信息保存到本地 log 文件中
 func saveExecutionReportToFile(rawData []byte, req *ExecutionReportRequest) {
-	logDir := "logs/build_logs"
+	baseDir := strings.TrimSpace(models.AppConfig.Server.ExecutionLogDir)
+	if baseDir == "" {
+		baseDir = "logs"
+	}
+	logDir := filepath.Join(baseDir, "build_logs")
 	if err := os.MkdirAll(logDir, 0755); err != nil {
 		log.Printf("[ExecutionReport] Failed to create log directory %s: %v", logDir, err)
 		return
@@ -244,7 +249,7 @@ func saveExecutionReportToFile(rawData []byte, req *ExecutionReportRequest) {
 	}
 
 	// 按 TaskID 独立存储 log 文件
-	filename := path.Join(logDir, fmt.Sprintf("%s.log", sanitizeFilename(req.TaskID)))
+	filename := filepath.Join(logDir, fmt.Sprintf("%s.log", sanitizeFilename(req.TaskID)))
 	f, err := os.OpenFile(filename, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 	if err != nil {
 		log.Printf("[ExecutionReport] Failed to open log file %s: %v", filename, err)
@@ -270,14 +275,18 @@ func saveExecutionReportToFile(rawData []byte, req *ExecutionReportRequest) {
 		log.Printf("[ExecutionReport] Failed to write log to %s: %v", filename, err)
 	}
 
-	// 同时追加写到汇总日志 logs/execution_reports.log 中
-	summaryLogPath := "logs/execution_reports.log"
+	// 同时追加写到汇总日志 execution_reports.log 中
+	summaryLogPath := filepath.Join(baseDir, "execution_reports.log")
 	sf, err := os.OpenFile(summaryLogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 	if err == nil {
 		defer sf.Close()
 		summaryEntry := fmt.Sprintf("[%s] TaskID=%s Type=%s Status=%s Repo=%s Branch=%s LogFile=%s\n",
 			timestamp, req.TaskID, req.TaskType, req.Status, req.RepoURL, req.Branch, filename)
-		_, _ = sf.WriteString(summaryEntry)
+		if _, err := sf.WriteString(summaryEntry); err != nil {
+			log.Printf("[ExecutionReport] Failed to write summary log %s: %v", summaryLogPath, err)
+		}
+	} else {
+		log.Printf("[ExecutionReport] Failed to open summary log %s: %v", summaryLogPath, err)
 	}
 }
 

@@ -3,7 +3,7 @@ import {
   Shield, RefreshCw, Save, Info, RotateCcw
 } from 'lucide-react'
 import { ComplianceBaseline, ComplianceRule } from '../types'
-import { useToast } from '../components/Toast'
+import { useToast } from '@code/common'
 
 interface ManagedComplianceProps {
   isAdmin?: boolean

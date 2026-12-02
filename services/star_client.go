@@ -26,13 +26,13 @@ type StarQueryRequest struct {
 
 // StarCommitterData Star smartSheet 返回的单条 Committer 记录
 type StarCommitterData struct {
-	Name      string `json:"name"`
-	Account   string `json:"account"`
+	Name        string `json:"name"`
+	Account     string `json:"account"`
 	AppointTime string `json:"appointTime"`
-	Role      string `json:"role"`
-	Type      string `json:"type"`
-	Status    string `json:"status"`
-	ID        int    `json:"id"`
+	Role        string `json:"role"`
+	Type        string `json:"type"`
+	Status      string `json:"status"`
+	ID          int    `json:"id"`
 }
 
 // StarPageVO Star smartSheet 分页信息
@@ -51,8 +51,8 @@ type StarQueryData struct {
 
 // StarQueryResponse Star smartSheet 查询响应顶层结构
 type StarQueryResponse struct {
-	Code int            `json:"code"`
-	Data StarQueryData  `json:"data"`
+	Code int           `json:"code"`
+	Data StarQueryData `json:"data"`
 }
 
 // QueryStarCommitterList 查询单页 Star smartSheet Committer 列表
@@ -126,9 +126,9 @@ func ExtractEmployeeDigits(account string) string {
 
 // SyncResult 同步结果摘要
 type SyncResult struct {
-	New               int `json:"new"`
-	Updated           int `json:"updated"`
-	Dismissed         int `json:"dismissed"`
-	AutoCreatedUsers  int `json:"auto_created_users"`
-	TotalSynced       int `json:"total_synced"`
+	New              int `json:"new"`
+	Updated          int `json:"updated"`
+	Dismissed        int `json:"dismissed"`
+	AutoCreatedUsers int `json:"auto_created_users"`
+	TotalSynced      int `json:"total_synced"`
 }

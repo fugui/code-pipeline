@@ -392,7 +392,7 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({
         const u = JSON.parse(userStr)
         if (u.id || u.email) return u
       }
-    } catch (_) {}
+    } catch (_) { /* ignore */ }
 
     if (token) {
       try {
@@ -403,7 +403,7 @@ export const ManagedRepos: React.FC<ManagedReposProps> = ({
           if (found) return found
           return { id: Number(uid), name: payload.name || payload.username || '当前用户', email: payload.email }
         }
-      } catch (_) {}
+      } catch (_) { /* ignore */ }
     }
     return null
   }

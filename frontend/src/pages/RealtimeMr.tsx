@@ -1,7 +1,6 @@
 import { useEffect, useState, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Modal, Pagination, usePagination } from '@code/common';
-import { useToast } from '../components/Toast';
+import { Modal, Pagination, usePagination, useToast } from '@code/common';
 
 // Premium SVG Icons
 const RefreshIcon = ({ className = "" }) => (
@@ -467,7 +466,7 @@ export default function RealtimeMr({ apiBase, token }: RealtimeMrProps) {
                                 </span>
                               );
                             }
-                          } catch (e) {}
+                          } catch (e) { /* ignore */ }
                           return null;
                         })()}
                       </div>
@@ -563,7 +562,7 @@ export default function RealtimeMr({ apiBase, token }: RealtimeMrProps) {
                     </div>
                   );
                 }
-              } catch(e) {}
+              } catch(e) { /* ignore */ }
               return null;
             })()}
             <pre style={{ margin: 0, padding: '1rem', borderRadius: '8px', background: 'var(--color-bg-input)', border: '1px solid var(--color-border-subtle)', color: 'var(--color-info)', fontSize: '0.8rem', fontFamily: "var(--font-family-mono)", textAlign: 'left', lineHeight: 1.45, maxHeight: '50vh', overflowY: 'auto' }}>

@@ -10,6 +10,7 @@ import {
   getDepartmentDisplayPath,
   getShortDepartmentPath,
   resolveRepoWebUrl,
+  useToast,
   type Department as CommonDepartment,
 } from '@code/common'
 import {
@@ -19,7 +20,6 @@ import {
 } from 'lucide-react'
 import { ManagedCommitter, MergeGateLog, ChangeLogEntry, SyncResult } from '../types'
 import { useSearchParams } from 'react-router-dom'
-import { useToast } from '../components/Toast'
 
 interface ManagedCommittersProps {
   isSuperAdmin?: boolean
@@ -136,7 +136,6 @@ export const ManagedCommitters: React.FC<ManagedCommittersProps> = ({
      .then(res => res.json())
      .then(data => setFilterOptions({ position_types: data.position_types || [], departments: data.departments || [] }))
      .catch(err => console.error('Failed to fetch filter options:', err))
-   // eslint-disable-next-line react-hooks/exhaustive-deps
  }, [apiBase, token])
 
  // ═══ Fetch gate logs ═══

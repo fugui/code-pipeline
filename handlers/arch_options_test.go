@@ -92,7 +92,10 @@ func TestArchOptionsAndCascadeRepoFiltering(t *testing.T) {
 		t.Fatalf("system-options 状态码异常: %d", wSys.Code)
 	}
 	var sysResp struct {
-		Products   []struct{ ID uint; Name string } `json:"products"`
+		Products []struct {
+			ID   uint
+			Name string
+		} `json:"products"`
 		Subsystems []struct {
 			ID         uint   `json:"id"`
 			ParentID   *uint  `json:"parent_id"`

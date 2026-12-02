@@ -1,5 +1,5 @@
 import React from 'react'
-import { AUTH_TOKEN_KEY } from '@code/common'
+import { AUTH_TOKEN_KEY, Drawer } from '@code/common'
 import { Trash2, CheckCircle2, XCircle, Loader2, Copy, Check, ClipboardPaste, HelpCircle, FileCode, GitBranch, GitMerge, Clock, RefreshCw, Lock, AlertTriangle, ChevronDown, ChevronRight, Sparkles } from 'lucide-react'
 import { PipelineGroup } from '../types'
 
@@ -77,7 +77,6 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
   const [branches, setBranches] = React.useState<string[]>([])
   const [loadingBranches, setLoadingBranches] = React.useState(false)
   const [customAttrs, setCustomAttrs] = React.useState<{ key: string; value: string }[]>([]);
-  const [animateVisible, setAnimateVisible] = React.useState(false);
   const [orderedBranches, setOrderedBranches] = React.useState<string[]>([]);
   const [showPasteModal, setShowPasteModal] = React.useState(false);
   const [showDiscardConfirm, setShowDiscardConfirm] = React.useState(false);
@@ -232,8 +231,8 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
         setIsManualBranchMode(true);
       }
 
-      const hasMrTrigger = activeScheme.hasOwnProperty('mr_trigger') && activeScheme.mr_trigger !== null ? (String(activeScheme.mr_trigger) === 'true') : true;
-      const hasDailyBuild = activeScheme.hasOwnProperty('daily_build') && activeScheme.daily_build !== null ? (String(activeScheme.daily_build) === 'true') : true;
+      const hasMrTrigger = Object.prototype.hasOwnProperty.call(activeScheme, 'mr_trigger') && activeScheme.mr_trigger !== null ? (String(activeScheme.mr_trigger) === 'true') : true;
+      const hasDailyBuild = Object.prototype.hasOwnProperty.call(activeScheme, 'daily_build') && activeScheme.daily_build !== null ? (String(activeScheme.daily_build) === 'true') : true;
       const hasDailyBuildTime = activeScheme.daily_build_time || getRandomDailyBuildTime();
 
       setMrTrigger(hasMrTrigger);
@@ -243,7 +242,7 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
       let currentCustomAttrs: { key: string; value: string }[] = customAttrs;
       let currentBuildTypes: string[] = buildTypes;
 
-      let parsedAttrs = activeScheme.custom_attributes;
+      const parsedAttrs = activeScheme.custom_attributes;
       if (parsedAttrs !== lastCustomAttrsRef.current) {
         lastCustomAttrsRef.current = parsedAttrs || '';
         try {
@@ -251,7 +250,7 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
           if (typeof parsed === 'string') {
             try {
               parsed = JSON.parse(parsed);
-            } catch (_) {}
+            } catch (_) { /* ignore */ }
           }
           const buildParams = Array.isArray(parsed?.buildParameters) ? parsed.buildParameters : [];
           
@@ -279,7 +278,7 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
       }
 
       // 原子补齐初始化缺少的基础字段，防止并发 onChange 互相覆盖
-      let updatedScheme = { ...activeScheme };
+      const updatedScheme = { ...activeScheme };
       let needsUpdate = false;
 
       if (!updatedScheme.id && !updatedScheme.name) {
@@ -467,17 +466,6 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
     }
   }, [branches, visible, activeScheme?.id]);
 
-  React.useEffect(() => {
-    if (visible) {
-      const timer = setTimeout(() => {
-        setAnimateVisible(true);
-      }, 30);
-      return () => clearTimeout(timer);
-    } else {
-      setAnimateVisible(false);
-    }
-  }, [visible]);
-
   // 计算表单是否已被修改（脏数据检测）
   const isFormDirty = React.useMemo(() => {
     if (!visible || !activeScheme || saveSuccess) return false;
@@ -507,10 +495,7 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
   ]);
 
   const handleCloseWithAnimation = () => {
-    setAnimateVisible(false);
-    setTimeout(() => {
-      onClose();
-    }, 300);
+    onClose();
   };
 
   const handleRequestClose = () => {
@@ -797,74 +782,46 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
       });
   };
 
-  if ((!visible && !animateVisible) || !activeScheme) {
+  if (!activeScheme && !visible) {
     return null;
   }
 
   return (
-    <div 
-      style={{ 
-        position: 'fixed', 
-        top: 0, 
-        left: 0, 
-        right: 0, 
-        bottom: 0, 
-        background: 'rgba(0,0,0,0.4)', 
-        backdropFilter: 'blur(4px)', 
-        zIndex: 1000,
-        opacity: animateVisible ? 1 : 0,
-        transition: 'opacity 300ms ease-out',
-        pointerEvents: animateVisible ? 'auto' : 'none'
+    <Drawer
+      open={visible && Boolean(activeScheme)}
+      onClose={handleRequestClose}
+      title={activeScheme?.id ? '查看/修改仓库执行方案' : '新增仓库执行方案'}
+      width="md"
+      maskClosable={false}
+      keyboard={false}
+      showCloseButton={false}
+      extra={
+        <button
+          type="button"
+          disabled={saving}
+          style={{
+            background: 'none',
+            border: 'none',
+            color: 'var(--text-secondary)',
+            fontSize: 24,
+            cursor: saving ? 'not-allowed' : 'pointer',
+            padding: '4px 8px',
+            lineHeight: 1,
+            opacity: saving ? 0.3 : 1
+          }}
+          onClick={saving ? undefined : handleRequestClose}
+        >
+          &times;
+        </button>
+      }
+      bodyStyle={{
+        padding: 0,
+        display: 'flex',
+        flexDirection: 'column',
+        overflow: 'hidden'
       }}
     >
-      <div 
-        style={{ 
-          position: 'fixed',
-          top: 0,
-          right: 0,
-          bottom: 0,
-          width: '100%',
-          maxWidth: 640,
-          background: 'var(--bg-secondary, #111827)',
-          borderLeft: '1px solid var(--border-color, rgba(255,255,255,0.08))',
-          boxShadow: '-10px 0 30px rgba(0,0,0,0.4)',
-          zIndex: 1001,
-          transform: animateVisible ? 'translateX(0)' : 'translateX(100%)',
-          transition: 'transform 300ms cubic-bezier(0.16, 1, 0.3, 1)',
-          display: 'flex',
-          flexDirection: 'column'
-        }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div style={{ 
-          display: 'flex', 
-          justifyContent: 'space-between', 
-          alignItems: 'center', 
-          padding: '20px 24px', 
-          borderBottom: '1px solid var(--border-color, rgba(255,255,255,0.08))' 
-        }}>
-          <h3 style={{ fontSize: 18, fontWeight: 700, margin: 0 }}>
-            {activeScheme?.id ? '查看/修改仓库执行方案' : '新增仓库执行方案'}
-          </h3>
-          <button 
-            type="button" 
-            disabled={saving}
-            style={{ 
-              background: 'none', 
-              border: 'none', 
-              color: 'var(--text-secondary)', 
-              fontSize: 24, 
-              cursor: saving ? 'not-allowed' : 'pointer', 
-              padding: '4px 8px',
-              lineHeight: 1,
-              opacity: saving ? 0.3 : 1
-            }} 
-            onClick={saving ? undefined : handleRequestClose}
-          >
-            &times;
-          </button>
-        </div>
-
+      {activeScheme && (
         <form onSubmit={handleSubmit} style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', position: 'relative' }}>
           {saving && <SyncProgressOverlay isEdit={isView} />}
           <div style={{ flex: 1, overflowY: 'auto', padding: '24px', display: 'flex', flexDirection: 'column', gap: 20 }}>
@@ -1681,7 +1638,7 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
               background: 'var(--color-bg-overlay, rgba(15, 23, 42, 0.38))',
               backdropFilter: 'blur(4px)',
               WebkitBackdropFilter: 'blur(4px)',
-              zIndex: 1005,
+              zIndex: 60,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -1751,16 +1708,8 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
                   </button>
                   <button
                     type="button"
-                    className="btn"
-                    style={{
-                      padding: '7px 16px',
-                      fontSize: 13,
-                      background: '#ef4444',
-                      borderColor: '#ef4444',
-                      color: '#ffffff',
-                      fontWeight: 600,
-                      cursor: 'pointer'
-                    }}
+                    className="btn btn-danger"
+                    style={{ padding: '7px 16px', fontSize: 13 }}
                     onClick={handleConfirmDiscard}
                   >
                     放弃修改并退出
@@ -1781,7 +1730,7 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
               background: 'var(--color-bg-overlay, rgba(15, 23, 42, 0.38))',
               backdropFilter: 'blur(4px)',
               WebkitBackdropFilter: 'blur(4px)',
-              zIndex: 1002,
+              zIndex: 55,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -1896,8 +1845,8 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = ({
             </div>
           )}
         </form>
-      </div>
-    </div>
+      )}
+    </Drawer>
   )
 }
 

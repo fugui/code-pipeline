@@ -34,12 +34,13 @@ type BenchSyncConfig struct {
 
 type Config struct {
 	Server struct {
-		Port         string        `yaml:"port"`
-		GinLog       bool          `yaml:"gin_log"`
-		ReadTimeout  time.Duration `yaml:"read_timeout"`
-		WriteTimeout time.Duration `yaml:"write_timeout"`
-		WorkerCount  int           `yaml:"worker_count"`
-		SandboxDir   string        `yaml:"sandbox_dir"`
+		Port            string        `yaml:"port"`
+		GinLog          bool          `yaml:"gin_log"`
+		ReadTimeout     time.Duration `yaml:"read_timeout"`
+		WriteTimeout    time.Duration `yaml:"write_timeout"`
+		WorkerCount     int           `yaml:"worker_count"`
+		SandboxDir      string        `yaml:"sandbox_dir"`
+		ExecutionLogDir string        `yaml:"execution_log_dir"`
 	} `yaml:"server"`
 	Database DatabaseConfig `yaml:"database"`
 	Auth     struct {
@@ -176,6 +177,9 @@ func applyDefaults() {
 	}
 	if AppConfig.Server.SandboxDir == "" {
 		AppConfig.Server.SandboxDir = "./workspace"
+	}
+	if AppConfig.Server.ExecutionLogDir == "" {
+		AppConfig.Server.ExecutionLogDir = "logs"
 	}
 	if AppConfig.Auth.SystemUserID == 0 {
 		AppConfig.Auth.SystemUserID = 1

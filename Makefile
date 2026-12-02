@@ -23,7 +23,7 @@ install: $(NODE_MODULES)
 
 $(NODE_MODULES): $(FRONTEND_DIR)/package.json
 	@echo "Installing frontend dependencies..."
-	cd $(FRONTEND_DIR) && ( [ -d node_modules ] || npm install --no-package-lock )
+	cd $(FRONTEND_DIR) && npm install --no-package-lock
 	@touch $(NODE_MODULES)
 
 # 编译构建前端静态资产 (dist/)
@@ -53,18 +53,31 @@ dev: $(NODE_MODULES)
 
 # 执行代码风格与语法检查
 lint: $(NODE_MODULES)
-	@echo "Running linter..."
-	cd $(FRONTEND_DIR) && ( [ -f node_modules/.bin/eslint ] && ./node_modules/.bin/eslint . || [ -f node_modules/.bin/tsc ] && ./node_modules/.bin/tsc --noEmit || true )
+	@echo "Running frontend typecheck, ESLint & OverlayGuard..."
+	cd $(FRONTEND_DIR) && ./node_modules/.bin/tsc --noEmit && npm run lint
+	node ../code-common/scripts/check-overlay-guard.mjs $(FRONTEND_DIR)/src
 
 # 启动本地生产预览
 preview: $(DIST_DIR)
 	@echo "Starting production preview..."
 	cd $(FRONTEND_DIR) && npm run preview
 
-# 运行单元测试
+# 运行单元测试（支持在未构建 frontend/dist 前独立执行，并强制检查 gofmt/go vet）
 test:
-	@echo "Running Go tests for $(BINARY)..."
-	go test ./...
+	@clean_dist=0; \
+	if [ ! -d "$(DIST_DIR)" ]; then \
+		mkdir -p "$(DIST_DIR)" && touch "$(DIST_DIR)/.embed_placeholder"; \
+		clean_dist=1; \
+	fi; \
+	cleanup() { if [ "$$clean_dist" = "1" ]; then rm -rf "$(DIST_DIR)"; fi; }; \
+	trap cleanup EXIT; \
+	unformatted=$$(gofmt -l . | grep -v '^$(FRONTEND_DIR)/' || true); \
+	if [ -n "$$unformatted" ]; then \
+		echo "gofmt check failed on:"; echo "$$unformatted"; exit 1; \
+	fi; \
+	pkgs=$$(go list ./... | grep -v '/$(FRONTEND_DIR)/'); \
+	go vet $$pkgs && go test -v -count=1 $$pkgs
+	cd $(FRONTEND_DIR) && npm test
 
 # 清理构建产物
 clean:

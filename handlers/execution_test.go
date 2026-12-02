@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"code-common/backend/testdb"
@@ -25,6 +27,7 @@ func setupTestDB(t *testing.T) {
 			t.Fatalf("failed to load test config: %v / %v", err, fallbackErr)
 		}
 	}
+	models.AppConfig.Server.ExecutionLogDir = t.TempDir()
 
 	oldDB := database.DB
 	t.Cleanup(func() { database.DB = oldDB })
@@ -184,5 +187,57 @@ func TestReportExecutionLogAndWebhookAuditSkip(t *testing.T) {
 
 	if !skippedCheckLogged {
 		t.Errorf("expected audit_skip to be true for HandleWebhook, got false")
+	}
+}
+
+func TestReportExecutionLog_CustomLogDir(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	setupTestDB(t)
+
+	// 若当前目录存在历史遗留 logs/ 目录，先记录其状态；本用例聚焦验证写入指定 customDir
+	customDir := t.TempDir()
+	models.AppConfig.Server.ExecutionLogDir = customDir
+
+	r := gin.New()
+	r.POST("/api/v1/report/build-log", ReportExecutionLog)
+
+	payload := map[string]interface{}{
+		"task_id":      "custom_dir_task_01",
+		"task_type":    "build",
+		"repo_url":     "http://192.168.56.18:9080/tech/infra/demo.git",
+		"branch":       "master",
+		"status":       "success",
+		"duration_sec": 12,
+	}
+	body, _ := json.Marshal(payload)
+	req, _ := http.NewRequest(http.MethodPost, "/api/v1/report/build-log", bytes.NewBuffer(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("Expected status 200, got %d, body: %s", w.Code, w.Body.String())
+	}
+
+	detailLog := filepath.Join(customDir, "build_logs", "custom_dir_task_01.log")
+	detailBytes, err := os.ReadFile(detailLog)
+	if err != nil {
+		t.Fatalf("Expected detail log file at %s, got error: %v", detailLog, err)
+	}
+	if len(detailBytes) == 0 {
+		t.Fatalf("Expected non-empty detail log file at %s", detailLog)
+	}
+
+	summaryLog := filepath.Join(customDir, "execution_reports.log")
+	summaryBytes, err := os.ReadFile(summaryLog)
+	if err != nil {
+		t.Fatalf("Expected summary log file at %s, got error: %v", summaryLog, err)
+	}
+	if len(summaryBytes) == 0 {
+		t.Fatalf("Expected non-empty summary log file at %s", summaryLog)
+	}
+
+	if _, statErr := os.Stat(filepath.Join("logs", "build_logs", "custom_dir_task_01.log")); !os.IsNotExist(statErr) {
+		t.Fatalf("Expected custom_dir_task_01.log not to be written into handlers/logs/, got err=%v", statErr)
 	}
 }

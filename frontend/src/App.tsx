@@ -19,7 +19,6 @@ import { ManagedBranchHealth } from './pages/ManagedBranchHealth'
 import { PipelineConfig } from './pages/PipelineConfig'
 import RealtimeMr from './pages/RealtimeMr'
 import RealtimeMrList from './pages/RealtimeMrList'
-import { ToastProvider } from './components/Toast'
 
 
 // Import modals
@@ -27,7 +26,7 @@ import { PipelineModal } from './components/PipelineModal'
 import { ExecutionSchemeModal } from './components/ExecutionSchemeModal'
 import { ExecutionLogModal } from './components/ExecutionLogModal'
 
-import { AUTH_TOKEN_KEY, UnifiedLogin, ConfirmProvider, useConfirm, setupFetchInterceptor } from '@code/common';
+import { AUTH_TOKEN_KEY, UnifiedLogin, ConfirmProvider, ToastProvider, useConfirm, setupFetchInterceptor } from '@code/common';
 
 // Setup unified global fetch interceptor
 setupFetchInterceptor({ appPrefix: '/pipeline' });
@@ -281,7 +280,7 @@ const PipelineAppContent: React.FC<AppProps> = ({ isEmbedded = false }) => {
         try {
           const data = await res.json()
           if (data && data.error) msg = data.error
-        } catch (e) {}
+        } catch (e) { /* ignore */ }
         throw new Error(msg)
       }
       return res.json()
@@ -313,7 +312,7 @@ const PipelineAppContent: React.FC<AppProps> = ({ isEmbedded = false }) => {
         try {
           const data = await res.json()
           if (data && data.error) msg = data.error
-        } catch (e) {}
+        } catch (e) { /* ignore */ }
         throw new Error(msg)
       }
       fetchPipelines()
@@ -353,7 +352,7 @@ const PipelineAppContent: React.FC<AppProps> = ({ isEmbedded = false }) => {
         try {
           const data = await res.json()
           if (data && data.error) msg = data.error
-        } catch (e) {}
+        } catch (e) { /* ignore */ }
         throw new Error(msg)
       }
       return res.json()
@@ -392,7 +391,7 @@ const PipelineAppContent: React.FC<AppProps> = ({ isEmbedded = false }) => {
         try {
           const data = await res.json()
           if (data && data.error) msg = data.error
-        } catch (e) {}
+        } catch (e) { /* ignore */ }
         throw new Error(msg)
       }
       setSchemeUpdateKey(k => k + 1)
@@ -472,7 +471,7 @@ const PipelineAppContent: React.FC<AppProps> = ({ isEmbedded = false }) => {
         try {
           const errData = await res.json()
           if (errData && errData.error) errMsg = errData.error
-        } catch (e) {}
+        } catch (e) { /* ignore */ }
         throw new Error(errMsg)
       }
       return res.json()
