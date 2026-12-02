@@ -1,0 +1,860 @@
+/* ==========================================================================
+   PipelineConfig 模块样式 (BEM: .code-pconfig-*)
+   完全复用 @code/common theme.css 语义变量，支持亮暗双模主题
+   ========================================================================== */
+
+.code-pconfig-page {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  height: 100%;
+}
+
+/* ── Header ── */
+.code-pconfig-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.code-pconfig-title {
+  font-size: 24px;
+  font-weight: 700;
+  margin: 0 0 6px 0;
+  color: var(--color-text-primary);
+}
+
+.code-pconfig-subtitle {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: 14px;
+}
+
+.code-pconfig-header-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.code-pconfig-btn-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* ── Overview Stat Cards ── */
+.code-pconfig-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 14px;
+}
+
+.code-pconfig-stat-card {
+  padding: 12px 18px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.code-pconfig-stat-icon {
+  padding: 10px;
+  border-radius: var(--radius-md);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.code-pconfig-stat-icon--primary {
+  background: var(--color-primary-subtle);
+  color: var(--color-primary);
+}
+
+.code-pconfig-stat-icon--info {
+  background: var(--color-info-subtle);
+  color: var(--color-info);
+}
+
+.code-pconfig-stat-icon--success {
+  background: var(--color-success-subtle);
+  color: var(--color-success);
+}
+
+.code-pconfig-stat-icon--danger {
+  background: var(--color-danger-subtle);
+  color: var(--color-danger);
+}
+
+.code-pconfig-stat-label {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.code-pconfig-stat-value {
+  font-size: 20px;
+  font-weight: 700;
+  margin-top: 2px;
+  color: var(--color-text-primary);
+}
+
+.code-pconfig-stat-unit {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--color-text-muted);
+}
+
+.code-pconfig-stat-dist {
+  font-size: 13px;
+  font-weight: 600;
+  margin-top: 4px;
+  display: flex;
+  gap: 8px;
+}
+
+.code-pconfig-stat-assigned {
+  color: var(--color-success);
+}
+
+.code-pconfig-stat-sep {
+  color: var(--color-text-muted);
+}
+
+.code-pconfig-stat-unassigned--warn {
+  color: var(--color-warning);
+}
+
+.code-pconfig-stat-unassigned--muted {
+  color: var(--color-text-muted);
+}
+
+/* ── Search & Filter Bar ── */
+.code-pconfig-toolbar {
+  padding: 14px;
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.code-pconfig-toolbar-left {
+  display: flex;
+  gap: 12px;
+  flex: 1;
+  min-width: 280px;
+  flex-wrap: wrap;
+}
+
+.code-pconfig-search-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 220px;
+}
+
+.code-pconfig-search-icon {
+  position: absolute;
+  left: 12px;
+  top: 10px;
+  color: var(--color-text-muted);
+  pointer-events: none;
+}
+
+.code-pconfig-search-input {
+  padding-left: 38px !important;
+  width: 100%;
+  height: 36px !important;
+  font-size: 13px !important;
+  border-radius: var(--radius-md);
+}
+
+.code-pconfig-filter-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.code-pconfig-filter-icon {
+  color: var(--color-text-muted);
+}
+
+.code-pconfig-toolbar .code-pconfig-type-select {
+  width: auto;
+  height: 36px;
+  padding: 0 12px;
+  font-size: 13px;
+  border-radius: var(--radius-md);
+  background: var(--color-bg-input);
+  color: var(--color-text-primary);
+  border: 1px solid var(--color-border-primary);
+  cursor: pointer;
+}
+
+.code-pconfig-reset-btn {
+  font-size: 12px;
+  height: 36px;
+}
+
+/* ── Master-Detail Table ── */
+.code-pconfig-table-card {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 450px;
+  overflow: hidden;
+  padding: 0;
+}
+
+.code-pconfig-table-scroll {
+  flex: 1;
+  overflow-x: auto;
+  overflow-y: auto;
+}
+
+.code-pconfig-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  text-align: left;
+}
+
+.code-pconfig-thead-row {
+  border-bottom: 1px solid var(--color-border-primary);
+  background: var(--color-bg-muted);
+  color: var(--color-text-secondary);
+}
+
+.code-pconfig-th {
+  padding: 12px 16px;
+  font-weight: 600;
+}
+
+.code-pconfig-th--expand {
+  padding: 12px 14px;
+  width: 44px;
+  text-align: center;
+}
+
+.code-pconfig-th--name {
+  min-width: 220px;
+}
+
+.code-pconfig-th--count {
+  width: 140px;
+}
+
+.code-pconfig-th--actions {
+  text-align: right;
+  width: 180px;
+}
+
+.code-pconfig-state-cell {
+  text-align: center;
+  padding: 48px 16px;
+  color: var(--color-text-secondary);
+}
+
+.code-pconfig-state-icon {
+  margin-bottom: 12px;
+  opacity: 0.7;
+}
+
+.code-pconfig-empty-icon {
+  margin-bottom: 12px;
+  opacity: 0.5;
+}
+
+/* ── Group Parent Row ── */
+.code-pconfig-group-row {
+  border-bottom: 1px solid var(--color-border-subtle);
+  background: transparent;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.code-pconfig-group-row:hover {
+  background: var(--color-bg-hover);
+}
+
+.code-pconfig-group-row--expanded {
+  border-bottom: none;
+  background: var(--color-primary-subtle);
+}
+
+.code-pconfig-group-row--expanded:hover {
+  background: var(--color-primary-subtle);
+}
+
+.code-pconfig-td {
+  padding: 14px 16px;
+}
+
+.code-pconfig-td--expand {
+  padding: 14px 10px 14px 16px;
+  text-align: center;
+  color: var(--color-text-muted);
+}
+
+.code-pconfig-td--expand-warn {
+  color: var(--color-warning);
+}
+
+.code-pconfig-td--desc {
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+
+.code-pconfig-td--unassigned-desc {
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.code-pconfig-td--actions {
+  text-align: right;
+}
+
+.code-pconfig-expand-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-xs);
+  background: var(--color-bg-muted);
+}
+
+.code-pconfig-expand-box--warn {
+  background: var(--color-warning-subtle);
+}
+
+.code-pconfig-expand-icon--active {
+  color: var(--color-primary);
+}
+
+.code-pconfig-expand-icon--warn {
+  color: var(--color-warning);
+}
+
+.code-pconfig-group-name-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.code-pconfig-group-name {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+.code-pconfig-group-key {
+  font-size: 11px;
+  font-family: var(--font-family-mono);
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--color-bg-hover);
+  color: var(--color-text-muted);
+}
+
+.code-pconfig-count {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.code-pconfig-count--active {
+  color: var(--color-text-primary);
+}
+
+.code-pconfig-count--info {
+  color: var(--color-info);
+}
+
+.code-pconfig-count--warn {
+  color: var(--color-warning);
+}
+
+.code-pconfig-count--muted {
+  color: var(--color-text-muted);
+}
+
+.code-pconfig-desc-empty {
+  color: var(--color-text-muted);
+  font-style: italic;
+}
+
+.code-pconfig-row-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.code-pconfig-btn-attach {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  font-size: 12px;
+  color: var(--color-primary);
+}
+
+.code-pconfig-btn-compact {
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.code-pconfig-btn-disabled-soft:disabled {
+  opacity: 0.35;
+}
+
+/* ── Unassigned Parent Row ── */
+.code-pconfig-unassigned-row {
+  border-top: 2px dashed var(--color-border-primary);
+  border-bottom: 1px solid var(--color-border-primary);
+  background: var(--color-bg-muted);
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.code-pconfig-unassigned-row:hover {
+  background: var(--color-bg-hover);
+}
+
+.code-pconfig-unassigned-row--expanded {
+  border-bottom: none;
+  background: var(--color-warning-subtle);
+}
+
+.code-pconfig-unassigned-row--expanded:hover {
+  background: var(--color-warning-subtle);
+}
+
+.code-pconfig-unassigned-icon {
+  color: var(--color-warning);
+}
+
+.code-pconfig-unassigned-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--color-warning-subtle);
+  color: var(--color-warning);
+}
+
+.code-pconfig-unassigned-toggle {
+  font-size: 12px;
+  color: var(--color-warning);
+}
+
+/* ── Nested Child Container & Sub Table ── */
+.code-pconfig-child-row {
+  border-bottom: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-muted);
+}
+
+.code-pconfig-child-row--unassigned {
+  border-bottom: 1px solid var(--color-border-primary);
+  background: var(--color-bg-muted);
+}
+
+.code-pconfig-child-cell {
+  padding: 0 0 16px 44px;
+}
+
+.code-pconfig-child-panel {
+  margin: 8px 16px 8px 0;
+  padding: 14px;
+  border-radius: 10px;
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-subtle);
+}
+
+.code-pconfig-child-panel--unassigned {
+  border-color: var(--color-warning-border);
+}
+
+.code-pconfig-child-header {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-muted);
+  margin-bottom: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.code-pconfig-child-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.code-pconfig-child-title-icon {
+  color: var(--color-primary);
+}
+
+.code-pconfig-child-hint {
+  color: var(--color-warning);
+}
+
+.code-pconfig-subtable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.code-pconfig-subtable-head {
+  border-bottom: 1px solid var(--color-border-subtle);
+  color: var(--color-text-muted);
+}
+
+.code-pconfig-subth {
+  padding: 8px 10px;
+  font-weight: 500;
+}
+
+.code-pconfig-subth--id {
+  width: 140px;
+}
+
+.code-pconfig-subth--name {
+  min-width: 180px;
+}
+
+.code-pconfig-subth--type {
+  width: 100px;
+}
+
+.code-pconfig-subth--status {
+  width: 90px;
+}
+
+.code-pconfig-subth--schemes {
+  width: 110px;
+}
+
+.code-pconfig-subth--owner {
+  width: 110px;
+}
+
+.code-pconfig-subth--actions {
+  text-align: right;
+  width: 160px;
+}
+
+.code-pconfig-subth--actions-wide {
+  text-align: right;
+  width: 200px;
+}
+
+.code-pconfig-subrow {
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.code-pconfig-subrow:last-child {
+  border-bottom: none;
+}
+
+.code-pconfig-subtd {
+  padding: 10px;
+}
+
+.code-pconfig-subtd--id {
+  font-family: var(--font-family-mono);
+  font-size: 12px;
+  color: var(--color-primary);
+}
+
+.code-pconfig-pipeline-id {
+  background: var(--color-primary-subtle);
+  padding: 2px 6px;
+  border-radius: var(--radius-xs);
+}
+
+.code-pconfig-subtd--name {
+  font-weight: 600;
+}
+
+.code-pconfig-name-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.code-pconfig-ext-link {
+  color: var(--color-text-primary);
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: color 0.15s ease;
+}
+
+.code-pconfig-ext-link:hover {
+  color: var(--color-primary);
+}
+
+.code-pconfig-ext-icon {
+  color: var(--color-primary);
+}
+
+.code-pconfig-type-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 10px;
+  white-space: nowrap;
+}
+
+.code-pconfig-type-badge--daily {
+  background: var(--color-primary-subtle);
+  color: var(--color-primary);
+  border: 1px solid var(--color-primary-border);
+}
+
+.code-pconfig-type-badge--mr {
+  background: var(--color-success-subtle);
+  color: var(--color-success);
+  border: 1px solid var(--color-success-border);
+}
+
+.code-pconfig-type-badge--manual {
+  background: var(--color-warning-subtle);
+  color: var(--color-warning);
+  border: 1px solid var(--color-warning-border);
+}
+
+.code-pconfig-type-badge--default {
+  background: var(--color-bg-muted);
+  color: var(--color-text-secondary);
+  border: 1px solid var(--color-border-subtle);
+}
+
+.code-pconfig-status-active {
+  background: var(--color-success-subtle);
+  color: var(--color-success);
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 10px;
+  white-space: nowrap;
+}
+
+.code-pconfig-scheme-count {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.code-pconfig-scheme-count--has {
+  color: var(--color-info);
+}
+
+.code-pconfig-scheme-count--zero {
+  color: var(--color-text-muted);
+}
+
+.code-pconfig-subtd--owner {
+  color: var(--color-text-secondary);
+}
+
+.code-pconfig-subtd--desc {
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.code-pconfig-subtd--actions {
+  text-align: right;
+}
+
+.code-pconfig-muted {
+  color: var(--color-text-muted);
+}
+
+.code-pconfig-btn-detach {
+  padding: 3px 6px;
+  font-size: 11px;
+  color: var(--color-warning);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.code-pconfig-btn-join {
+  padding: 3px 8px;
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.code-pconfig-btn-mini {
+  padding: 3px 6px;
+  font-size: 11px;
+}
+
+.code-pconfig-sub-empty {
+  text-align: center;
+  padding: 18px 0;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+/* ── Modals ── */
+.code-pconfig-modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+}
+
+.code-pconfig-form {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.code-pconfig-label {
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+  margin-bottom: 6px;
+}
+
+.code-pconfig-label--lg {
+  margin-bottom: 8px;
+}
+
+.code-pconfig-required {
+  color: var(--color-danger);
+}
+
+.code-pconfig-full-field {
+  width: 100%;
+}
+
+.code-pconfig-textarea {
+  width: 100%;
+  resize: vertical;
+}
+
+.code-pconfig-modal-empty {
+  padding: 32px 16px;
+  text-align: center;
+  background: var(--color-bg-muted);
+  border-radius: 10px;
+  color: var(--color-text-muted);
+}
+
+.code-pconfig-modal-empty-icon {
+  margin: 0 auto 10px;
+  opacity: 0.6;
+  display: block;
+}
+
+.code-pconfig-attach-list {
+  max-height: 360px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-right: 4px;
+}
+
+.code-pconfig-attach-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--color-bg-muted);
+  border: 1px solid var(--color-border-subtle);
+  cursor: pointer;
+  transition: var(--transition-fast);
+}
+
+.code-pconfig-attach-item:hover {
+  background: var(--color-bg-hover);
+}
+
+.code-pconfig-attach-item--checked {
+  background: var(--color-primary-subtle);
+  border-color: var(--color-primary);
+}
+
+.code-pconfig-attach-item--checked:hover {
+  background: var(--color-primary-subtle);
+}
+
+.code-pconfig-attach-body {
+  flex: 1;
+}
+
+.code-pconfig-attach-title {
+  font-weight: 600;
+  font-size: 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-text-primary);
+}
+
+.code-pconfig-attach-meta {
+  font-size: 12px;
+  color: var(--color-text-muted);
+  font-family: var(--font-family-mono);
+  margin-top: 2px;
+}
+
+.code-pconfig-join-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.code-pconfig-join-preview {
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: var(--color-primary-subtle);
+  border: 1px solid var(--color-primary-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.code-pconfig-join-preview-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.code-pconfig-join-preview-name {
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--color-text-primary);
+}
+
+.code-pconfig-join-preview-key {
+  font-size: 12px;
+  font-family: var(--font-family-mono);
+  color: var(--color-primary);
+  background: var(--color-primary-subtle);
+  padding: 2px 8px;
+  border-radius: var(--radius-xs);
+}
+
+.code-pconfig-join-preview-meta {
+  font-size: 13px;
+  color: var(--color-text-secondary);
+  display: flex;
+  gap: 16px;
+}
+
+.code-pconfig-join-preview-strong {
+  color: var(--color-text-primary);
+}
+
+.code-pconfig-join-preview-desc {
+  font-size: 12px;
+  color: var(--color-text-muted);
+  margin-top: 4px;
+}

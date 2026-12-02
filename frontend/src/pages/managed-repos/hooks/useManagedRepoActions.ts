@@ -1,0 +1,1046 @@
+import { useState, useEffect, useCallback } from 'react'
+import type React from 'react'
+import { useConfirm } from '@code/common'
+import {
+  buildBatchEditPayload,
+  buildEditRepoPayload,
+  type BatchEditManagedRepoForm,
+  type EditManagedRepoForm,
+  type ManagedDrawerTab,
+  type ManagedRepoLinkageItem,
+} from '../../../utils/managedRepoLinkage'
+import {
+  batchUpdateManagedRepos,
+  cleanupManagedRepoBranches,
+  createArchElement,
+  createManagedApproval,
+  createManagedGroup,
+  createManagedRepoBranch,
+  deleteManagedGroup,
+  getErrorMessage,
+  getManagedRepoBranchesAudit,
+  grantManagedAcl,
+  notifyManagedRepoBranchOwner,
+  offboardManagedReposFromBench,
+  onboardManagedReposToBench,
+  retryManagedRepoSync,
+  syncManagedGroup,
+  toggleManagedGroupHide,
+  toggleManagedRepoArchive,
+  triggerManagedRepoBranchAudit,
+  updateArchElement,
+  updateManagedRepo,
+} from '../../../api'
+import type {
+  AclRecord,
+  BranchMonitor,
+  ManagedGroup,
+  ManagedRepository,
+  SystemProductOption,
+  SystemSubsystemOption,
+  SystemUserOption,
+} from '../types'
+
+export interface UseManagedRepoActionsParams {
+  apiBase: string
+  token: string
+  isEmbedded: boolean
+  groups: ManagedGroup[]
+  setGroups: React.Dispatch<React.SetStateAction<ManagedGroup[]>>
+  repos: ManagedRepository[]
+  selectedGroup: ManagedGroup | null
+  setSelectedGroup: React.Dispatch<React.SetStateAction<ManagedGroup | null>>
+  linkageMap: Record<string, ManagedRepoLinkageItem>
+  systemUsers: SystemUserOption[]
+  systemProducts: SystemProductOption[]
+  systemSubsystems: SystemSubsystemOption[]
+  fetchGroups: () => void
+  fetchRepos: (groupId?: number, includeArchivedOverride?: boolean) => void
+  fetchLinkageSummary: () => void
+  fetchArchElementsForDrawer: () => void
+  clearDeepLinkParams: () => void
+  showToast: (type: 'success' | 'error' | 'warning', text: string) => void
+}
+
+const INITIAL_EDIT_FORM: EditManagedRepoForm = {
+  owner_id: '',
+  department_id: '',
+  subsystem_id: '',
+  default_branch: 'master',
+  language: 'C',
+  machine_types: [],
+  tags: '',
+  related_members: [],
+  description: '',
+  sync_to_bench: false,
+}
+
+const INITIAL_BATCH_EDIT_FORM: BatchEditManagedRepoForm = {
+  enabled: {
+    owner_id: false,
+    department_id: false,
+    subsystem_id: false,
+    default_branch: false,
+    language: false,
+    machine_type: false,
+  },
+  owner_id: '',
+  department_id: '',
+  subsystem_id: '',
+  default_branch: 'master',
+  language: 'C',
+  machine_types: ['SCH'],
+}
+
+export function useManagedRepoActions({
+  apiBase,
+  token,
+  isEmbedded,
+  groups,
+  setGroups,
+  repos,
+  selectedGroup,
+  setSelectedGroup,
+  linkageMap,
+  systemUsers,
+  systemProducts,
+  systemSubsystems,
+  fetchGroups,
+  fetchRepos,
+  fetchLinkageSummary,
+  fetchArchElementsForDrawer,
+  clearDeepLinkParams,
+  showToast,
+}: UseManagedRepoActionsParams) {
+  const confirmDialog = useConfirm()
+
+  // 管控抽屉状态
+  const [activeRepo, setActiveRepo] = useState<ManagedRepository | null>(null)
+  const [branches, setBranches] = useState<BranchMonitor[]>([])
+  const [branchStatusFilter, setBranchStatusFilter] = useState<string>('all')
+  const [isAuditing, setIsAuditing] = useState(false)
+  const [selectedBranchNames, setSelectedBranchNames] = useState<string[]>([])
+  const [isCleaningBranches, setIsCleaningBranches] = useState(false)
+  const [activeTab, setActiveTab] = useState<ManagedDrawerTab>('branches')
+
+  // 批量选择与操作忙碌态
+  const [selectedRepoIds, setSelectedRepoIds] = useState<number[]>([])
+  const [busyActionRepoId, setBusyActionRepoId] = useState<number | null>(null)
+  const [isBatchProcessing, setIsBatchProcessing] = useState(false)
+  const [isSyncingGroup, setIsSyncingGroup] = useState(false)
+
+  // 单个编辑元数据抽屉状态
+  const [editingRepo, setEditingRepo] = useState<ManagedRepository | null>(null)
+  const [editProductID, setEditProductID] = useState<number | ''>('')
+  const [editForm, setEditForm] = useState<EditManagedRepoForm>(INITIAL_EDIT_FORM)
+  const [editMemberQuery, setEditMemberQuery] = useState('')
+  const [isSavingEdit, setIsSavingEdit] = useState(false)
+
+  // 批量编辑元数据抽屉状态
+  const [showBatchEditDrawer, setShowBatchEditDrawer] = useState(false)
+  const [batchProductID, setBatchProductID] = useState<number | ''>('')
+  const [batchEditForm, setBatchEditForm] = useState<BatchEditManagedRepoForm>(INITIAL_BATCH_EDIT_FORM)
+  const [isSavingBatchEdit, setIsSavingBatchEdit] = useState(false)
+
+  // 架构快捷绑定状态
+  const [archBindMode, setArchBindMode] = useState<'existing' | 'create'>('existing')
+  const [archBindTargetId, setArchBindTargetId] = useState<number | ''>('')
+  const [archBindSubdir, setArchBindSubdir] = useState('')
+  const [archBindBuildDir, setArchBindBuildDir] = useState('')
+  const [archNewParentId, setArchNewParentId] = useState<number | ''>('')
+  const [archNewIdentifier, setArchNewIdentifier] = useState('')
+  const [archNewNameCn, setArchNewNameCn] = useState('')
+  const [archNewNameEn, setArchNewNameEn] = useState('')
+  const [archNewFdCode, setArchNewFdCode] = useState('')
+  const [isBindingArch, setIsBindingArch] = useState(false)
+
+  // ACL 状态
+  const [acls, setAcls] = useState<AclRecord[]>([])
+  const [showAddAclModal, setShowAddAclModal] = useState(false)
+  const [aclTargetType, setAclTargetType] = useState<'group' | 'repository'>('repository')
+  const [aclTargetID, setAclTargetID] = useState<number>(0)
+  const [newAclPrincipalType, setNewAclPrincipalType] = useState<'user' | 'user_group'>('user')
+  const [newAclPrincipalID, setNewAclPrincipalID] = useState<number>(0)
+  const [newAclPrincipalName, setNewAclPrincipalName] = useState('')
+  const [newAclLevel, setNewAclLevel] = useState<number>(30)
+
+  // 未合并分支强二次确认弹窗状态
+  const [unmergedCleanupModalBranches, setUnmergedCleanupModalBranches] = useState<string[] | null>(null)
+  const [unmergedCleanupConfirmInput, setUnmergedCleanupConfirmInput] = useState('')
+
+  // 弹窗可见性
+  const [showGroupModal, setShowGroupModal] = useState(false)
+  const [showRepoModal, setShowRepoModal] = useState(false)
+  const [showBranchModal, setShowBranchModal] = useState(false)
+
+  // 引入根组表单
+  const [newGroupName, setNewGroupName] = useState('')
+  const [newGroupPath, setNewGroupPath] = useState('')
+
+  // 申请新建代码仓表单
+  const [newRepoName, setNewRepoName] = useState('')
+  const [newRepoGroup, setNewRepoGroup] = useState<number>(0)
+  const [newRepoOwnerID, setNewRepoOwnerID] = useState<number | ''>('')
+  const [ownerSearchQuery, setOwnerSearchQuery] = useState('')
+  const [showOwnerDropdown, setShowOwnerDropdown] = useState(false)
+  const [newRepoSubsystemID, setNewRepoSubsystemID] = useState<number | ''>('')
+  const [newRepoProductID, setNewRepoProductID] = useState<number | ''>('')
+  const [newRepoDepartmentID, setNewRepoDepartmentID] = useState<number | ''>('')
+  const [newRepoLanguage, setNewRepoLanguage] = useState('C')
+  const [newRepoMachineTypes, setNewRepoMachineTypes] = useState<string[]>(['SCH'])
+  const [newRepoTags, setNewRepoTags] = useState('')
+  const [newRepoDescription, setNewRepoDescription] = useState('')
+  const [newRepoDefaultBranch, setNewRepoDefaultBranch] = useState('master')
+  const [newRepoSyncToBench, setNewRepoSyncToBench] = useState(true)
+
+  // 新建分支表单
+  const [newBranchName, setNewBranchName] = useState('')
+  const [newBranchSource, setNewBranchSource] = useState('master')
+  const [branchNameError, setBranchNameError] = useState('')
+  const [isCreatingBranch, setIsCreatingBranch] = useState(false)
+
+  // 仅存在单一产品时自动预设
+  useEffect(() => {
+    if (systemProducts.length === 1) {
+      setNewRepoProductID(prev => (prev === '' ? systemProducts[0].id : prev))
+    }
+  }, [systemProducts])
+
+  // 当选择“责任人”后，若“所属部门”当前没有值，默认填上责任人所在的部门
+  useEffect(() => {
+    if (newRepoOwnerID !== '' && newRepoOwnerID !== 0) {
+      const ownerObj = systemUsers.find(u => u.id === Number(newRepoOwnerID))
+      if (ownerObj && ownerObj.department_id) {
+        setNewRepoDepartmentID(prev => (!prev || prev === 0 ? ownerObj.department_id || '' : prev))
+      }
+    }
+  }, [newRepoOwnerID, systemUsers])
+
+  // 同步打开中的管控抽屉实体，确保修订或重试后抽屉内元数据实时刷新
+  useEffect(() => {
+    if (!activeRepo) return
+    const updated = repos.find(r => r.id === activeRepo.id)
+    if (updated && updated !== activeRepo) {
+      setActiveRepo(updated)
+    }
+  }, [repos, activeRepo])
+
+  useEffect(() => {
+    if (activeTab === 'links' && activeRepo && isEmbedded) {
+      fetchArchElementsForDrawer()
+    }
+  }, [activeTab, activeRepo, isEmbedded, fetchArchElementsForDrawer])
+
+  const fetchBranchAudits = useCallback(
+    (repoId: number, status = 'all') => {
+      setSelectedBranchNames([])
+      getManagedRepoBranchesAudit(repoId, status, { apiBase, token })
+        .then(data => setBranches(Array.isArray(data) ? (data as unknown as BranchMonitor[]) : []))
+        .catch(err => showToast('error', `获取分支审计列表失败: ${getErrorMessage(err)}`))
+    },
+    [apiBase, token, showToast],
+  )
+
+  const fetchAcls = useCallback((_targetType: 'group' | 'repository', _targetId: number) => {
+    setAcls([
+      {
+        id: 1,
+        principal_type: 'user',
+        principal_name: '架构师B (arch-b)',
+        access_level: 50,
+        sync_status: 'synced',
+        updated_at: '2026-07-17 12:00',
+      },
+      {
+        id: 2,
+        principal_type: 'user_group',
+        principal_name: '研发一部前端组 (fe-group)',
+        access_level: 30,
+        sync_status: 'synced',
+        updated_at: '2026-07-17 14:30',
+      },
+      {
+        id: 3,
+        principal_type: 'user',
+        principal_name: '开发者C (dev-c)',
+        access_level: 30,
+        sync_status: 'synced',
+        updated_at: '2026-07-17 15:10',
+      },
+    ])
+  }, [])
+
+  const handleOpenAclManager = useCallback(
+    (type: 'group' | 'repository', targetId: number) => {
+      setAclTargetType(type)
+      setAclTargetID(targetId)
+      fetchAcls(type, targetId)
+    },
+    [fetchAcls],
+  )
+
+  const handleOpenControlDrawer = useCallback(
+    (repo: ManagedRepository, targetTab: ManagedDrawerTab = 'branches') => {
+      setActiveRepo(repo)
+      fetchBranchAudits(repo.id)
+      handleOpenAclManager('repository', repo.id)
+      setActiveTab(targetTab)
+      if (targetTab === 'links') {
+        fetchArchElementsForDrawer()
+      }
+    },
+    [fetchBranchAudits, handleOpenAclManager, fetchArchElementsForDrawer],
+  )
+
+  const handleCloseControlDrawer = useCallback(() => {
+    setActiveRepo(null)
+    clearDeepLinkParams()
+  }, [clearDeepLinkParams])
+
+  const handleTriggerAudit = useCallback(
+    (repoId: number) => {
+      setIsAuditing(true)
+      triggerManagedRepoBranchAudit(repoId, { apiBase, token })
+        .then(() => {
+          showToast('success', '分支活跃度增量分析审计成功！')
+          fetchBranchAudits(repoId, branchStatusFilter)
+        })
+        .catch(err => showToast('error', `启动审计失败: ${getErrorMessage(err, '审计分析请求失败')}`))
+        .finally(() => setIsAuditing(false))
+    },
+    [apiBase, token, showToast, fetchBranchAudits, branchStatusFilter],
+  )
+
+  const handleNotifyOwner = useCallback(
+    (repoId: number, branchName: string, author: string) => {
+      notifyManagedRepoBranchOwner(
+        repoId,
+        { branch_name: branchName, owner_name: author },
+        { apiBase, token },
+      )
+        .then(() => {
+          showToast('success', `清理通知已成功送达负责人: ${author}`)
+        })
+        .catch(err => showToast('error', `发送通知失败: ${getErrorMessage(err, '发送通知失败')}`))
+    },
+    [apiBase, token, showToast],
+  )
+
+  const executeCleanupBranches = useCallback(
+    (branchNames: string[]) => {
+      if (!activeRepo || branchNames.length === 0) return
+      setIsCleaningBranches(true)
+      cleanupManagedRepoBranches(activeRepo.id, branchNames, { apiBase, token })
+        .then(data => {
+          showToast('success', data.message || '物理删除分支成功！')
+          setSelectedBranchNames([])
+          fetchBranchAudits(activeRepo.id, branchStatusFilter)
+          fetchRepos(selectedGroup?.id)
+        })
+        .catch(err => showToast('error', `物理删除分支失败: ${getErrorMessage(err, '物理删除失败')}`))
+        .finally(() => setIsCleaningBranches(false))
+    },
+    [activeRepo, apiBase, token, showToast, fetchBranchAudits, branchStatusFilter, fetchRepos, selectedGroup?.id],
+  )
+
+  const handleCleanupBranches = useCallback(
+    async (branchNames: string[]) => {
+      if (!activeRepo || branchNames.length === 0) return
+
+      const targetBranches = branches.filter(b => branchNames.includes(b.branch_name))
+      const hasUnmerged = targetBranches.some(b => b.status === 'unmerged_stale')
+
+      if (hasUnmerged) {
+        setUnmergedCleanupModalBranches(branchNames)
+        setUnmergedCleanupConfirmInput('')
+        return
+      }
+
+      const confirmMsg = `确定要在远程平台物理删除以下 ${branchNames.length} 个分支吗？\n\n${branchNames.slice(0, 8).join('\n')}${branchNames.length > 8 ? '\n...' : ''}\n\n注意：物理删除后无法撤销，但代码已安全合入主干。`
+      const isConfirmed = await confirmDialog({
+        title: '确认物理删除分支',
+        content: confirmMsg,
+        type: 'danger',
+        confirmText: '确认删除',
+      })
+      if (!isConfirmed) return
+
+      executeCleanupBranches(branchNames)
+    },
+    [activeRepo, branches, confirmDialog, executeCleanupBranches],
+  )
+
+  const handleConfirmUnmergedCleanup = useCallback(() => {
+    if (!unmergedCleanupModalBranches) return
+    if (unmergedCleanupConfirmInput !== 'DELETE') {
+      showToast('error', '二次确认输入不匹配，已取消物理删除')
+      return
+    }
+    const targetBranches = unmergedCleanupModalBranches
+    setUnmergedCleanupModalBranches(null)
+    setUnmergedCleanupConfirmInput('')
+    executeCleanupBranches(targetBranches)
+  }, [unmergedCleanupModalBranches, unmergedCleanupConfirmInput, showToast, executeCleanupBranches])
+
+  const handleToggleRepoArchive = useCallback(
+    (repo: ManagedRepository) => {
+      toggleManagedRepoArchive(repo.id, { apiBase, token })
+        .then(data => {
+          if (data.error) {
+            showToast('error', data.error)
+          } else {
+            showToast(
+              'success',
+              repo.is_archived ? '已成功解档代码仓' : '已成功归档代码仓（自动置为非活跃与隐藏）',
+            )
+            fetchRepos(selectedGroup?.id)
+          }
+        })
+        .catch(err => showToast('error', `更新归档状态失败: ${getErrorMessage(err)}`))
+    },
+    [apiBase, token, showToast, fetchRepos, selectedGroup?.id],
+  )
+
+  const handleOnboardRepos = useCallback(
+    async (repoIds: number[]) => {
+      if (repoIds.length === 0) return
+      const isSingle = repoIds.length === 1
+      if (isSingle) setBusyActionRepoId(repoIds[0])
+      else setIsBatchProcessing(true)
+
+      try {
+        const data = await onboardManagedReposToBench(repoIds, { apiBase, token })
+        if (data.sync_warning) {
+          showToast('warning', data.sync_warning)
+        } else {
+          showToast(
+            'success',
+            `已成功将 ${data.onboarded_count || repoIds.length} 个代码仓纳管至 CodeBench`,
+          )
+        }
+        if (!isSingle) setSelectedRepoIds([])
+        fetchRepos(selectedGroup?.id)
+      } catch (err) {
+        showToast('error', getErrorMessage(err, '纳管同步失败'))
+      } finally {
+        if (isSingle) setBusyActionRepoId(null)
+        else setIsBatchProcessing(false)
+      }
+    },
+    [apiBase, token, showToast, fetchRepos, selectedGroup?.id],
+  )
+
+  const handleOffboardRepos = useCallback(
+    async (repoIds: number[]) => {
+      if (repoIds.length === 0) return
+      const linkedModuleCount = repoIds.reduce((sum, id) => {
+        return sum + (linkageMap[String(id)]?.arch_modules?.length || 0)
+      }, 0)
+
+      const ok = await confirmDialog({
+        title: `确定取消纳管选中的 ${repoIds.length} 个代码仓吗？`,
+        content:
+          linkedModuleCount > 0
+            ? `取消纳管后，CodeBench 共享台账中的对应代码仓将被软停用（不会删除历史任务与数据）。注意：当前共有 ${linkedModuleCount} 个架构模块仍绑定在这些代码仓上。`
+            : '取消纳管后，CodeBench 共享台账中的对应代码仓将被软停用（不会删除历史任务与数据），后续可随时重新纳管。',
+        type: 'warning',
+        confirmText: '确认取消纳管',
+      })
+      if (!ok) return
+
+      const isSingle = repoIds.length === 1
+      if (isSingle) setBusyActionRepoId(repoIds[0])
+      else setIsBatchProcessing(true)
+
+      try {
+        const data = await offboardManagedReposFromBench(repoIds, { apiBase, token })
+        if (data.sync_warning) {
+          showToast('warning', data.sync_warning)
+        } else {
+          showToast('success', `已取消纳管 ${data.offboarded_count || repoIds.length} 个代码仓`)
+        }
+        if (!isSingle) setSelectedRepoIds([])
+        fetchRepos(selectedGroup?.id)
+      } catch (err) {
+        showToast('error', getErrorMessage(err, '取消纳管失败'))
+      } finally {
+        if (isSingle) setBusyActionRepoId(null)
+        else setIsBatchProcessing(false)
+      }
+    },
+    [apiBase, token, linkageMap, confirmDialog, showToast, fetchRepos, selectedGroup?.id],
+  )
+
+  const handleRetrySync = useCallback(
+    async (repoId: number) => {
+      setBusyActionRepoId(repoId)
+      try {
+        await retryManagedRepoSync(repoId, { apiBase, token })
+        showToast('success', '已成功同步至 CodeBench 台账')
+        fetchRepos(selectedGroup?.id)
+      } catch (err) {
+        showToast('error', getErrorMessage(err, '重试同步失败'))
+        fetchRepos(selectedGroup?.id)
+      } finally {
+        setBusyActionRepoId(null)
+      }
+    },
+    [apiBase, token, showToast, fetchRepos, selectedGroup?.id],
+  )
+
+  const openEditDrawer = useCallback(
+    (repo: ManagedRepository) => {
+      const subObj = systemSubsystems.find(s => s.id === repo.subsystem_id)
+      const resolvedProdId = repo.subsystem?.parent_id ?? subObj?.parent_id ?? ''
+      setEditingRepo(repo)
+      setEditProductID(resolvedProdId || '')
+      setEditMemberQuery('')
+      setEditForm({
+        owner_id: repo.owner_id || '',
+        department_id: repo.department_id ?? '',
+        subsystem_id: repo.subsystem_id ?? '',
+        default_branch: repo.default_branch || 'master',
+        language: repo.language || 'C',
+        machine_types: repo.machine_type
+          ? repo.machine_type
+              .split(',')
+              .map(s => s.trim())
+              .filter(Boolean)
+          : [],
+        tags: repo.tags || '',
+        related_members: Array.isArray(repo.related_members) ? repo.related_members : [],
+        description: repo.description || '',
+        sync_to_bench: Boolean(repo.sync_to_bench),
+      })
+    },
+    [systemSubsystems],
+  )
+
+  const handleSaveEditRepo = useCallback(
+    async (e: React.FormEvent) => {
+      e.preventDefault()
+      if (!editingRepo) return
+      setIsSavingEdit(true)
+      try {
+        const data = await updateManagedRepo(editingRepo.id, buildEditRepoPayload(editForm), {
+          apiBase,
+          token,
+        })
+        if (data.sync_warning) {
+          showToast('warning', `本地已保存，但同步 CodeBench 失败：${data.sync_warning}`)
+        } else {
+          showToast('success', `代码仓 "${editingRepo.name}" 元数据已更新`)
+        }
+        setEditingRepo(null)
+        fetchRepos(selectedGroup?.id)
+      } catch (err) {
+        showToast('error', getErrorMessage(err, '保存元数据失败'))
+      } finally {
+        setIsSavingEdit(false)
+      }
+    },
+    [editingRepo, editForm, apiBase, token, showToast, fetchRepos, selectedGroup?.id],
+  )
+
+  const openBatchEditDrawer = useCallback(() => {
+    setBatchProductID('')
+    setBatchEditForm(INITIAL_BATCH_EDIT_FORM)
+    setShowBatchEditDrawer(true)
+  }, [])
+
+  const handleSaveBatchEdit = useCallback(
+    async (e: React.FormEvent) => {
+      e.preventDefault()
+      if (selectedRepoIds.length === 0) return
+      const hasAnyField = Object.values(batchEditForm.enabled).some(Boolean)
+      if (!hasAnyField) {
+        showToast('error', '请至少勾选一个需要批量修订的字段')
+        return
+      }
+      setIsSavingBatchEdit(true)
+      try {
+        const payload = buildBatchEditPayload(selectedRepoIds, batchEditForm)
+        const data = await batchUpdateManagedRepos(payload, { apiBase, token })
+        if (data.sync_warning) {
+          showToast('warning', `批量保存成功，但部分推送 CodeBench 失败：${data.sync_warning}`)
+        } else {
+          showToast('success', `已批量修订 ${selectedRepoIds.length} 个代码仓元数据`)
+        }
+        setShowBatchEditDrawer(false)
+        setSelectedRepoIds([])
+        fetchRepos(selectedGroup?.id)
+      } catch (err) {
+        showToast('error', getErrorMessage(err, '批量修订失败'))
+      } finally {
+        setIsSavingBatchEdit(false)
+      }
+    },
+    [selectedRepoIds, batchEditForm, apiBase, token, showToast, fetchRepos, selectedGroup?.id],
+  )
+
+  const handleQuickBindArchModule = useCallback(
+    async (e: React.FormEvent, benchRepoId: number) => {
+      e.preventDefault()
+      setIsBindingArch(true)
+      try {
+        if (archBindMode === 'existing') {
+          if (!archBindTargetId) {
+            throw new Error('请选择要绑定的架构功能组或模块')
+          }
+          await updateArchElement(
+            Number(archBindTargetId),
+            {
+              repo_id: benchRepoId,
+              subdirectory: archBindSubdir.trim(),
+              build_dir: archBindBuildDir.trim(),
+            },
+            { token },
+          )
+          showToast('success', '已成功将架构元素绑定至当前代码仓')
+          setArchBindTargetId('')
+          setArchBindSubdir('')
+          setArchBindBuildDir('')
+        } else {
+          const cleanIdentifier = archNewIdentifier.trim().toUpperCase()
+          if (!/^[A-Z0-9_-]+$/.test(cleanIdentifier)) {
+            throw new Error('模块标识必须由大写英文字母、数字、下划线或连字符组成')
+          }
+          if (!archNewParentId || !archNewNameCn.trim() || !archNewNameEn.trim()) {
+            throw new Error('请填写父级节点与模块中英文名称')
+          }
+          await createArchElement(
+            {
+              identifier: cleanIdentifier,
+              name_cn: archNewNameCn.trim(),
+              name_en: archNewNameEn.trim(),
+              type: 'module',
+              parent_id: Number(archNewParentId),
+              repo_id: benchRepoId,
+              fd_code: archNewFdCode.trim().toUpperCase(),
+              subdirectory: archBindSubdir.trim(),
+              build_dir: archBindBuildDir.trim(),
+            },
+            { token },
+          )
+          showToast('success', `已创建模块 "${cleanIdentifier}" 并绑定至当前代码仓`)
+          setArchNewIdentifier('')
+          setArchNewNameCn('')
+          setArchNewNameEn('')
+          setArchNewFdCode('')
+          setArchBindSubdir('')
+          setArchBindBuildDir('')
+        }
+        fetchLinkageSummary()
+        fetchArchElementsForDrawer()
+      } catch (err) {
+        showToast('error', getErrorMessage(err, '架构绑定操作失败'))
+      } finally {
+        setIsBindingArch(false)
+      }
+    },
+    [
+      archBindMode,
+      archBindTargetId,
+      archBindSubdir,
+      archBindBuildDir,
+      archNewIdentifier,
+      archNewParentId,
+      archNewNameCn,
+      archNewNameEn,
+      archNewFdCode,
+      token,
+      showToast,
+      fetchLinkageSummary,
+      fetchArchElementsForDrawer,
+    ],
+  )
+
+  const handleSyncGroup = useCallback(async () => {
+    if (!selectedGroup) return
+
+    const ok = await confirmDialog({
+      title: `同步组 "${selectedGroup.name}"`,
+      content: `确定要同步组 "${selectedGroup.name}" 吗？\n系统将在后台进行递归同步，差量更新所有子组和代码仓，并更新其对应的分支数据。`,
+      type: 'info',
+      confirmText: '确认同步',
+    })
+    if (!ok) return
+
+    setIsSyncingGroup(true)
+    syncManagedGroup(selectedGroup.id, { apiBase, token })
+      .then(data => {
+        showToast('success', data.message || '同步任务已成功提交到后台处理队列，系统正在同步中...')
+        fetchGroups()
+      })
+      .catch(err => showToast('error', `同步组失败: ${getErrorMessage(err, '同步请求失败')}`))
+      .finally(() => setIsSyncingGroup(false))
+  }, [selectedGroup, confirmDialog, apiBase, token, showToast, fetchGroups])
+
+  const handleToggleGroupHide = useCallback(
+    (group: ManagedGroup) => {
+      toggleManagedGroupHide(group.id, { apiBase, token })
+        .then(data => {
+          const nextHide = !!data.is_hidden
+          showToast('success', nextHide ? `已隐藏组 "${group.name}"` : `已取消隐藏组 "${group.name}"`)
+          if (selectedGroup?.id === group.id) {
+            setSelectedGroup({
+              ...selectedGroup,
+              is_hidden: nextHide,
+            })
+          }
+          setGroups(prev => prev.map(g => (g.id === group.id ? { ...g, is_hidden: nextHide } : g)))
+          fetchGroups()
+        })
+        .catch(err => showToast('error', `操作失败: ${getErrorMessage(err)}`))
+    },
+    [apiBase, token, showToast, selectedGroup, setSelectedGroup, setGroups, fetchGroups],
+  )
+
+  const handleDeleteGroup = useCallback(
+    async (group: ManagedGroup) => {
+      const ok = await confirmDialog({
+        title: '移除根组',
+        content: `⚠️ 确定要从系统移除根组 "${group.name}" 及其下属的所有子组、代码仓和监控数据吗？此操作无法撤销！`,
+        type: 'danger',
+        confirmText: '确认移除',
+      })
+      if (!ok) return
+
+      deleteManagedGroup(group.id, { apiBase, token })
+        .then(() => {
+          showToast('success', `已成功移除根组 "${group.name}"`)
+          if (selectedGroup?.id === group.id) {
+            setSelectedGroup(null)
+          }
+          fetchGroups()
+          fetchRepos()
+        })
+        .catch(err => showToast('error', `移除失败: ${getErrorMessage(err, '移除根组失败')}`))
+    },
+    [confirmDialog, apiBase, token, showToast, selectedGroup?.id, setSelectedGroup, fetchGroups, fetchRepos],
+  )
+
+  const handleCreateGroup = useCallback(
+    (e: React.FormEvent) => {
+      e.preventDefault()
+      if (!newGroupName || !newGroupPath) return
+
+      createManagedGroup(
+        {
+          name: newGroupName,
+          path: newGroupPath,
+          parent_id: null,
+        },
+        { apiBase, token },
+      )
+        .then(() => {
+          showToast('success', `根组 "${newGroupName}" 引入成功！`)
+          setShowGroupModal(false)
+          setNewGroupName('')
+          setNewGroupPath('')
+          fetchGroups()
+        })
+        .catch(err => showToast('error', getErrorMessage(err, '引入组失败')))
+    },
+    [newGroupName, newGroupPath, apiBase, token, showToast, fetchGroups],
+  )
+
+  const resetRepoForm = useCallback(() => {
+    setShowRepoModal(false)
+    setNewRepoName('')
+    setNewRepoGroup(0)
+    setNewRepoOwnerID('')
+    setOwnerSearchQuery('')
+    setShowOwnerDropdown(false)
+    setNewRepoProductID(systemProducts.length === 1 ? systemProducts[0].id : '')
+    setNewRepoSubsystemID('')
+    setNewRepoDepartmentID('')
+    setNewRepoLanguage('C')
+    setNewRepoMachineTypes(['SCH'])
+    setNewRepoTags('')
+    setNewRepoDescription('')
+    setNewRepoDefaultBranch('master')
+    setNewRepoSyncToBench(true)
+  }, [systemProducts])
+
+  const openCreateRepoDrawer = useCallback(() => {
+    if (groups.length === 0) {
+      showToast('error', '系统中暂无嵌套组，请先联系管理员创建顶层组！')
+      return
+    }
+    setNewRepoGroup(selectedGroup?.id || groups[0]?.id || 0)
+    setShowRepoModal(true)
+  }, [groups, selectedGroup?.id, showToast])
+
+  const handleCreateRepo = useCallback(
+    (e: React.FormEvent) => {
+      e.preventDefault()
+      if (!newRepoName || !newRepoGroup) return
+
+      const payload = {
+        type: 'repo_create',
+        managed_group_id: newRepoGroup,
+        repo_name: newRepoName,
+        name: newRepoName,
+        owner_id: newRepoOwnerID || undefined,
+        department_id: newRepoDepartmentID || undefined,
+        subsystem_id: newRepoSubsystemID || undefined,
+        language: newRepoLanguage,
+        machine_type: newRepoMachineTypes.join(', '),
+        tags: newRepoTags,
+        description: newRepoDescription,
+        default_branch: newRepoDefaultBranch,
+        target_branch: newRepoDefaultBranch,
+        sync_to_bench: newRepoSyncToBench,
+        reason: newRepoDescription || '申请新建被管代码仓',
+      }
+
+      createManagedApproval(payload, { apiBase, token })
+        .then(() => {
+          showToast('success', `代码仓 "${newRepoName}" 创建申请单已成功提交！等待审批核准。`)
+          resetRepoForm()
+        })
+        .catch(err => showToast('error', getErrorMessage(err, '提交申请单失败')))
+    },
+    [
+      newRepoName,
+      newRepoGroup,
+      newRepoOwnerID,
+      newRepoDepartmentID,
+      newRepoSubsystemID,
+      newRepoLanguage,
+      newRepoMachineTypes,
+      newRepoTags,
+      newRepoDescription,
+      newRepoDefaultBranch,
+      newRepoSyncToBench,
+      apiBase,
+      token,
+      showToast,
+      resetRepoForm,
+    ],
+  )
+
+  const handleCreateBranch = useCallback(
+    (e: React.FormEvent) => {
+      e.preventDefault()
+      if (!activeRepo || !newBranchName) return
+
+      if (!newBranchName.startsWith('feature')) {
+        setBranchNameError(
+          '警告：受保护开发分支必须以 "feature" 前缀开头 (例如 feature-auth 或 feature/auth)',
+        )
+        return
+      }
+      setBranchNameError('')
+      setIsCreatingBranch(true)
+
+      createManagedRepoBranch(
+        activeRepo.id,
+        {
+          branch_name: newBranchName,
+          source_branch: newBranchSource,
+        },
+        { apiBase, token },
+      )
+        .then(data => {
+          if (data.warning) {
+            showToast('warning', `分支已拉取，但分支保护规则自动下发失败: ${data.warning}`)
+          } else {
+            showToast('success', `分支 "${newBranchName}" 创建并锁定保护规则成功！`)
+          }
+          setShowBranchModal(false)
+          setNewBranchName('')
+          fetchBranchAudits(activeRepo.id, branchStatusFilter)
+        })
+        .catch(err => showToast('error', getErrorMessage(err, '分支拉取失败')))
+        .finally(() => setIsCreatingBranch(false))
+    },
+    [
+      activeRepo,
+      newBranchName,
+      newBranchSource,
+      apiBase,
+      token,
+      showToast,
+      fetchBranchAudits,
+      branchStatusFilter,
+    ],
+  )
+
+  const handleAddAcl = useCallback(
+    (e: React.FormEvent) => {
+      e.preventDefault()
+      if (!newAclPrincipalID || !newAclPrincipalName) return
+
+      grantManagedAcl(
+        {
+          target_type: aclTargetType,
+          target_id: aclTargetID,
+          principal_type: newAclPrincipalType,
+          principal_id: newAclPrincipalID,
+          principal_name: newAclPrincipalName,
+          access_level: newAclLevel,
+        },
+        { apiBase, token },
+      )
+        .then(() => {
+          showToast('success', '授权成功！已将角色配置下发至 Git 平台。')
+          setShowAddAclModal(false)
+          setNewAclPrincipalID(0)
+          setNewAclPrincipalName('')
+          fetchAcls(aclTargetType, aclTargetID)
+        })
+        .catch(err => showToast('error', getErrorMessage(err, '授权同步失败')))
+    },
+    [
+      aclTargetType,
+      aclTargetID,
+      newAclPrincipalType,
+      newAclPrincipalID,
+      newAclPrincipalName,
+      newAclLevel,
+      apiBase,
+      token,
+      showToast,
+      fetchAcls,
+    ],
+  )
+
+  return {
+    activeRepo,
+    branches,
+    branchStatusFilter,
+    setBranchStatusFilter,
+    isAuditing,
+    selectedBranchNames,
+    setSelectedBranchNames,
+    isCleaningBranches,
+    activeTab,
+    setActiveTab,
+    acls,
+    selectedRepoIds,
+    setSelectedRepoIds,
+    busyActionRepoId,
+    isBatchProcessing,
+    isSyncingGroup,
+    editingRepo,
+    setEditingRepo,
+    editProductID,
+    setEditProductID,
+    editForm,
+    setEditForm,
+    editMemberQuery,
+    setEditMemberQuery,
+    isSavingEdit,
+    showBatchEditDrawer,
+    setShowBatchEditDrawer,
+    batchProductID,
+    setBatchProductID,
+    batchEditForm,
+    setBatchEditForm,
+    isSavingBatchEdit,
+    archBindMode,
+    setArchBindMode,
+    archBindTargetId,
+    setArchBindTargetId,
+    archBindSubdir,
+    setArchBindSubdir,
+    archBindBuildDir,
+    setArchBindBuildDir,
+    archNewParentId,
+    setArchNewParentId,
+    archNewIdentifier,
+    setArchNewIdentifier,
+    archNewNameCn,
+    setArchNewNameCn,
+    archNewNameEn,
+    setArchNewNameEn,
+    archNewFdCode,
+    setArchNewFdCode,
+    isBindingArch,
+    showAddAclModal,
+    setShowAddAclModal,
+    newAclPrincipalType,
+    setNewAclPrincipalType,
+    newAclPrincipalID,
+    setNewAclPrincipalID,
+    newAclPrincipalName,
+    setNewAclPrincipalName,
+    newAclLevel,
+    setNewAclLevel,
+    unmergedCleanupModalBranches,
+    setUnmergedCleanupModalBranches,
+    unmergedCleanupConfirmInput,
+    setUnmergedCleanupConfirmInput,
+    showGroupModal,
+    setShowGroupModal,
+    showRepoModal,
+    showBranchModal,
+    setShowBranchModal,
+    newGroupName,
+    setNewGroupName,
+    newGroupPath,
+    setNewGroupPath,
+    newRepoName,
+    setNewRepoName,
+    newRepoGroup,
+    setNewRepoGroup,
+    newRepoOwnerID,
+    setNewRepoOwnerID,
+    ownerSearchQuery,
+    setOwnerSearchQuery,
+    showOwnerDropdown,
+    setShowOwnerDropdown,
+    newRepoSubsystemID,
+    setNewRepoSubsystemID,
+    newRepoProductID,
+    setNewRepoProductID,
+    newRepoDepartmentID,
+    setNewRepoDepartmentID,
+    newRepoLanguage,
+    setNewRepoLanguage,
+    newRepoMachineTypes,
+    setNewRepoMachineTypes,
+    newRepoTags,
+    setNewRepoTags,
+    newRepoDescription,
+    setNewRepoDescription,
+    newRepoDefaultBranch,
+    setNewRepoDefaultBranch,
+    newRepoSyncToBench,
+    setNewRepoSyncToBench,
+    newBranchName,
+    setNewBranchName,
+    newBranchSource,
+    setNewBranchSource,
+    branchNameError,
+    setBranchNameError,
+    isCreatingBranch,
+    fetchBranchAudits,
+    handleOpenControlDrawer,
+    handleCloseControlDrawer,
+    handleTriggerAudit,
+    handleNotifyOwner,
+    handleCleanupBranches,
+    handleConfirmUnmergedCleanup,
+    handleToggleRepoArchive,
+    handleOnboardRepos,
+    handleOffboardRepos,
+    handleRetrySync,
+    openEditDrawer,
+    handleSaveEditRepo,
+    openBatchEditDrawer,
+    handleSaveBatchEdit,
+    handleQuickBindArchModule,
+    handleSyncGroup,
+    handleToggleGroupHide,
+    handleDeleteGroup,
+    handleCreateGroup,
+    resetRepoForm,
+    openCreateRepoDrawer,
+    handleCreateRepo,
+    handleCreateBranch,
+    handleAddAcl,
+  }
+}

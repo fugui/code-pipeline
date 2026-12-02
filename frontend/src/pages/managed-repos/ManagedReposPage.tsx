@@ -1,0 +1,444 @@
+import React, { useCallback, useRef } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { useToast } from '@code/common'
+import { Eye, EyeOff, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import type { ManagedDrawerTab } from '../../utils/managedRepoLinkage'
+import type { ManagedRepository, ManagedReposProps } from './types'
+import { useManagedReposData } from './hooks/useManagedReposData'
+import { useManagedRepoActions } from './hooks/useManagedRepoActions'
+import { GroupTreeSidebar } from './components/GroupTreeSidebar'
+import { LinkageSummaryBar } from './components/LinkageSummaryBar'
+import { RepoFilterToolbar } from './components/RepoFilterToolbar'
+import { RepoTable } from './components/RepoTable'
+import { RepoDetailDrawer } from './components/RepoDetailDrawer'
+import { CreateGroupModal } from './components/CreateGroupModal'
+import { CreateRepoModal } from './components/CreateRepoModal'
+import { EditRepoModal } from './components/EditRepoModal'
+import { BatchEditModal } from './components/BatchEditModal'
+import { AclModal, CreateBranchModal, UnmergedCleanupModal } from './components/AclModal'
+import './ManagedRepos.css'
+
+export const ManagedReposPage: React.FC<ManagedReposProps> = ({
+  isAdmin = true,
+  isEmbedded = false,
+  canManageArch = false,
+  apiBase,
+  token,
+}) => {
+  const navigate = useNavigate()
+  const { showToast: toast } = useToast()
+  const showToast = useCallback(
+    (type: 'success' | 'error' | 'warning', text: string) => {
+      toast(text, type)
+    },
+    [toast],
+  )
+
+  const onDeepLinkOpenRef = useRef<
+    ((repo: ManagedRepository, tab: ManagedDrawerTab) => void) | null
+  >(null)
+
+  const data = useManagedReposData({
+    apiBase,
+    token,
+    isEmbedded,
+    showToast,
+    onDeepLinkOpenRef,
+  })
+
+  const actions = useManagedRepoActions({
+    apiBase,
+    token,
+    isEmbedded,
+    groups: data.groups,
+    setGroups: data.setGroups,
+    repos: data.repos,
+    selectedGroup: data.selectedGroup,
+    setSelectedGroup: data.setSelectedGroup,
+    linkageMap: data.linkageMap,
+    systemUsers: data.systemUsers,
+    systemProducts: data.systemProducts,
+    systemSubsystems: data.systemSubsystems,
+    fetchGroups: data.fetchGroups,
+    fetchRepos: data.fetchRepos,
+    fetchLinkageSummary: data.fetchLinkageSummary,
+    fetchArchElementsForDrawer: data.fetchArchElementsForDrawer,
+    clearDeepLinkParams: data.clearDeepLinkParams,
+    showToast,
+  })
+
+  onDeepLinkOpenRef.current = actions.handleOpenControlDrawer
+
+  const handleNavigateBenchRepo = useCallback(
+    (benchRepoId: number) => {
+      navigate(`/admin/teams/repositories?repo_id=${benchRepoId}`)
+    },
+    [navigate],
+  )
+
+  const handleNavigateArchTree = useCallback(
+    (elementId?: number) => {
+      navigate(
+        elementId ? `/admin/teams/architecture?element_id=${elementId}` : '/admin/teams/architecture',
+      )
+    },
+    [navigate],
+  )
+
+  return (
+    <div className="flex-1 flex-row code-mrepo-layout">
+      <GroupTreeSidebar
+        isAdmin={isAdmin}
+        groups={data.groups}
+        visibleGroups={data.visibleGroups}
+        selectedGroup={data.selectedGroup}
+        groupSearchQuery={data.groupSearchQuery}
+        showHidden={data.showHidden}
+        expandedGroups={data.expandedGroups}
+        onShowHiddenChange={data.setShowHidden}
+        onOpenCreateGroup={() => actions.setShowGroupModal(true)}
+        onGroupSearchChange={data.setGroupSearchQuery}
+        onGroupSelect={data.handleGroupSelect}
+        onToggleGroupExpand={data.toggleGroupExpand}
+      />
+
+      <div className="flex-1 flex-col gap-md overflow-hidden">
+        {/* 当前组信息与快捷操作 */}
+        <div className="code-card flex-between code-mrepo-header-card">
+          <div>
+            <h2 className="text-primary flex-center code-mrepo-header-title">
+              {data.selectedGroup
+                ? `当前组：${data.selectedGroup.full_path}`
+                : '全部辖区被管代码仓'}
+              {data.selectedGroup && (
+                <span
+                  className={`code-badge ${data.selectedGroup.synced_at ? 'code-badge--success' : 'code-badge--danger'} code-mrepo-sync-badge`}
+                >
+                  {data.selectedGroup.synced_at
+                    ? `已同步 (${new Date(data.selectedGroup.synced_at).toLocaleString('zh-CN', { hour12: false }).replace(/:\d{2}$/, '')})`
+                    : '未同步'}
+                </span>
+              )}
+            </h2>
+            <p className="text-secondary code-mrepo-header-subtitle">
+              所有的代码仓创建与保护分支拉取，均受到统一策略校验和标准化下发。
+            </p>
+          </div>
+
+          <div className="flex-center gap-sm">
+            {isAdmin && data.selectedGroup && (
+              <>
+                {!data.selectedGroup.parent_id ? (
+                  <button
+                    type="button"
+                    onClick={() => actions.handleDeleteGroup(data.selectedGroup!)}
+                    className="btn btn-danger code-mrepo-header-action-btn"
+                    title="从系统移除根组及其辖下所有同步数据"
+                  >
+                    <Trash2 size={15} />
+                    移除根组
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => actions.handleToggleGroupHide(data.selectedGroup!)}
+                    className="btn btn-secondary code-mrepo-header-action-btn"
+                    title={
+                      data.selectedGroup.is_hidden
+                        ? '取消屏蔽隐藏，使此组重新在大盘和树节点中展示'
+                        : '将该组屏蔽隐藏，默认不参与展示'
+                    }
+                  >
+                    {data.selectedGroup.is_hidden ? <Eye size={15} /> : <EyeOff size={15} />}
+                    {data.selectedGroup.is_hidden ? '显示此组' : '隐藏此组'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={actions.handleSyncGroup}
+                  className="btn btn-secondary code-mrepo-header-action-btn"
+                  title="同步当前组子树"
+                  disabled={actions.isSyncingGroup}
+                >
+                  <RefreshCw size={15} className={actions.isSyncingGroup ? 'animate-spin' : ''} />
+                  同步此组
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={actions.openCreateRepoDrawer}
+              className="btn btn-primary"
+            >
+              <Plus size={16} /> 申请新建代码仓
+            </button>
+          </div>
+        </div>
+
+        {/* 仓库列表主卡片 */}
+        <div className="code-card flex-1 flex-col overflow-hidden code-mrepo-table-card">
+          <RepoFilterToolbar
+            isAdmin={isAdmin}
+            filterProductID={data.filterProductID}
+            filterSubsystemID={data.filterSubsystemID}
+            showArchived={data.showArchived}
+            repoSearchQuery={data.repoSearchQuery}
+            systemProducts={data.systemProducts}
+            systemSubsystems={data.systemSubsystems}
+            selectedRepoIds={actions.selectedRepoIds}
+            isBatchProcessing={actions.isBatchProcessing}
+            summaryBar={
+              <LinkageSummaryBar
+                linkageStats={data.linkageStats}
+                linkageFilter={data.linkageFilter}
+                onSelectFilter={(key) => {
+                  data.setLinkageFilter(key)
+                  data.setCurrentPage(1)
+                }}
+              />
+            }
+            onProductFilterChange={(val) => {
+              data.setFilterProductID(val)
+              data.setFilterSubsystemID('')
+              data.setCurrentPage(1)
+            }}
+            onSubsystemFilterChange={(val) => {
+              data.setFilterSubsystemID(val)
+              data.setCurrentPage(1)
+            }}
+            onShowArchivedChange={(checked) => {
+              data.setShowArchived(checked)
+              data.fetchRepos(data.selectedGroup?.id, checked)
+            }}
+            onRepoSearchChange={data.setRepoSearchQuery}
+            onBatchOnboard={() => actions.handleOnboardRepos(actions.selectedRepoIds)}
+            onBatchOffboard={() => actions.handleOffboardRepos(actions.selectedRepoIds)}
+            onOpenBatchEdit={actions.openBatchEditDrawer}
+            onClearSelection={() => actions.setSelectedRepoIds([])}
+          />
+
+          <RepoTable
+            isAdmin={isAdmin}
+            isEmbedded={isEmbedded}
+            paginatedRepos={data.paginatedRepos}
+            totalItems={data.totalItems}
+            linkageMap={data.linkageMap}
+            selectedRepoIds={actions.selectedRepoIds}
+            busyActionRepoId={actions.busyActionRepoId}
+            isAuditing={actions.isAuditing}
+            sortField={data.sortField}
+            sortOrder={data.sortOrder}
+            onSort={data.handleSort}
+            onToggleSelectPage={(checked) => {
+              const pageIds = data.paginatedRepos.map(r => r.id)
+              if (checked) {
+                actions.setSelectedRepoIds(prev =>
+                  Array.from(new Set([...prev, ...pageIds])).slice(0, 200),
+                )
+              } else {
+                actions.setSelectedRepoIds(prev => prev.filter(id => !pageIds.includes(id)))
+              }
+            }}
+            onToggleSelectRow={(repoId, checked) => {
+              if (checked) {
+                actions.setSelectedRepoIds(prev =>
+                  prev.includes(repoId) ? prev : [...prev, repoId].slice(0, 200),
+                )
+              } else {
+                actions.setSelectedRepoIds(prev => prev.filter(id => id !== repoId))
+              }
+            }}
+            onNavigateBenchRepo={handleNavigateBenchRepo}
+            onRetrySync={actions.handleRetrySync}
+            onOnboardRepo={(repoId) => actions.handleOnboardRepos([repoId])}
+            onOpenControlDrawer={actions.handleOpenControlDrawer}
+            onOpenEditDrawer={actions.openEditDrawer}
+            onTriggerAudit={actions.handleTriggerAudit}
+            onToggleArchive={actions.handleToggleRepoArchive}
+          />
+        </div>
+      </div>
+
+      <RepoDetailDrawer
+        activeRepo={actions.activeRepo}
+        activeTab={actions.activeTab}
+        branches={actions.branches}
+        branchStatusFilter={actions.branchStatusFilter}
+        selectedBranchNames={actions.selectedBranchNames}
+        isAuditing={actions.isAuditing}
+        isCleaningBranches={actions.isCleaningBranches}
+        acls={actions.acls}
+        linkageMap={data.linkageMap}
+        isAdmin={isAdmin}
+        isEmbedded={isEmbedded}
+        canManageArch={canManageArch}
+        busyActionRepoId={actions.busyActionRepoId}
+        archElements={data.archElements}
+        archBindMode={actions.archBindMode}
+        archBindTargetId={actions.archBindTargetId}
+        archBindSubdir={actions.archBindSubdir}
+        archBindBuildDir={actions.archBindBuildDir}
+        archNewParentId={actions.archNewParentId}
+        archNewIdentifier={actions.archNewIdentifier}
+        archNewNameCn={actions.archNewNameCn}
+        archNewNameEn={actions.archNewNameEn}
+        archNewFdCode={actions.archNewFdCode}
+        isBindingArch={actions.isBindingArch}
+        onClose={actions.handleCloseControlDrawer}
+        onTabChange={actions.setActiveTab}
+        onBranchStatusFilterChange={(status) => {
+          actions.setBranchStatusFilter(status)
+          if (actions.activeRepo) {
+            actions.fetchBranchAudits(actions.activeRepo.id, status)
+          }
+        }}
+        onSelectedBranchNamesChange={actions.setSelectedBranchNames}
+        onCleanupBranches={actions.handleCleanupBranches}
+        onOpenCreateBranch={() => actions.setShowBranchModal(true)}
+        onTriggerAudit={actions.handleTriggerAudit}
+        onNotifyOwner={actions.handleNotifyOwner}
+        onOpenAddAcl={() => actions.setShowAddAclModal(true)}
+        onNavigateBenchRepo={handleNavigateBenchRepo}
+        onNavigateArchTree={handleNavigateArchTree}
+        onOpenEditDrawer={actions.openEditDrawer}
+        onRetrySync={actions.handleRetrySync}
+        onOnboardRepo={(repoId) => actions.handleOnboardRepos([repoId])}
+        onOffboardRepo={(repoId) => actions.handleOffboardRepos([repoId])}
+        onArchBindModeChange={actions.setArchBindMode}
+        onArchBindTargetIdChange={actions.setArchBindTargetId}
+        onArchBindSubdirChange={actions.setArchBindSubdir}
+        onArchBindBuildDirChange={actions.setArchBindBuildDir}
+        onArchNewParentIdChange={actions.setArchNewParentId}
+        onArchNewIdentifierChange={actions.setArchNewIdentifier}
+        onArchNewNameCnChange={actions.setArchNewNameCn}
+        onArchNewNameEnChange={actions.setArchNewNameEn}
+        onArchNewFdCodeChange={actions.setArchNewFdCode}
+        onQuickBindArchModule={actions.handleQuickBindArchModule}
+      />
+
+      <CreateGroupModal
+        open={actions.showGroupModal}
+        newGroupName={actions.newGroupName}
+        newGroupPath={actions.newGroupPath}
+        onClose={() => actions.setShowGroupModal(false)}
+        onGroupNameChange={actions.setNewGroupName}
+        onGroupPathChange={actions.setNewGroupPath}
+        onSubmit={actions.handleCreateGroup}
+      />
+
+      <CreateRepoModal
+        open={actions.showRepoModal}
+        groups={data.groups}
+        systemUsers={data.systemUsers}
+        systemDepartments={data.systemDepartments}
+        systemProducts={data.systemProducts}
+        systemSubsystems={data.systemSubsystems}
+        currentUser={data.currentUser}
+        newRepoName={actions.newRepoName}
+        newRepoGroup={actions.newRepoGroup}
+        newRepoOwnerID={actions.newRepoOwnerID}
+        ownerSearchQuery={actions.ownerSearchQuery}
+        showOwnerDropdown={actions.showOwnerDropdown}
+        newRepoProductID={actions.newRepoProductID}
+        newRepoSubsystemID={actions.newRepoSubsystemID}
+        newRepoDepartmentID={actions.newRepoDepartmentID}
+        newRepoLanguage={actions.newRepoLanguage}
+        newRepoMachineTypes={actions.newRepoMachineTypes}
+        newRepoTags={actions.newRepoTags}
+        newRepoDescription={actions.newRepoDescription}
+        newRepoDefaultBranch={actions.newRepoDefaultBranch}
+        newRepoSyncToBench={actions.newRepoSyncToBench}
+        onClose={actions.resetRepoForm}
+        onSubmit={actions.handleCreateRepo}
+        onRepoNameChange={actions.setNewRepoName}
+        onRepoGroupChange={actions.setNewRepoGroup}
+        onRepoOwnerIDChange={actions.setNewRepoOwnerID}
+        onOwnerSearchQueryChange={actions.setOwnerSearchQuery}
+        onShowOwnerDropdownChange={actions.setShowOwnerDropdown}
+        onRepoProductIDChange={actions.setNewRepoProductID}
+        onRepoSubsystemIDChange={actions.setNewRepoSubsystemID}
+        onRepoDepartmentIDChange={actions.setNewRepoDepartmentID}
+        onRepoLanguageChange={actions.setNewRepoLanguage}
+        onRepoMachineTypesChange={actions.setNewRepoMachineTypes}
+        onRepoTagsChange={actions.setNewRepoTags}
+        onRepoDescriptionChange={actions.setNewRepoDescription}
+        onRepoDefaultBranchChange={actions.setNewRepoDefaultBranch}
+        onRepoSyncToBenchChange={actions.setNewRepoSyncToBench}
+      />
+
+      <EditRepoModal
+        editingRepo={actions.editingRepo}
+        editProductID={actions.editProductID}
+        editForm={actions.editForm}
+        editMemberQuery={actions.editMemberQuery}
+        isSavingEdit={actions.isSavingEdit}
+        systemUsers={data.systemUsers}
+        systemDepartments={data.systemDepartments}
+        systemProducts={data.systemProducts}
+        systemSubsystems={data.systemSubsystems}
+        onClose={() => actions.setEditingRepo(null)}
+        onEditProductIDChange={actions.setEditProductID}
+        onEditFormChange={actions.setEditForm}
+        onEditMemberQueryChange={actions.setEditMemberQuery}
+        onSubmit={actions.handleSaveEditRepo}
+      />
+
+      <BatchEditModal
+        open={actions.showBatchEditDrawer}
+        selectedCount={actions.selectedRepoIds.length}
+        batchProductID={actions.batchProductID}
+        batchEditForm={actions.batchEditForm}
+        isSavingBatchEdit={actions.isSavingBatchEdit}
+        systemUsers={data.systemUsers}
+        systemDepartments={data.systemDepartments}
+        systemProducts={data.systemProducts}
+        systemSubsystems={data.systemSubsystems}
+        onClose={() => actions.setShowBatchEditDrawer(false)}
+        onBatchProductIDChange={actions.setBatchProductID}
+        onBatchEditFormChange={actions.setBatchEditForm}
+        onSubmit={actions.handleSaveBatchEdit}
+      />
+
+      <CreateBranchModal
+        open={actions.showBranchModal}
+        branchName={actions.newBranchName}
+        branchSource={actions.newBranchSource}
+        branchNameError={actions.branchNameError}
+        isCreatingBranch={actions.isCreatingBranch}
+        onClose={() => actions.setShowBranchModal(false)}
+        onBranchNameChange={actions.setNewBranchName}
+        onBranchSourceChange={actions.setNewBranchSource}
+        onBranchNameErrorChange={actions.setBranchNameError}
+        onSubmit={actions.handleCreateBranch}
+      />
+
+      <AclModal
+        open={actions.showAddAclModal}
+        principalType={actions.newAclPrincipalType}
+        principalID={actions.newAclPrincipalID}
+        principalName={actions.newAclPrincipalName}
+        accessLevel={actions.newAclLevel}
+        onClose={() => actions.setShowAddAclModal(false)}
+        onPrincipalTypeChange={actions.setNewAclPrincipalType}
+        onPrincipalIDChange={actions.setNewAclPrincipalID}
+        onPrincipalNameChange={actions.setNewAclPrincipalName}
+        onAccessLevelChange={actions.setNewAclLevel}
+        onSubmit={actions.handleAddAcl}
+      />
+
+      <UnmergedCleanupModal
+        branches={actions.unmergedCleanupModalBranches}
+        confirmInput={actions.unmergedCleanupConfirmInput}
+        isCleaningBranches={actions.isCleaningBranches}
+        onClose={() => {
+          actions.setUnmergedCleanupModalBranches(null)
+          actions.setUnmergedCleanupConfirmInput('')
+        }}
+        onConfirmInputChange={actions.setUnmergedCleanupConfirmInput}
+        onConfirm={actions.handleConfirmUnmergedCleanup}
+      />
+    </div>
+  )
+}
+
+export const ManagedRepos = ManagedReposPage
