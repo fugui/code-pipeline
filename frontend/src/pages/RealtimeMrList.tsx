@@ -243,99 +243,103 @@ export default function RealtimeMrList({ apiBase, token }: RealtimeMrListProps) 
             正在拉取三方 Git 平台最新 MR 数据，请稍候...
           </div>
         ) : (
-          <table className="table">
-            <thead>
-              <tr>
-                <th className="code-mr-list-col-iid">序号</th>
-                <th className="code-mr-list-col-repo">代码仓</th>
-                <th>合并请求 (MR) 标题</th>
-                <th className="code-mr-list-col-branch">源分支</th>
-                <th className="code-mr-list-col-branch">目标分支</th>
-                <th className="code-mr-list-col-author">创建人</th>
-                <th className="code-mr-list-col-status">状态</th>
-                <th className="code-mr-list-col-created">创建时间</th>
-                <th className="code-mr-list-col-updated">更新时间</th>
-              </tr>
-            </thead>
-            <tbody>
-              {paginatedMRs.length === 0 ? (
-                <EmptyState
-                  inTable
-                  colSpan={9}
-                  type={hasSynced ? 'data' : 'search'}
-                  title={!hasSynced ? '暂无数据，请同步最新合并请求' : '暂无相关的 Merge Request 记录'}
-                  description={
-                    !hasSynced
-                      ? '点击右上角“同步最新数据”按钮即可实时拉取三方合并请求列表。'
-                      : '未检索到匹配的合并请求。'
-                  }
-                  action={
-                    !hasSynced ? (
-                      <button
-                        type="button"
-                        className="btn btn-primary code-mr-list-empty-btn"
-                        onClick={() => fetchMRs(selectedRepoId)}
-                      >
-                        立即同步数据
-                      </button>
-                    ) : undefined
-                  }
-                />
-              ) : (
-                paginatedMRs.map(item => (
-                  <tr key={item.id} className="code-mr-list-row">
-                    <td className="code-mr-list-cell-iid">!{item.iid}</td>
-                    <td className="code-mr-list-cell-repo">
-                      <span className="code-mr-list-repo-name" title={item.repo_name}>
-                        {item.repo_name}
-                      </span>
-                    </td>
-                    <td>
-                      {item.web_url ? (
-                        <a
-                          href={item.web_url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="code-mr-list-mr-link"
-                          title="在新标签页中打开托管平台合并请求"
+          <div className="code-mr-list-table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th className="code-mr-list-col-iid">序号</th>
+                  <th className="code-mr-list-col-repo">代码仓</th>
+                  <th>合并请求 (MR) 标题</th>
+                  <th className="code-mr-list-col-branch">源分支</th>
+                  <th className="code-mr-list-col-branch">目标分支</th>
+                  <th className="code-mr-list-col-author">创建人</th>
+                  <th className="code-mr-list-col-status">状态</th>
+                  <th className="code-mr-list-col-created">创建时间</th>
+                  <th className="code-mr-list-col-updated">更新时间</th>
+                </tr>
+              </thead>
+              <tbody>
+                {paginatedMRs.length === 0 ? (
+                  <EmptyState
+                    inTable
+                    colSpan={9}
+                    type={hasSynced ? 'data' : 'search'}
+                    title={!hasSynced ? '暂无数据，请同步最新合并请求' : '暂无相关的 Merge Request 记录'}
+                    description={
+                      !hasSynced
+                        ? '点击右上角“同步最新数据”按钮即可实时拉取三方合并请求列表。'
+                        : '未检索到匹配的合并请求。'
+                    }
+                    action={
+                      !hasSynced ? (
+                        <button
+                          type="button"
+                          className="btn btn-primary code-mr-list-empty-btn"
+                          onClick={() => fetchMRs(selectedRepoId)}
                         >
-                          <span className="code-mr-list-mr-title">{item.title}</span>
-                          <ExternalLinkIcon />
-                        </a>
-                      ) : (
-                        <span className="code-mr-list-mr-title-text">{item.title}</span>
-                      )}
-                    </td>
-                    <td>
-                      <span className="code-mr-list-branch-tag">{item.source_branch}</span>
-                    </td>
-                    <td>
-                      <span className="code-mr-list-branch-tag">{item.target_branch}</span>
-                    </td>
-                    <td className="code-mr-list-cell-author">
-                      {item.author.name || item.author.username || '匿名'}
-                    </td>
-                    <td>
-                      <span className={getStatusBadgeClass(item.state)}>
-                        {getStatusText(item.state)}
-                      </span>
-                    </td>
-                    <td className="code-mr-list-cell-time">{formatTime(item.created_at)}</td>
-                    <td className="code-mr-list-cell-time code-mr-list-cell-time--end">
-                      {formatTime(item.updated_at)}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                          立即同步数据
+                        </button>
+                      ) : undefined
+                    }
+                  />
+                ) : (
+                  paginatedMRs.map(item => (
+                    <tr key={item.id} className="code-mr-list-row">
+                      <td className="code-mr-list-cell-iid">!{item.iid}</td>
+                      <td className="code-mr-list-cell-repo">
+                        <span className="code-mr-list-repo-name" title={item.repo_name}>
+                          {item.repo_name}
+                        </span>
+                      </td>
+                      <td>
+                        {item.web_url ? (
+                          <a
+                            href={item.web_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="code-mr-list-mr-link"
+                            title="在新标签页中打开托管平台合并请求"
+                          >
+                            <span className="code-mr-list-mr-title">{item.title}</span>
+                            <ExternalLinkIcon />
+                          </a>
+                        ) : (
+                          <span className="code-mr-list-mr-title-text">{item.title}</span>
+                        )}
+                      </td>
+                      <td>
+                        <span className="code-mr-list-branch-tag">{item.source_branch}</span>
+                      </td>
+                      <td>
+                        <span className="code-mr-list-branch-tag">{item.target_branch}</span>
+                      </td>
+                      <td className="code-mr-list-cell-author">
+                        {item.author.name || item.author.username || '匿名'}
+                      </td>
+                      <td>
+                        <span className={getStatusBadgeClass(item.state)}>
+                          {getStatusText(item.state)}
+                        </span>
+                      </td>
+                      <td className="code-mr-list-cell-time">{formatTime(item.created_at)}</td>
+                      <td className="code-mr-list-cell-time code-mr-list-cell-time--end">
+                        {formatTime(item.updated_at)}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* Pagination Footer */}
+        {!loading && totalItems > 0 && (
+          <div className="code-mr-list-pagination">
+            <Pagination totalItems={totalItems} defaultPageSize={25} />
+          </div>
         )}
       </div>
-
-      {/* Pagination Footer */}
-      {!loading && totalItems > 0 && (
-        <Pagination totalItems={totalItems} defaultPageSize={25} />
-      )}
     </div>
   );
 }

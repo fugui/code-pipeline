@@ -224,7 +224,7 @@ export const ReviewerConfigPanel: React.FC<ReviewerConfigPanelProps> = ({
   }
 
   return (
-    <div className="glass-card code-approvals-card">
+    <div className="glass-card code-approvals-card code-approvals-main-card">
       <div className="code-approvals-toolbar">
         <div className="code-approvals-reviewer-intro">
           <ShieldCheck size={17} className="code-approvals-reviewer-intro-icon" />

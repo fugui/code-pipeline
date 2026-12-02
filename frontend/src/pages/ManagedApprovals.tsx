@@ -224,7 +224,7 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
   return (
     <div className="code-approvals">
       {/* Header Banner */}
-      <div className="glass-card code-approvals-card">
+      <div className="glass-card code-approvals-card code-approvals-header-card">
         <div className="code-approvals-header-row">
           <div className="code-approvals-header">
             <div className="code-approvals-header-icon">
@@ -269,7 +269,7 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
           }}
         />
       ) : (
-        <div className="glass-card code-approvals-card">
+        <div className="glass-card code-approvals-card code-approvals-main-card">
           <div className="code-approvals-toolbar">
             <div className="code-approvals-filters">
               <div className="code-approvals-view-tabs">

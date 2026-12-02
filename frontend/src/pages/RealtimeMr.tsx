@@ -239,133 +239,137 @@ export default function RealtimeMr({ apiBase, token }: RealtimeMrProps) {
             数据加载中，请稍候...
           </div>
         ) : (
-          <table className="table">
-            <thead>
-              <tr>
-                <th className="code-mr-hook-col-id">ID</th>
-                <th className="code-mr-hook-col-repo">代码仓</th>
-                <th>Merge Request 标题</th>
-                <th className="code-mr-hook-col-change">变更类型</th>
-                <th className="code-mr-hook-col-branch">源分支</th>
-                <th className="code-mr-hook-col-branch">目标分支</th>
-                <th className="code-mr-hook-col-author">提交人</th>
-                <th className="code-mr-hook-col-action">状态/动作</th>
-                <th className="code-mr-hook-col-time">接收时间</th>
-                <th className="code-mr-hook-col-payload">Payload</th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.length === 0 ? (
+          <div className="code-mr-hook-table-wrap">
+            <table className="table">
+              <thead>
                 <tr>
-                  <td colSpan={10} className="code-mr-hook-empty-cell">
-                    暂无 Merge Request 推送事件记录。
-                  </td>
+                  <th className="code-mr-hook-col-id">ID</th>
+                  <th className="code-mr-hook-col-repo">代码仓</th>
+                  <th>Merge Request 标题</th>
+                  <th className="code-mr-hook-col-change">变更类型</th>
+                  <th className="code-mr-hook-col-branch">源分支</th>
+                  <th className="code-mr-hook-col-branch">目标分支</th>
+                  <th className="code-mr-hook-col-author">提交人</th>
+                  <th className="code-mr-hook-col-action">状态/动作</th>
+                  <th className="code-mr-hook-col-time">接收时间</th>
+                  <th className="code-mr-hook-col-payload">Payload</th>
                 </tr>
-              ) : (
-                items.map((item, idx) => {
-                  const files = item.is_proto_change
-                    ? parseInterfaceFiles(item.interface_files)
-                    : [];
-                  return (
-                    <tr key={item.id} className="code-mr-hook-row">
-                      <td className="code-mr-hook-cell-id">
-                        #{(page - 1) * 15 + idx + 1}
-                      </td>
-                      <td className="code-mr-hook-cell-repo">
-                        {item.repo_url ? (
-                          <a
-                            href={item.repo_url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="code-mr-hook-repo-link"
-                            title={item.repo_url}
-                          >
-                            <span className="code-mr-hook-repo-name">{item.repo_name}</span>
-                            <ExternalLinkIcon />
-                          </a>
-                        ) : (
-                          item.repo_name
-                        )}
-                      </td>
-                      <td>
-                        {item.mr_url ? (
-                          <a
-                            href={item.mr_url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="code-mr-hook-mr-link"
-                            title="在托管平台查看合并请求"
-                          >
-                            <span className="code-mr-hook-mr-title">
+              </thead>
+              <tbody>
+                {items.length === 0 ? (
+                  <tr>
+                    <td colSpan={10} className="code-mr-hook-empty-cell">
+                      暂无 Merge Request 推送事件记录。
+                    </td>
+                  </tr>
+                ) : (
+                  items.map((item, idx) => {
+                    const files = item.is_proto_change
+                      ? parseInterfaceFiles(item.interface_files)
+                      : [];
+                    return (
+                      <tr key={item.id} className="code-mr-hook-row">
+                        <td className="code-mr-hook-cell-id">
+                          #{(page - 1) * 15 + idx + 1}
+                        </td>
+                        <td className="code-mr-hook-cell-repo">
+                          {item.repo_url ? (
+                            <a
+                              href={item.repo_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="code-mr-hook-repo-link"
+                              title={item.repo_url}
+                            >
+                              <span className="code-mr-hook-repo-name">{item.repo_name}</span>
+                              <ExternalLinkIcon />
+                            </a>
+                          ) : (
+                            item.repo_name
+                          )}
+                        </td>
+                        <td>
+                          {item.mr_url ? (
+                            <a
+                              href={item.mr_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="code-mr-hook-mr-link"
+                              title="在托管平台查看合并请求"
+                            >
+                              <span className="code-mr-hook-mr-title">
+                                {item.title || `合并请求 #${item.mr_num}`}
+                              </span>
+                              <ExternalLinkIcon />
+                            </a>
+                          ) : (
+                            <span className="code-mr-hook-mr-title-text">
                               {item.title || `合并请求 #${item.mr_num}`}
                             </span>
-                            <ExternalLinkIcon />
-                          </a>
-                        ) : (
-                          <span className="code-mr-hook-mr-title-text">
-                            {item.title || `合并请求 #${item.mr_num}`}
+                          )}
+                        </td>
+                        <td>
+                          <div className="code-mr-hook-change-cell">
+                            {item.is_proto_change ? (
+                              <span className="code-mr-hook-proto-badge">
+                                ⚡ 接口变更
+                              </span>
+                            ) : (
+                              <span className="code-mr-hook-normal-badge">
+                                普通代码
+                              </span>
+                            )}
+                            {files.length > 0 && (
+                              <span
+                                className="code-mr-hook-proto-files"
+                                title={`变更文件列表：\n${files.join('\n')}`}
+                              >
+                                {files.length === 1 ? files[0] : `${files[0]} 等 ${files.length} 个文件`}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td>
+                          <span className="code-mr-hook-branch-tag">{item.source_branch}</span>
+                        </td>
+                        <td>
+                          <span className="code-mr-hook-branch-tag">{item.target_branch}</span>
+                        </td>
+                        <td className="code-mr-hook-cell-author">{item.author}</td>
+                        <td>
+                          <span className={getActionBadgeClass(item.action)}>
+                            {item.action.toUpperCase()}
                           </span>
-                        )}
-                      </td>
-                      <td>
-                        <div className="code-mr-hook-change-cell">
-                          {item.is_proto_change ? (
-                            <span className="code-mr-hook-proto-badge">
-                              ⚡ 接口变更
-                            </span>
-                          ) : (
-                            <span className="code-mr-hook-normal-badge">
-                              普通代码
-                            </span>
-                          )}
-                          {files.length > 0 && (
-                            <span
-                              className="code-mr-hook-proto-files"
-                              title={`变更文件列表：\n${files.join('\n')}`}
-                            >
-                              {files.length === 1 ? files[0] : `${files[0]} 等 ${files.length} 个文件`}
-                            </span>
-                          )}
-                        </div>
-                      </td>
-                      <td>
-                        <span className="code-mr-hook-branch-tag">{item.source_branch}</span>
-                      </td>
-                      <td>
-                        <span className="code-mr-hook-branch-tag">{item.target_branch}</span>
-                      </td>
-                      <td className="code-mr-hook-cell-author">{item.author}</td>
-                      <td>
-                        <span className={getActionBadgeClass(item.action)}>
-                          {item.action.toUpperCase()}
-                        </span>
-                      </td>
-                      <td className="code-mr-hook-cell-time">
-                        {item.created_at ? item.created_at.replace('T', ' ').substring(0, 19) : '-'}
-                      </td>
-                      <td className="code-mr-hook-cell-payload">
-                        <button
-                          type="button"
-                          onClick={() => setViewingEvent(item)}
-                          className="code-mr-hook-payload-btn"
-                          title="查看原始 JSON"
-                        >
-                          <CodeIcon />
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+                        </td>
+                        <td className="code-mr-hook-cell-time">
+                          {item.created_at ? item.created_at.replace('T', ' ').substring(0, 19) : '-'}
+                        </td>
+                        <td className="code-mr-hook-cell-payload">
+                          <button
+                            type="button"
+                            onClick={() => setViewingEvent(item)}
+                            className="code-mr-hook-payload-btn"
+                            title="查看原始 JSON"
+                          >
+                            <CodeIcon />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* Pagination Footer */}
+        {totalItems > 0 && (
+          <div className="code-mr-hook-pagination">
+            <Pagination totalItems={totalItems} defaultPageSize={25} />
+          </div>
         )}
       </div>
-
-      {/* Pagination Footer */}
-      {totalItems > 0 && (
-        <Pagination totalItems={totalItems} defaultPageSize={25} />
-      )}
 
       {/* Modal Detail Payload View */}
       <Modal

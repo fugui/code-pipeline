@@ -198,7 +198,7 @@ export const ManagedDashboard: React.FC<ManagedDashboardProps> = ({ apiBase, tok
       </div>
 
       {/* 底部：合规评分最低仓库 */}
-      <div className="glass-card">
+      <div className="glass-card code-mdash-bottom-section">
         <h3 className="code-mdash-section-title">
           <TrendingDown size={16} className="code-mdash-icon--danger" />
           合规评分最低仓库 Top5

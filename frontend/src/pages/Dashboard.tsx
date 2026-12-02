@@ -247,147 +247,149 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </div>
         </div>
 
-        <table className="code-dashboard-table">
-          <thead>
-            <tr>
-              <th>任务类型</th>
-              <th>代码仓</th>
-              <th>分支</th>
-              <th>触发源</th>
-              <th>状态 / 门禁</th>
-              <th>指标明细</th>
-              <th>启动时间</th>
-              <th className="code-dashboard-th--right">操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            {filteredRuns && filteredRuns.length > 0 ? (
-              filteredRuns.map((run) => {
-                const isCodeCheck = run.task_type === 'code_check' || !!run.code_checker_task_id || !!run.code_check_details
-                const ccDetails = parseCodeCheckDetails(run.code_check_details)
-                const reportURL = ccDetails?.checker_report_url || run.external_log_url
-                const isGatePassed = ccDetails?.gate_status && ['passed', 'success', 'ok', 'pass', 'true'].includes(ccDetails.gate_status.toLowerCase())
-                const repoWebUrl = getRepoWebUrl(run.repo_url)
+        <div className="code-dashboard-table-wrap">
+          <table className="code-dashboard-table">
+            <thead>
+              <tr>
+                <th>任务类型</th>
+                <th>代码仓</th>
+                <th>分支</th>
+                <th>触发源</th>
+                <th>状态 / 门禁</th>
+                <th>指标明细</th>
+                <th>启动时间</th>
+                <th className="code-dashboard-th--right">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredRuns && filteredRuns.length > 0 ? (
+                filteredRuns.map((run) => {
+                  const isCodeCheck = run.task_type === 'code_check' || !!run.code_checker_task_id || !!run.code_check_details
+                  const ccDetails = parseCodeCheckDetails(run.code_check_details)
+                  const reportURL = ccDetails?.checker_report_url || run.external_log_url
+                  const isGatePassed = ccDetails?.gate_status && ['passed', 'success', 'ok', 'pass', 'true'].includes(ccDetails.gate_status.toLowerCase())
+                  const repoWebUrl = getRepoWebUrl(run.repo_url)
 
-                return (
-                  <tr key={run.id || run.task_id}>
-                    <td>
-                      <div className="code-dashboard-task-cell">
-                        {isCodeCheck ? (
-                          <span className="code-dashboard-type-tag code-dashboard-type-tag--check">
-                            <ShieldCheck size={12} /> 代码检查
-                          </span>
-                        ) : (
-                          <span className="code-dashboard-type-tag code-dashboard-type-tag--build">
-                            <Hammer size={12} /> 构建
-                          </span>
-                        )}
-                        <span className="code-dashboard-task-id">#{run.task_id || run.id}</span>
-                      </div>
-                    </td>
-                    <td className="code-dashboard-td--repo">
-                      {repoWebUrl ? (
-                        <a
-                          href={repoWebUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="code-dashboard-repo-link"
-                        >
-                          {run.repo_name}
-                          <ExternalLink size={11} className="code-dashboard-repo-link-icon" />
-                        </a>
-                      ) : (
-                        <span>{run.repo_name}</span>
-                      )}
-                    </td>
-                    <td>
-                      <span className="code-dashboard-branch-pill">
-                        {run.branch}
-                      </span>
-                    </td>
-                    <td>
-                      {run.trigger_type === 'manual' ? '手动' : run.trigger_type === 'mr' ? 'Merge Request' : run.trigger_type === 'schedule' ? '定时' : 'Webhook'}
-                      {run.trigger_user ? <span className="code-dashboard-trigger-user">({run.trigger_user})</span> : null}
-                    </td>
-                    <td>
-                      <div className="code-dashboard-status-cell">
-                        <span className={`status-badge ${run.status}`}>
-                          {run.status === 'running' && <Loader2 className="animate-spin" size={10} />}
-                          {run.status === 'success' && <CheckCircle size={10} />}
-                          {run.status === 'failed' && <XCircle size={10} />}
-                          {run.status}
-                        </span>
-                        {isCodeCheck && ccDetails?.gate_status && (
-                          <span
-                            className={`code-dashboard-gate-badge ${
-                              isGatePassed
-                                ? 'code-dashboard-gate-badge--passed'
-                                : 'code-dashboard-gate-badge--failed'
-                            }`}
-                          >
-                            门禁: {ccDetails.gate_status.toUpperCase()}
-                          </span>
-                        )}
-                      </div>
-                    </td>
-                    <td className="code-dashboard-td--metrics">
-                      {isCodeCheck && ccDetails ? (
-                        <div className="code-dashboard-metrics-detail">
-                          <div>
-                            缺陷: <strong className="code-dashboard-metrics-strong">{ccDetails.total_issues ?? 0}</strong>
-                            {ccDetails.critical_issues ? <span className="code-dashboard-issue-critical">严重:{ccDetails.critical_issues}</span> : null}
-                            {ccDetails.major_issues ? <span className="code-dashboard-issue-major">主要:{ccDetails.major_issues}</span> : null}
-                          </div>
-                          {ccDetails.code_duplication_rate ? (
-                            <div className="code-dashboard-metrics-dup">
-                              重复率: {ccDetails.code_duplication_rate}
-                              {ccDetails.lines_scanned ? ` | ${ccDetails.lines_scanned} 行` : ''}
-                            </div>
-                          ) : null}
+                  return (
+                    <tr key={run.id || run.task_id}>
+                      <td>
+                        <div className="code-dashboard-task-cell">
+                          {isCodeCheck ? (
+                            <span className="code-dashboard-type-tag code-dashboard-type-tag--check">
+                              <ShieldCheck size={12} /> 代码检查
+                            </span>
+                          ) : (
+                            <span className="code-dashboard-type-tag code-dashboard-type-tag--build">
+                              <Hammer size={12} /> 构建
+                            </span>
+                          )}
+                          <span className="code-dashboard-task-id">#{run.task_id || run.id}</span>
                         </div>
-                      ) : (
-                        <span className="code-dashboard-duration-muted">
-                          {run.duration_sec ? `耗时 ${run.duration_sec} 秒` : '-'}
-                        </span>
-                      )}
-                    </td>
-                    <td className="code-dashboard-td--time">{formatTime(run.start_time)}</td>
-                    <td className="code-dashboard-td--right">
-                      <div className="code-dashboard-actions">
-                        <button className="btn btn-secondary btn-small" onClick={() => onViewExecDetails(run)}>
-                          <Terminal size={12} /> 日志
-                        </button>
-                        {reportURL ? (
+                      </td>
+                      <td className="code-dashboard-td--repo">
+                        {repoWebUrl ? (
                           <a
-                            href={reportURL}
+                            href={repoWebUrl}
                             target="_blank"
                             rel="noreferrer"
-                            className="btn btn-secondary btn-small code-dashboard-report-link"
+                            className="code-dashboard-repo-link"
                           >
-                            <ExternalLink size={12} className="code-dashboard-report-icon" /> {isCodeCheck ? '扫描报告' : '三方日志'}
+                            {run.repo_name}
+                            <ExternalLink size={11} className="code-dashboard-repo-link-icon" />
                           </a>
-                        ) : null}
-                        {(run.status === 'running' || run.status === 'pending') && (
-                          <button className="btn btn-danger btn-small" onClick={() => onCancelExecution(run.id)}>
-                            <Square size={12} /> 停止
-                          </button>
+                        ) : (
+                          <span>{run.repo_name}</span>
                         )}
-                      </div>
-                    </td>
-                  </tr>
-                )
-              })
-            ) : (
-              <EmptyState
-                inTable
-                colSpan={8}
-                type="search"
-                title="暂无匹配的执行日志记录"
-                description="未发现符合当前检索条件的流水线执行记录。"
-              />
-            )}
-          </tbody>
-        </table>
+                      </td>
+                      <td>
+                        <span className="code-dashboard-branch-pill">
+                          {run.branch}
+                        </span>
+                      </td>
+                      <td>
+                        {run.trigger_type === 'manual' ? '手动' : run.trigger_type === 'mr' ? 'Merge Request' : run.trigger_type === 'schedule' ? '定时' : 'Webhook'}
+                        {run.trigger_user ? <span className="code-dashboard-trigger-user">({run.trigger_user})</span> : null}
+                      </td>
+                      <td>
+                        <div className="code-dashboard-status-cell">
+                          <span className={`status-badge ${run.status}`}>
+                            {run.status === 'running' && <Loader2 className="animate-spin" size={10} />}
+                            {run.status === 'success' && <CheckCircle size={10} />}
+                            {run.status === 'failed' && <XCircle size={10} />}
+                            {run.status}
+                          </span>
+                          {isCodeCheck && ccDetails?.gate_status && (
+                            <span
+                              className={`code-dashboard-gate-badge ${
+                                isGatePassed
+                                  ? 'code-dashboard-gate-badge--passed'
+                                  : 'code-dashboard-gate-badge--failed'
+                              }`}
+                            >
+                              门禁: {ccDetails.gate_status.toUpperCase()}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="code-dashboard-td--metrics">
+                        {isCodeCheck && ccDetails ? (
+                          <div className="code-dashboard-metrics-detail">
+                            <div>
+                              缺陷: <strong className="code-dashboard-metrics-strong">{ccDetails.total_issues ?? 0}</strong>
+                              {ccDetails.critical_issues ? <span className="code-dashboard-issue-critical">严重:{ccDetails.critical_issues}</span> : null}
+                              {ccDetails.major_issues ? <span className="code-dashboard-issue-major">主要:{ccDetails.major_issues}</span> : null}
+                            </div>
+                            {ccDetails.code_duplication_rate ? (
+                              <div className="code-dashboard-metrics-dup">
+                                重复率: {ccDetails.code_duplication_rate}
+                                {ccDetails.lines_scanned ? ` | ${ccDetails.lines_scanned} 行` : ''}
+                              </div>
+                            ) : null}
+                          </div>
+                        ) : (
+                          <span className="code-dashboard-duration-muted">
+                            {run.duration_sec ? `耗时 ${run.duration_sec} 秒` : '-'}
+                          </span>
+                        )}
+                      </td>
+                      <td className="code-dashboard-td--time">{formatTime(run.start_time)}</td>
+                      <td className="code-dashboard-td--right">
+                        <div className="code-dashboard-actions">
+                          <button className="btn btn-secondary btn-small" onClick={() => onViewExecDetails(run)}>
+                            <Terminal size={12} /> 日志
+                          </button>
+                          {reportURL ? (
+                            <a
+                              href={reportURL}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="btn btn-secondary btn-small code-dashboard-report-link"
+                            >
+                              <ExternalLink size={12} className="code-dashboard-report-icon" /> {isCodeCheck ? '扫描报告' : '三方日志'}
+                            </a>
+                          ) : null}
+                          {(run.status === 'running' || run.status === 'pending') && (
+                            <button className="btn btn-danger btn-small" onClick={() => onCancelExecution(run.id)}>
+                              <Square size={12} /> 停止
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })
+              ) : (
+                <EmptyState
+                  inTable
+                  colSpan={8}
+                  type="search"
+                  title="暂无匹配的执行日志记录"
+                  description="未发现符合当前检索条件的流水线执行记录。"
+                />
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   )

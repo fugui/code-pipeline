@@ -263,60 +263,62 @@ export const ReposPage: React.FC<ReposProps> = ({
       />
 
       <div className="glass-card code-repos-table-card">
-        <table className="code-repos-table">
-          <thead>
-            <tr className="code-repos-thead-row">
-              <th className="code-repos-th code-repos-th--expand"></th>
-              <th className="code-repos-th">代码仓名称</th>
-              <th className="code-repos-th code-repos-th--subsystem">子系统</th>
-              <th className="code-repos-th code-repos-th--owner">负责人</th>
-              <th className="code-repos-th code-repos-th--schemes">执行方案</th>
-              <th className="code-repos-th code-repos-th--actions">操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            {loading && !result?.items?.length ? (
-              <tr>
-                <td colSpan={6} className="code-repos-empty-cell">
-                  <Loader2 size={20} className="code-repos-spin code-repos-spin--block" />
-                  加载中...
-                </td>
+        <div className="code-repos-table-wrap">
+          <table className="code-repos-table">
+            <thead>
+              <tr className="code-repos-thead-row">
+                <th className="code-repos-th code-repos-th--expand"></th>
+                <th className="code-repos-th">代码仓名称</th>
+                <th className="code-repos-th code-repos-th--subsystem">子系统</th>
+                <th className="code-repos-th code-repos-th--owner">负责人</th>
+                <th className="code-repos-th code-repos-th--schemes">执行方案</th>
+                <th className="code-repos-th code-repos-th--actions">操作</th>
               </tr>
-            ) : result?.items?.length === 0 ? (
-              <tr>
-                <td colSpan={6} className="code-repos-empty-cell">
-                  无匹配的代码仓数据
-                </td>
-              </tr>
-            ) : (
-              result?.items?.map(repo => (
-                <RepoRowSchemes
-                  key={repo.id}
-                  isAdmin={isAdmin}
-                  repo={repo}
-                  isExpanded={expandedIds.has(repo.id)}
-                  schemes={repoSchemes[repo.id] !== undefined ? repoSchemes[repo.id] : repo.schemes}
-                  schemesLoading={!!schemesLoading[repo.id]}
-                  onToggle={() => toggleExpand(repo.id)}
-                  onAddScheme={() =>
-                    onAddScheme({
-                      ...repo,
-                      schemes:
-                        repoSchemes[repo.id] !== undefined ? repoSchemes[repo.id] : repo.schemes,
-                    })
-                  }
-                  onEditScheme={onEditScheme}
-                  onDeleteScheme={onDeleteScheme}
-                  onRunScheme={handleRunScheme}
-                  runningSchemes={runningSchemes}
-                  hasMultipleProducts={(filterOpts?.products?.length ?? 0) > 1}
-                  token={token}
-                  apiBase={apiBase}
-                />
-              ))
-            )}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {loading && !result?.items?.length ? (
+                <tr>
+                  <td colSpan={6} className="code-repos-empty-cell">
+                    <Loader2 size={20} className="code-repos-spin code-repos-spin--block" />
+                    加载中...
+                  </td>
+                </tr>
+              ) : result?.items?.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="code-repos-empty-cell">
+                    无匹配的代码仓数据
+                  </td>
+                </tr>
+              ) : (
+                result?.items?.map(repo => (
+                  <RepoRowSchemes
+                    key={repo.id}
+                    isAdmin={isAdmin}
+                    repo={repo}
+                    isExpanded={expandedIds.has(repo.id)}
+                    schemes={repoSchemes[repo.id] !== undefined ? repoSchemes[repo.id] : repo.schemes}
+                    schemesLoading={!!schemesLoading[repo.id]}
+                    onToggle={() => toggleExpand(repo.id)}
+                    onAddScheme={() =>
+                      onAddScheme({
+                        ...repo,
+                        schemes:
+                          repoSchemes[repo.id] !== undefined ? repoSchemes[repo.id] : repo.schemes,
+                      })
+                    }
+                    onEditScheme={onEditScheme}
+                    onDeleteScheme={onDeleteScheme}
+                    onRunScheme={handleRunScheme}
+                    runningSchemes={runningSchemes}
+                    hasMultipleProducts={(filterOpts?.products?.length ?? 0) > 1}
+                    token={token}
+                    apiBase={apiBase}
+                  />
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
 
         {result && result.total > 0 && (
           <div className="code-repos-pagination">

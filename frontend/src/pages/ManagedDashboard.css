@@ -7,7 +7,8 @@
   display: flex;
   justify-content: center;
   align-items: center;
-  height: 60vh;
+  flex: 1;
+  min-height: 360px;
   color: var(--color-text-secondary);
 }
 
@@ -18,8 +19,9 @@
 .code-mdash-page {
   display: flex;
   flex-direction: column;
+  flex: 1 0 auto;
+  min-height: 0;
   gap: 24px;
-  padding-bottom: 40px;
 }
 
 /* ── 页头 ── */
@@ -27,6 +29,7 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-shrink: 0;
 }
 
 .code-mdash-title {
@@ -72,6 +75,7 @@
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: 16px;
+  flex-shrink: 0;
 }
 
 .code-mdash-kpi-card {
@@ -161,6 +165,7 @@
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 16px;
+  flex-shrink: 0;
 }
 
 .code-mdash-section-title {
@@ -323,6 +328,21 @@
 }
 
 /* ── 底部：合规评分最低仓库 Top5 ── */
+.code-mdash-bottom-section {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.code-mdash-bottom-section .code-mdash-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
 .code-mdash-bottom-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
