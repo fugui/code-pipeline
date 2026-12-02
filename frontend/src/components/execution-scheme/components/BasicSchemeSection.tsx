@@ -1,5 +1,5 @@
 import React from 'react';
-import { ChevronDown, ChevronRight, Sparkles } from 'lucide-react';
+import { ChevronDown, ChevronRight, Info, Sparkles } from 'lucide-react';
 import type { ExecutionScheme, Pipeline, PipelineGroup, Repository } from '../../../types';
 import type { GroupedPipelines, SchemeRepoCandidate } from '../hooks/useExecutionSchemeForm';
 
@@ -16,6 +16,12 @@ export interface BasicSchemeSectionProps {
   onNameChange: (name: string) => void;
   selectedRepo: Repository | SchemeRepoCandidate | undefined;
   filterQuery: string;
+  buildTypeSlot?: React.ReactNode;
+}
+
+export interface BranchRulesFieldProps {
+  isAdmin: boolean;
+  activeScheme: ExecutionScheme;
   mrTrigger: boolean;
   isManualBranchMode: boolean;
   manualBranchText: string;
@@ -24,8 +30,6 @@ export interface BasicSchemeSectionProps {
   onToggleManualBranchMode: (checked: boolean) => void;
   onManualBranchChange: (rawText: string) => void;
   onToggleBranchCheckbox: (branch: string, checked: boolean) => void;
-  buildTypeSlot?: React.ReactNode;
-  languageRulesSlot?: React.ReactNode;
 }
 
 export const BasicSchemeSection: React.FC<BasicSchemeSectionProps> = ({
@@ -41,16 +45,7 @@ export const BasicSchemeSection: React.FC<BasicSchemeSectionProps> = ({
   onNameChange,
   selectedRepo,
   filterQuery,
-  mrTrigger,
-  isManualBranchMode,
-  manualBranchText,
-  loadingBranches,
-  orderedBranches,
-  onToggleManualBranchMode,
-  onManualBranchChange,
-  onToggleBranchCheckbox,
   buildTypeSlot,
-  languageRulesSlot,
 }) => {
   const matchedPipelineLabel = React.useMemo(() => {
     const matched = pipelines.find(p => p.id === activeScheme.pipeline_id);
@@ -69,7 +64,7 @@ export const BasicSchemeSection: React.FC<BasicSchemeSectionProps> = ({
       ? selectedRepo.name
       : filterQuery || '未绑定仓库';
 
-  const activeBranches = activeScheme.branchs ? activeScheme.branchs.split(',').filter(Boolean) : [];
+  const hasAvailableGroups = availableGroups.length > 0;
 
   const renderPipelineOptions = () => (
     <>
@@ -96,19 +91,36 @@ export const BasicSchemeSection: React.FC<BasicSchemeSectionProps> = ({
   );
 
   return (
-    <>
+    <div className="code-scheme-modal-section-stack">
       {/* 1. 关联物理流水线 / 流水线组（资源池） */}
       <div className="code-scheme-modal-field">
         <label className="code-scheme-modal-label">
-          {activeScheme.id ? '关联物理流水线' : '关联流水线组 (资源池)'}
+          {activeScheme.id ? (
+            '关联物理流水线'
+          ) : hasAvailableGroups ? (
+            <>
+              关联流水线组 (资源池) <span className="code-scheme-modal-required">*</span>
+            </>
+          ) : (
+            <>
+              关联物理流水线 <span className="code-scheme-modal-required">*</span>
+            </>
+          )}
         </label>
         {activeScheme.id ? (
-          <input type="text" value={matchedPipelineLabel} disabled />
+          <input
+            type="text"
+            value={matchedPipelineLabel}
+            title={matchedPipelineLabel}
+            disabled
+            className="code-input w-full code-scheme-modal-input"
+          />
         ) : (
           <div className="code-scheme-modal-pipeline-stack">
-            {availableGroups.length > 0 ? (
+            {hasAvailableGroups ? (
               <div>
                 <select
+                  className="code-select w-full code-scheme-modal-select"
                   value={activeScheme.group_id || ''}
                   onChange={e => {
                     const val = e.target.value ? Number(e.target.value) : undefined;
@@ -127,16 +139,16 @@ export const BasicSchemeSection: React.FC<BasicSchemeSectionProps> = ({
                   })}
                 </select>
                 <div className="code-scheme-modal-smart-hint">
-                  <Sparkles size={13} />
+                  <Sparkles size={13} className="code-scheme-modal-hint-icon" />
                   <span>
-                    智能调度：系统将在创建时自动为您选择该组中方案数最少 (最空闲) 的物理流水线
+                    智能调度：系统将在创建时自动选择该组中最空闲的物理流水线
                   </span>
                 </div>
               </div>
             ) : null}
 
             {/* 高级选项 / 物理流水线选择 */}
-            {availableGroups.length > 0 ? (
+            {hasAvailableGroups ? (
               <div className="code-scheme-modal-advanced-wrap">
                 <button
                   type="button"
@@ -160,7 +172,7 @@ export const BasicSchemeSection: React.FC<BasicSchemeSectionProps> = ({
                       </span>
                     </label>
                     <select
-                      className="code-scheme-modal-select"
+                      className="code-select w-full code-scheme-modal-select"
                       value={activeScheme.pipeline_id || ''}
                       onChange={e => {
                         const val = e.target.value ? Number(e.target.value) : undefined;
@@ -176,7 +188,7 @@ export const BasicSchemeSection: React.FC<BasicSchemeSectionProps> = ({
             ) : (
               <div>
                 <select
-                  className="code-scheme-modal-select"
+                  className="code-select w-full code-scheme-modal-select"
                   value={activeScheme.pipeline_id || ''}
                   onChange={e => {
                     const val = e.target.value ? Number(e.target.value) : undefined;
@@ -187,7 +199,10 @@ export const BasicSchemeSection: React.FC<BasicSchemeSectionProps> = ({
                   {renderPipelineOptions()}
                 </select>
                 <div className="code-scheme-modal-fallback-hint">
-                  提示：系统中暂无已关联物理节点的可用流水线组，已自动切换为直接绑定物理流水线。可在“流水线管理”页面按需建组并关联物理节点。
+                  <Info size={14} className="code-scheme-modal-fallback-icon" />
+                  <span>
+                    暂无已关联物理节点的可用流水线组，已自动切换为直接绑定物理流水线；可在“流水线管理”页面按需建组并关联节点。
+                  </span>
                 </div>
               </div>
             )}
@@ -211,112 +226,133 @@ export const BasicSchemeSection: React.FC<BasicSchemeSectionProps> = ({
           disabled={!isAdmin}
           placeholder="请输入执行方案名称 (例如: demo_service_a1b2)"
           required
+          className="code-input w-full code-scheme-modal-input code-scheme-modal-input--mono"
           onChange={e => onNameChange(e.target.value)}
         />
       </div>
 
-      {/* 3. 代码仓 与 构建类型 */}
-      <div className="code-scheme-modal-field">
-        <div className="code-scheme-modal-label-row">
-          <label className="code-scheme-modal-label code-scheme-modal-label--inline">代码仓</label>
-          {buildTypeSlot && (
-            <label className="code-scheme-modal-label code-scheme-modal-label--inline">
-              构建类型 (多选)
-            </label>
-          )}
-        </div>
-        <div className="code-scheme-modal-repo-row">
-          <div className="code-scheme-modal-repo-input-wrap">
-            <input
-              type="text"
-              value={repoDisplayText}
-              disabled
-              className="code-scheme-modal-repo-input"
-            />
-          </div>
-          {buildTypeSlot}
-        </div>
-      </div>
-
-      {/* 4. MR 触发生效分支 与 支持的编程语言 */}
-      <div className="code-scheme-modal-two-col">
+      {/* 3. 代码仓 与 构建类型（独立双列，标签与控件各自左对齐且等高） */}
+      <div className={buildTypeSlot ? 'code-scheme-modal-repo-grid' : 'code-scheme-modal-field'}>
         <div className="code-scheme-modal-field">
-          <div className="code-scheme-modal-section-header">
-            <label className="code-scheme-modal-label code-scheme-modal-label--with-tag">
-              <span>MR触发生效分支</span>
-              {mrTrigger ? (
-                <span className="code-scheme-modal-required-tag">* (必选)</span>
-              ) : (
-                <span className="code-scheme-modal-optional-tag">(可选)</span>
-              )}
+          <label className="code-scheme-modal-label">代码仓</label>
+          <input
+            type="text"
+            value={repoDisplayText}
+            title={repoDisplayText}
+            disabled
+            className="code-input w-full code-scheme-modal-input code-scheme-modal-repo-input"
+          />
+        </div>
+        {buildTypeSlot && (
+          <div className="code-scheme-modal-field">
+            <label className="code-scheme-modal-label">
+              构建类型 <span className="code-scheme-modal-optional-tag">(多选)</span>
             </label>
-            <label className="code-scheme-modal-manual-toggle">
-              <input
-                type="checkbox"
-                className="code-scheme-modal-checkbox"
-                checked={isManualBranchMode}
-                disabled={!isAdmin}
-                onChange={e => onToggleManualBranchMode(e.target.checked)}
-              />
-              手动录入 (支持通配符)
-            </label>
+            {buildTypeSlot}
           </div>
+        )}
+      </div>
+    </div>
+  );
+};
 
-          {isManualBranchMode ? (
-            <div>
-              <textarea
-                value={manualBranchText}
-                disabled={!isAdmin}
-                placeholder={
-                  mrTrigger
-                    ? '请输入MR触发生效分支或通配符规则，如: master, develop, feature/* (必填)'
-                    : '可选输入生效分支或通配符规则，如: master, develop (可选)'
-                }
-                className="code-scheme-modal-branch-textarea"
-                onChange={e => onManualBranchChange(e.target.value)}
-              />
-              <div className="code-scheme-modal-branch-tip">
-                <span>
-                  💡 提示：支持精确名称（如 master）或通配符规则（如 feature/*）。
-                  {mrTrigger
-                    ? '开启 MR 触发时必须指定生效分支。'
-                    : '当前未开启 MR 触发，分支为可选配置。'}
-                </span>
-              </div>
-            </div>
-          ) : loadingBranches ? (
-            <div className="code-scheme-modal-branch-loading">正在加载分支...</div>
+export const BranchRulesField: React.FC<BranchRulesFieldProps> = ({
+  isAdmin,
+  activeScheme,
+  mrTrigger,
+  isManualBranchMode,
+  manualBranchText,
+  loadingBranches,
+  orderedBranches,
+  onToggleManualBranchMode,
+  onManualBranchChange,
+  onToggleBranchCheckbox,
+}) => {
+  const activeBranches = activeScheme.branchs ? activeScheme.branchs.split(',').filter(Boolean) : [];
+
+  return (
+    <div className="code-scheme-modal-field">
+      <div className="code-scheme-modal-section-header">
+        <label className="code-scheme-modal-label code-scheme-modal-label--with-tag">
+          <span>MR 生效分支</span>
+          {mrTrigger ? (
+            <span className="code-scheme-modal-status-pill code-scheme-modal-status-pill--required">
+              必选
+            </span>
           ) : (
-            <div className="code-scheme-modal-branch-list-scroll">
-              <div className="code-scheme-modal-branch-list-inner">
-                {orderedBranches.length === 0 ? (
-                  <span className="code-scheme-modal-branch-empty">
-                    暂无分支，请先选择代码仓或勾选“手动录入”
-                  </span>
-                ) : (
-                  orderedBranches.map(branch => {
-                    const checked = activeBranches.includes(branch);
-                    return (
-                      <label key={branch} className="code-scheme-modal-branch-item">
-                        <input
-                          type="checkbox"
-                          className="code-scheme-modal-checkbox"
-                          checked={checked}
-                          disabled={!isAdmin}
-                          onChange={e => onToggleBranchCheckbox(branch, e.target.checked)}
-                        />
-                        {branch}
-                      </label>
-                    );
-                  })
-                )}
-              </div>
-            </div>
+            <span className="code-scheme-modal-status-pill code-scheme-modal-status-pill--optional">
+              可选
+            </span>
+          )}
+        </label>
+        <label
+          className="code-scheme-modal-manual-toggle"
+          title="开启后可手动输入多个分支或通配符规则，如 master, feature/*"
+        >
+          <input
+            type="checkbox"
+            className="code-scheme-modal-checkbox"
+            checked={isManualBranchMode}
+            disabled={!isAdmin}
+            onChange={e => onToggleManualBranchMode(e.target.checked)}
+          />
+          <span>手动录入</span>
+        </label>
+      </div>
+
+      {isManualBranchMode ? (
+        <div>
+          <textarea
+            value={manualBranchText}
+            disabled={!isAdmin}
+            placeholder={
+              mrTrigger
+                ? '输入分支或通配符，如: master, develop, feature/* (必填)'
+                : '可选输入生效分支或通配符，如: master, develop'
+            }
+            className="code-textarea w-full code-scheme-modal-branch-textarea"
+            onChange={e => onManualBranchChange(e.target.value)}
+          />
+          <div className="code-scheme-modal-branch-tip">
+            <Info size={12} className="code-scheme-modal-hint-icon" />
+            <span>
+              支持精确名称或通配符（如 feature/*）。
+              {mrTrigger ? '开启 MR 触发时必须指定。' : '当前未开启 MR 触发。'}
+            </span>
+          </div>
+        </div>
+      ) : loadingBranches ? (
+        <div className="code-scheme-modal-branch-loading">正在加载分支...</div>
+      ) : (
+        <div className="code-scheme-modal-branch-list-scroll">
+          {orderedBranches.length === 0 ? (
+            <span className="code-scheme-modal-branch-empty">
+              暂无分支，请勾选“手动录入”直接填写
+            </span>
+          ) : (
+            orderedBranches.map(branch => {
+              const checked = activeBranches.includes(branch);
+              return (
+                <label
+                  key={branch}
+                  className={`code-scheme-modal-branch-item ${
+                    checked ? 'code-scheme-modal-branch-item--checked' : ''
+                  }`.trim()}
+                >
+                  <input
+                    type="checkbox"
+                    className="code-scheme-modal-checkbox"
+                    checked={checked}
+                    disabled={!isAdmin}
+                    onChange={e => onToggleBranchCheckbox(branch, e.target.checked)}
+                  />
+                  <span className="code-scheme-modal-branch-name">{branch}</span>
+                </label>
+              );
+            })
           )}
         </div>
-
-        {languageRulesSlot}
-      </div>
-    </>
+      )}
+    </div>
   );
 };

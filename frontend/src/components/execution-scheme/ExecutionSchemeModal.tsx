@@ -8,8 +8,11 @@ import {
   FileCode,
   GitBranch,
   GitMerge,
+  Layers,
   Loader2,
   RefreshCw,
+  SlidersHorizontal,
+  X,
   XCircle,
 } from 'lucide-react';
 import {
@@ -17,7 +20,7 @@ import {
   type ExecutionSchemeModalProps,
   type SchemeRepoCandidate,
 } from './hooks/useExecutionSchemeForm';
-import { BasicSchemeSection } from './components/BasicSchemeSection';
+import { BasicSchemeSection, BranchRulesField } from './components/BasicSchemeSection';
 import { LanguageRulesSection } from './components/LanguageRulesSection';
 import { TriggerScheduleSection } from './components/TriggerScheduleSection';
 import {
@@ -46,12 +49,21 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = props =
     return null;
   }
 
+  const drawerSubtitle = activeScheme?.id
+    ? activeScheme.name
+      ? `方案标识：${activeScheme.name}`
+      : '查看或调整当前执行方案配置'
+    : form.selectedRepo?.name
+      ? `目标代码仓：${form.selectedRepo.name}`
+      : '配置流水线资源、触发策略与构建参数';
+
   return (
     <Drawer
       open={visible && Boolean(activeScheme)}
       onClose={form.handleRequestClose}
       title={activeScheme?.id ? '查看/修改仓库执行方案' : '新增仓库执行方案'}
-      width="md"
+      subtitle={activeScheme ? drawerSubtitle : undefined}
+      width="min(720px, 92vw)"
       maskClosable={false}
       keyboard={false}
       showCloseButton={false}
@@ -64,9 +76,10 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = props =
             saving ? 'code-scheme-modal-close-btn--disabled' : ''
           }`.trim()}
           onClick={saving ? undefined : form.handleRequestClose}
+          title="关闭 (Esc)"
           aria-label="关闭抽屉"
         >
-          &times;
+          <X size={16} />
         </button>
       }
     >
@@ -75,55 +88,78 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = props =
           {saving && <SyncProgressOverlay isEdit={form.isView} />}
 
           <div className="code-scheme-modal-body">
-            <BasicSchemeSection
-              isAdmin={isAdmin}
-              activeScheme={activeScheme}
-              pipelines={pipelines}
-              availableGroups={form.availableGroups}
-              groupedPipelines={form.groupedPipelines}
-              showAdvancedPipelineSelect={form.showAdvancedPipelineSelect}
-              onToggleAdvancedPipelineSelect={() =>
-                form.setShowAdvancedPipelineSelect(prev => !prev)
-              }
-              onSelectGroup={form.handleSelectGroup}
-              onSelectPipeline={form.handleSelectPipeline}
-              onNameChange={form.handleNameChange}
-              selectedRepo={form.selectedRepo}
-              filterQuery={form.filterQuery}
-              mrTrigger={form.mrTrigger}
-              isManualBranchMode={form.isManualBranchMode}
-              manualBranchText={form.manualBranchText}
-              loadingBranches={form.loadingBranches}
-              orderedBranches={form.orderedBranches}
-              onToggleManualBranchMode={form.handleToggleManualBranchMode}
-              onManualBranchChange={form.handleManualBranchChange}
-              onToggleBranchCheckbox={form.handleToggleBranchCheckbox}
-              buildTypeSlot={
-                <BuildTypeSelector
-                  buildTypes={form.buildTypes}
-                  onBuildTypeChange={form.handleBuildTypeChange}
-                />
-              }
-              languageRulesSlot={
-                <LanguageRulesSection
+            {/* 1. 基础配置卡片 */}
+            <section className="code-scheme-modal-section">
+              <div className="code-scheme-modal-section-title">
+                <Layers size={14} className="code-scheme-modal-section-icon" />
+                <span>基础配置</span>
+              </div>
+              <BasicSchemeSection
+                isAdmin={isAdmin}
+                activeScheme={activeScheme}
+                pipelines={pipelines}
+                availableGroups={form.availableGroups}
+                groupedPipelines={form.groupedPipelines}
+                showAdvancedPipelineSelect={form.showAdvancedPipelineSelect}
+                onToggleAdvancedPipelineSelect={() =>
+                  form.setShowAdvancedPipelineSelect(prev => !prev)
+                }
+                onSelectGroup={form.handleSelectGroup}
+                onSelectPipeline={form.handleSelectPipeline}
+                onNameChange={form.handleNameChange}
+                selectedRepo={form.selectedRepo}
+                filterQuery={form.filterQuery}
+                buildTypeSlot={
+                  <BuildTypeSelector
+                    isAdmin={isAdmin}
+                    buildTypes={form.buildTypes}
+                    onBuildTypeChange={form.handleBuildTypeChange}
+                  />
+                }
+              />
+            </section>
+
+            {/* 2. 触发与构建规则卡片 */}
+            <section className="code-scheme-modal-section">
+              <div className="code-scheme-modal-section-title">
+                <SlidersHorizontal size={14} className="code-scheme-modal-section-icon" />
+                <span>触发与构建规则</span>
+              </div>
+              <div className="code-scheme-modal-section-stack">
+                <TriggerScheduleSection
                   isAdmin={isAdmin}
-                  isInheritedMode={form.isInheritedMode}
-                  effectiveLanguageStr={form.effectiveLanguageStr}
-                  supportedLangs={form.supportedLangs}
-                  baselineLangs={form.baselineLangs}
-                  onToggleLanguage={form.handleToggleLanguage}
+                  mrTrigger={form.mrTrigger}
+                  dailyBuild={form.dailyBuild}
+                  dailyBuildTime={form.dailyBuildTime}
+                  onTriggerOrTimeChange={form.handleTriggerOrTimeChange}
                 />
-              }
-            />
 
-            <TriggerScheduleSection
-              isAdmin={isAdmin}
-              mrTrigger={form.mrTrigger}
-              dailyBuild={form.dailyBuild}
-              dailyBuildTime={form.dailyBuildTime}
-              onTriggerOrTimeChange={form.handleTriggerOrTimeChange}
-            />
+                <div className="code-scheme-modal-two-col">
+                  <BranchRulesField
+                    isAdmin={isAdmin}
+                    activeScheme={activeScheme}
+                    mrTrigger={form.mrTrigger}
+                    isManualBranchMode={form.isManualBranchMode}
+                    manualBranchText={form.manualBranchText}
+                    loadingBranches={form.loadingBranches}
+                    orderedBranches={form.orderedBranches}
+                    onToggleManualBranchMode={form.handleToggleManualBranchMode}
+                    onManualBranchChange={form.handleManualBranchChange}
+                    onToggleBranchCheckbox={form.handleToggleBranchCheckbox}
+                  />
+                  <LanguageRulesSection
+                    isAdmin={isAdmin}
+                    isInheritedMode={form.isInheritedMode}
+                    effectiveLanguageStr={form.effectiveLanguageStr}
+                    supportedLangs={form.supportedLangs}
+                    baselineLangs={form.baselineLangs}
+                    onToggleLanguage={form.handleToggleLanguage}
+                  />
+                </div>
+              </div>
+            </section>
 
+            {/* 3. 构建参数卡片 */}
             <CustomAttributesSection
               isAdmin={isAdmin}
               customAttrs={form.customAttrs}
@@ -157,34 +193,44 @@ export const ExecutionSchemeModal: React.FC<ExecutionSchemeModalProps> = props =
 
           {/* 底部提交操作栏 */}
           <div className="code-scheme-modal-footer">
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={form.handleRequestClose}
-              disabled={saving}
-            >
-              {isAdmin ? '取消' : '关闭'}
-            </button>
-            {isAdmin && (
+            <div className="code-scheme-modal-footer-status">
+              {isAdmin && form.isFormDirty && !saving && (
+                <span className="code-scheme-modal-dirty-hint">
+                  <span className="code-scheme-modal-dirty-dot" />
+                  存在未保存的修改
+                </span>
+              )}
+            </div>
+            <div className="code-scheme-modal-footer-actions">
               <button
-                type="submit"
-                className={`btn btn-primary code-scheme-modal-submit-btn ${
-                  saving ? 'code-scheme-modal-submit-btn--saving' : ''
-                }`.trim()}
+                type="button"
+                className="btn btn-secondary"
+                onClick={form.handleRequestClose}
                 disabled={saving}
               >
-                {saving ? (
-                  <>
-                    <Loader2 size={14} className="code-scheme-modal-spin-icon" />
-                    {form.isView ? '保存中...' : '创建中...'}
-                  </>
-                ) : form.isView ? (
-                  '保存修改'
-                ) : (
-                  '创建方案'
-                )}
+                {isAdmin ? '取消' : '关闭'}
               </button>
-            )}
+              {isAdmin && (
+                <button
+                  type="submit"
+                  className={`btn btn-primary code-scheme-modal-submit-btn ${
+                    saving ? 'code-scheme-modal-submit-btn--saving' : ''
+                  }`.trim()}
+                  disabled={saving}
+                >
+                  {saving ? (
+                    <>
+                      <Loader2 size={14} className="code-scheme-modal-spin-icon" />
+                      {form.isView ? '保存中...' : '创建中...'}
+                    </>
+                  ) : form.isView ? (
+                    '保存修改'
+                  ) : (
+                    '创建方案'
+                  )}
+                </button>
+              )}
+            </div>
           </div>
 
           {/* 成功浮层横幅 */}
