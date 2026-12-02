@@ -138,7 +138,7 @@ code-pipeline/
 │   └── token_manager.go    # APIG Token 内存缓存与自动刷新
 ├── utils/                  # 模板引擎与占位符解析
 ├── frontend/               # React 前端工程 (接入 @code/common)
-├── docs/                   # 占位符与三方接口规范文档
+├── docs/                   # SDD/TDD 文档知识库（总索引见 docs/README.md）
 └── Makefile                # 自动化编译脚本
 ```
 

@@ -1,0 +1,66 @@
+# 持续构建与代码仓治理 (`code-pipeline`) 文档知识库 (Docs Hub)
+
+本项目严格采用 **SDD (Spec-Driven Development，规范驱动开发) + TDD (Test-Driven Development，测试驱动开发)** 模式。所有重构提示词资产、功能边界矩阵、系统与前后端架构设计、API 与数据库契约、Milestone 作战卡、架构决策记录 (ADR) 与运维验证指南均在此目录中统一版本化管理。
+
+---
+
+## 目录分层架构
+
+```text
+docs/
+├── README.md                                                     # 文档总索引与 SDD/TDD 治理规范
+├── 00-prompt/                                                    # 提示词库：重构与接力会话指令
+│   └── 01-refactor-session-handoff-prompt.md                     # 新会话接力执行 M1~M6 的完整指令
+├── 01-features/                                                  # 特性与需求边界
+│   └── 01-feature-matrix.md                                      # 现网 7 大功能矩阵、下线清单与重构 Non-Goals
+├── 02-design/                                                    # 系统技术架构 (SDD)
+│   ├── 01-system-architecture.md                                 # 双模拓扑、生命周期、并发/队列治理与质量门禁
+│   ├── 02-backend-di-and-clients.md                              # 后端全面三层 DI 架构、外部客户端拆解与审计/错误收敛
+│   ├── 03-frontend-architecture-and-css.md                       # 前端路由/API层/巨石拆解与 100% Vanilla CSS 治理规范
+│   ├── 04-database-schema.md                                     # 共享只读表边界、16 张存量业务表契约与新表前缀约定
+│   ├── 05-pipeline-group-design.md                               # 【历史设计归档】流水线组与负载调度架构设计
+│   └── 06-pipeline-group-review.md                               # 【历史评审归档】流水线组设计检视记录
+├── 03-api/                                                       # 接口与数据契约（现网零破坏基线）
+│   ├── 01-http-api-contract.md                                   # 全量生效 HTTP API 契约、权限守卫、审计要求与废弃路由清单
+│   ├── 02-third-party-execution-log-api.md                       # 【契约归档】第三方构建与代码检查日志上报接口规范
+│   └── 03-template-placeholders.md                               # 【契约归档】三方请求模板占位符规范
+├── 04-tasks/                                                     # TDD 实施规划与验收作战卡 (M1 ~ M6)
+│   ├── 01-roadmap.md                                             # 重构总路线图、DAG 依赖、量化债清零记分卡与阶段门禁
+│   ├── 02-m1-quality-gates-baseline-and-dead-code.md             # M1：门禁补齐、测试底座、模型锁定与死代码清理
+│   ├── 03-m2-backend-clients-and-queue-di.md                     # M2：外部客户端拆解、队列优雅停机与并发限流
+│   ├── 04-m3-backend-three-layer-di-and-audit.md                 # M3：Repository/Service/Handler 全面 DI、审计与错误清零
+│   ├── 05-m4-frontend-foundation-router-and-api.md               # M4：样式基座修复、统一 API 层、Router 改造与弹层门禁
+│   ├── 06-m5-frontend-monolith-decomposition.md                  # M5：6 大前端巨石组件拆解（UI 与交互零改版）
+│   └── 07-m6-frontend-css-debt-zero-and-e2e-gate.md              # M6：1,620 处内联 style / 317 色值 / 44 hover 清零与终验
+├── 05-adr/                                                       # 架构决策记录 (ADR)
+│   ├── 01-legacy-table-preservation-and-prefix-policy.md         # ADR-01：存量业务表锁定表名与新表 pipeline_ 前缀策略
+│   ├── 02-backend-three-layer-di-refactoring.md                  # ADR-02：后端三层 DI 重构与零接口破坏兼容边界
+│   └── 03-frontend-de-monolith-and-vanilla-css.md                # ADR-03：前端巨石拆解、React Router 化与 100% Vanilla CSS 治理
+├── 06-ops/                                                       # 运维、验证与发布指南
+│   └── 01-verification-and-deployment-guide.md                   # TEST_DB_DSN 隔离验证、静态扫描门禁与现网灰度回滚指南
+└── 07-references/                                                # 外部平台接口参考样本
+    └── codehub/
+        └── list_member.json                                      # CodeHub 成员列表接口参考响应
+```
+
+---
+
+## 快速导航（按角色与任务）
+
+| 场景 | 推荐入口 |
+| :--- | :--- |
+| **新会话接力实施重构 (M1~M6)** | [01-refactor-session-handoff-prompt.md](./00-prompt/01-refactor-session-handoff-prompt.md) |
+| **核对现网功能边界与重构红线** | [01-feature-matrix.md](./01-features/01-feature-matrix.md) |
+| **查阅全局路线图与量化清零指标** | [01-roadmap.md](./04-tasks/01-roadmap.md) |
+| **核对现网 HTTP 路由与兼容性契约** | [01-http-api-contract.md](./03-api/01-http-api-contract.md) |
+| **查看后端三层 DI 与拆分目标** | [02-backend-di-and-clients.md](./02-design/02-backend-di-and-clients.md) |
+| **查看前端组件拆解与 Vanilla CSS 规范** | [03-frontend-architecture-and-css.md](./02-design/03-frontend-architecture-and-css.md) |
+| **运行隔离库测试与全量静态检查** | [01-verification-and-deployment-guide.md](./06-ops/01-verification-and-deployment-guide.md) |
+
+---
+
+## 文档与工程治理规则
+
+1. **双位数字编号递进**：一级目录采用 `00-` ~ `07-` 双位编号，内部 Markdown 文件统一采用 `01-xxx.md` 双位编号（`docs/README.md` 除外），保证在树形结构与文档中心中时序清晰。
+2. **现网零破坏基线**：任何代码重构必须以 [01-http-api-contract.md](./03-api/01-http-api-contract.md) 和 [04-database-schema.md](./02-design/04-database-schema.md) 为铁律，不得破坏现网生效路由、请求/响应字段及数据表结构。
+3. **TDD 与门禁硬约束**：每个 Milestone 均按 `Red -> Green -> Refactor` 推进，必须满足 **隔离 PostgreSQL 库（`TEST_DB_DSN`）全部单测 0 SKIP 全绿 + `make lint` 零警告 + `make build` 成功**，方可在对应 `04-tasks/` 任务卡勾选并独立 `git commit` + `git push`。

@@ -2,7 +2,7 @@
 
 > **版本**: v1.0
 > **日期**: 2026-08-24
-> **检视对象**: [pipeline_group_design.md](pipeline_group_design.md)（v2.0 精简版）与提交 `6e03d4f`（feat: 实现流水线组资源池管理与智能负载调度）
+> **检视对象**: [05-pipeline-group-design.md](./05-pipeline-group-design.md)（v2.0 精简版）与提交 `6e03d4f`（feat: 实现流水线组资源池管理与智能负载调度）
 > **检视方式**: 文档审读、实现比对、`go build` / `go vet` / `go test ./...` / 前端 `tsc --noEmit`
 
 ---
@@ -141,7 +141,7 @@
 
 | 类型 | 内容 |
 | :--- | :--- |
-| 文档 | `docs/pipeline_group_design.md`（v2.0，2026-08-24） |
+| 文档 | `docs/02-design/05-pipeline-group-design.md`（v2.0，2026-08-24） |
 | 提交 | `6e03d4fc9511fd175a7d013043852c38dd00fcd6` |
 | 后端 | `models/models.go`、`database/db.go`、`services/pipeline_group.go`、`handlers/pipeline_group.go`、`handlers/pipeline.go`、`main.go` |
 | 前端 | `App.tsx`、`ExecutionSchemeModal.tsx`、`PipelineModal.tsx`、`PipelineConfig.tsx`、`types.ts` |
