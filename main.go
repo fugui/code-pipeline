@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"embed"
+	"flag"
 	"log"
+	"os"
 
 	commonAudit "code-common/backend/audit"
 	commonAuth "code-common/backend/auth"
 	commonServer "code-common/backend/server"
+	commonVersion "code-common/backend/version"
 	"code-pipeline/database"
 	"code-pipeline/handlers"
 	"code-pipeline/models"
@@ -20,7 +23,15 @@ import (
 var frontendFS embed.FS
 
 func main() {
-	log.Println("[Server] Initializing code-pipeline...")
+	showVersion := flag.Bool("version", false, "显示版本信息并退出")
+	flag.Parse()
+
+	if *showVersion {
+		commonVersion.PrintCLI("code-pipeline")
+		os.Exit(0)
+	}
+
+	commonVersion.LogStartup("Code-Pipeline", "启动微前端业务子服务")
 
 	// 1. 加载配置文件
 	if err := models.LoadConfig("config.yaml"); err != nil {
