@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   AlertTriangle,
+  ArrowDownAZ,
+  ArrowDownWideNarrow,
   CheckCircle2,
   Filter,
   FolderGit2,
@@ -33,6 +35,11 @@ interface ManagedBranchHealthProps {
 }
 
 type BranchStatusFilter = 'all' | 'unmerged_stale' | 'merged_stale' | 'active'
+type RepoSortMode = 'stale_desc' | 'name_asc'
+
+function getRepoStaleCount(repo: ManagedRepository): number {
+  return (repo.stale_unmerged_count || 0) + (repo.stale_merged_count || 0)
+}
 
 function normalizeBranchStatus(status: string): 'unmerged_stale' | 'merged_stale' | 'active' {
   if (status === 'merged_stale' || status === 'stale_merged') return 'merged_stale'
@@ -53,7 +60,8 @@ export const ManagedBranchHealth: React.FC<ManagedBranchHealthProps> = ({
   const [repos, setRepos] = useState<ManagedRepository[]>([])
   const [loading, setLoading] = useState(false)
   const [repoSearchQuery, setRepoSearchQuery] = useState('')
-  const [onlyStaleRepos, setOnlyStaleRepos] = useState(false)
+  const [onlyStaleRepos, setOnlyStaleRepos] = useState(true)
+  const [repoSortMode, setRepoSortMode] = useState<RepoSortMode>('stale_desc')
 
   // 当前选中仓库及分支审计明细
   const [activeRepoID, setActiveRepoID] = useState<number | null>(null)
@@ -70,7 +78,6 @@ export const ManagedBranchHealth: React.FC<ManagedBranchHealthProps> = ({
       const data = await listManagedRepos({ include_hidden: false }, { apiBase, token })
       const list = Array.isArray(data) ? data : []
       setRepos(list)
-      setActiveRepoID(prev => (prev && list.some(r => r.id === prev) ? prev : (list[0]?.id ?? null)))
     } catch (err) {
       console.error('Failed to fetch repos:', err)
       showToast(getErrorMessage(err, '获取被管代码仓列表失败'), 'error')
@@ -100,19 +107,18 @@ export const ManagedBranchHealth: React.FC<ManagedBranchHealthProps> = ({
   }, [fetchRepos])
 
   useEffect(() => {
+    setSelectedBranchNames([])
+    setBranchStatusFilter('all')
+    setBranchSearchQuery('')
     if (activeRepoID) {
       fetchBranchAudit(activeRepoID)
     } else {
       setBranches([])
-      setSelectedBranchNames([])
     }
   }, [activeRepoID, fetchBranchAudit])
 
   const handleSelectRepo = useCallback((repoID: number) => {
     setActiveRepoID(repoID)
-    setSelectedBranchNames([])
-    setBranchStatusFilter('all')
-    setBranchSearchQuery('')
   }, [])
 
   const handleNotifyOwner = async (repoID: number) => {
@@ -158,17 +164,37 @@ export const ManagedBranchHealth: React.FC<ManagedBranchHealthProps> = ({
     setBranchSearchQuery('')
   }, [])
 
+  const staleRepoCount = useMemo(
+    () => repos.filter(repo => getRepoStaleCount(repo) > 0).length,
+    [repos],
+  )
+
   const filteredRepos = useMemo(() => {
     const query = repoSearchQuery.trim().toLowerCase()
-    return repos.filter(repo => {
-      const totalStale = (repo.stale_unmerged_count || 0) + (repo.stale_merged_count || 0)
-      if (onlyStaleRepos && totalStale === 0) return false
+    const matched = repos.filter(repo => {
+      if (onlyStaleRepos && getRepoStaleCount(repo) === 0) return false
       if (!query) return true
       const nameMatch = repo.name.toLowerCase().includes(query)
       const pathMatch = (repo.group?.full_path || '').toLowerCase().includes(query)
       return nameMatch || pathMatch
     })
-  }, [repos, repoSearchQuery, onlyStaleRepos])
+    return [...matched].sort((a, b) => {
+      if (repoSortMode === 'stale_desc') {
+        const diff = getRepoStaleCount(b) - getRepoStaleCount(a)
+        if (diff !== 0) return diff
+      }
+      return a.name.localeCompare(b.name, 'zh-CN')
+    })
+  }, [repos, repoSearchQuery, onlyStaleRepos, repoSortMode])
+
+  useEffect(() => {
+    setActiveRepoID(prev => {
+      if (prev && filteredRepos.some(r => r.id === prev)) {
+        return prev
+      }
+      return filteredRepos[0]?.id ?? null
+    })
+  }, [filteredRepos])
 
   const branchStats = useMemo(() => {
     const stats = {
@@ -221,9 +247,17 @@ export const ManagedBranchHealth: React.FC<ManagedBranchHealthProps> = ({
   }
 
   const selectedRepo = useMemo(
-    () => repos.find(r => r.id === activeRepoID) ?? null,
-    [repos, activeRepoID],
+    () => filteredRepos.find(r => r.id === activeRepoID) ?? null,
+    [filteredRepos, activeRepoID],
   )
+
+  const isAllReposHealthy =
+    onlyStaleRepos && !repoSearchQuery.trim() && repos.length > 0 && staleRepoCount === 0
+
+  const handleResetRepoFilters = useCallback(() => {
+    setRepoSearchQuery('')
+    setOnlyStaleRepos(false)
+  }, [])
 
   const filterChips: Array<{
     key: BranchStatusFilter
@@ -258,9 +292,44 @@ export const ManagedBranchHealth: React.FC<ManagedBranchHealthProps> = ({
         <div className="flex-between code-branch-health-sidebar-header">
           <div className="code-branch-health-sidebar-heading">
             <h3 className="code-branch-health-sidebar-title">被管代码仓</h3>
-            <span className="code-branch-health-sidebar-count">{repos.length}</span>
+            <span
+              className="code-branch-health-sidebar-count"
+              title={
+                onlyStaleRepos || repoSearchQuery.trim()
+                  ? `当前显示 ${filteredRepos.length} 个，共 ${repos.length} 个被管代码仓`
+                  : `共 ${repos.length} 个被管代码仓`
+              }
+            >
+              {onlyStaleRepos || repoSearchQuery.trim()
+                ? `${filteredRepos.length}/${repos.length}`
+                : repos.length}
+            </span>
           </div>
           <div className="flex-center gap-xs">
+            <button
+              type="button"
+              onClick={() =>
+                setRepoSortMode(prev => (prev === 'stale_desc' ? 'name_asc' : 'stale_desc'))
+              }
+              className={`code-branch-health-icon-toggle${repoSortMode === 'stale_desc' ? ' code-branch-health-icon-toggle--active' : ''}`}
+              aria-pressed={repoSortMode === 'stale_desc'}
+              aria-label={
+                repoSortMode === 'stale_desc'
+                  ? '当前按待处理数量倒序，点击切换为按名称字母序'
+                  : '当前按名称字母序，点击切换为按待处理数量倒序'
+              }
+              title={
+                repoSortMode === 'stale_desc'
+                  ? '当前：按待处理数量倒序，点击切换为按名称字母序'
+                  : '当前：按名称字母序，点击切换为按待处理数量倒序'
+              }
+            >
+              {repoSortMode === 'stale_desc' ? (
+                <ArrowDownWideNarrow size={13} />
+              ) : (
+                <ArrowDownAZ size={13} />
+              )}
+            </button>
             <button
               type="button"
               onClick={() => setOnlyStaleRepos(prev => !prev)}
@@ -314,13 +383,14 @@ export const ManagedBranchHealth: React.FC<ManagedBranchHealthProps> = ({
             <div className="code-branch-health-sidebar-empty">
               {repos.length === 0
                 ? '暂无被管代码仓，请先前往「代码仓大盘」引入分组或同步仓库'
-                : '未找到符合筛选条件的代码仓'}
+                : isAllReposHealthy
+                  ? '所有代码仓分支状态良好，暂无待清理仓库'
+                  : '未找到符合筛选条件的代码仓'}
             </div>
           ) : (
             filteredRepos.map(repo => {
               const isActive = repo.id === activeRepoID
-              const totalStale =
-                (repo.stale_unmerged_count || 0) + (repo.stale_merged_count || 0)
+              const totalStale = getRepoStaleCount(repo)
               return (
                 <button
                   type="button"
@@ -565,6 +635,40 @@ export const ManagedBranchHealth: React.FC<ManagedBranchHealthProps> = ({
                           className="btn btn-primary btn-small"
                         >
                           <FolderGit2 size={13} /> 前往代码仓大盘
+                        </button>
+                      }
+                    />
+                  ) : isAllReposHealthy ? (
+                    <EmptyState
+                      inTable
+                      colSpan={tableColCount}
+                      type="success"
+                      title="全仓分支状态健康"
+                      description={`共监测 ${repos.length} 个被管代码仓，当前均无僵尸未合并或已合并待清理分支`}
+                      action={
+                        <button
+                          type="button"
+                          onClick={() => setOnlyStaleRepos(false)}
+                          className="btn btn-secondary btn-small"
+                        >
+                          查看全部代码仓 ({repos.length})
+                        </button>
+                      }
+                    />
+                  ) : filteredRepos.length === 0 ? (
+                    <EmptyState
+                      inTable
+                      colSpan={tableColCount}
+                      type="search"
+                      title="未找到匹配的代码仓"
+                      description="当前搜索或筛选条件下没有符合要求的代码仓"
+                      action={
+                        <button
+                          type="button"
+                          onClick={handleResetRepoFilters}
+                          className="btn btn-secondary btn-small"
+                        >
+                          <RotateCcw size={13} /> 清空代码仓筛选
                         </button>
                       }
                     />
