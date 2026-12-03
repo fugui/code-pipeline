@@ -44,7 +44,8 @@ docs/
 │   ├── 02-backend-three-layer-di-refactoring.md                  # ADR-02：后端三层 DI 重构与零接口破坏兼容边界
 │   └── 03-frontend-de-monolith-and-vanilla-css.md                # ADR-03：前端巨石拆解、React Router 化与 100% Vanilla CSS 治理
 ├── 06-ops/                                                       # 运维、验证与发布指南
-│   └── 01-verification-and-deployment-guide.md                   # TEST_DB_DSN 隔离验证、静态扫描门禁与现网灰度回滚指南
+│   ├── 01-verification-and-deployment-guide.md                   # TEST_DB_DSN 隔离验证、静态扫描门禁与现网灰度回滚指南
+│   └── 02-repo-compliance-operation-guide.md                     # 代码仓合规治理与一键合格全角色操作指南
 └── 07-references/                                                # 外部平台接口参考样本
     └── codehub/
         └── list_member.json                                      # CodeHub 成员列表接口参考响应
@@ -67,6 +68,7 @@ docs/
 | **核对现网 CodeHub 信息采集清单** | [05-repo-compliance-and-remediation-api.md](./03-api/05-repo-compliance-and-remediation-api.md) |
 | **查看合规检查与一键合格 TDD 任务卡** | [09-repo-compliance-and-remediation-tasks.md](./04-tasks/09-repo-compliance-and-remediation-tasks.md) |
 | **运行隔离库测试与全量静态检查** | [01-verification-and-deployment-guide.md](./06-ops/01-verification-and-deployment-guide.md) |
+| **查阅代码仓合规治理与一键合格操作指南** | [02-repo-compliance-operation-guide.md](./06-ops/02-repo-compliance-operation-guide.md) |
 
 ---
 
