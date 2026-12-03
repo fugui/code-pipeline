@@ -1,0 +1,75 @@
+# ==============================================================================
+# GitLab 本地协议转换代理配置示例
+# 使用方式：复制为 config.yaml 并填入真实 PAT（config.yaml 已被 .gitignore 忽略）
+# ==============================================================================
+
+# 本地监听地址
+listen_addr: ":9080"
+
+# 上游 GitLab API v4 基地址（公网 gitlab.com 或自建 GitLab 实例）
+upstream_base_url: "https://gitlab.com/api/v4"
+
+# GitLab Personal Access Token（至少勾选 api 权限；也可通过环境变量 GITLAB_PROXY_TOKEN 注入）
+gitlab_token: "glpat-YOUR_GITLAB_TOKEN_HERE"
+
+# 单次上游/下游 HTTP 请求超时时间
+timeout: 30s
+
+# 建仓时自动追加 initialize_with_readme=true，确保默认分支立即可用（便于随后创建分支/保护分支）
+init_repo_with_readme: true
+
+# 当注册的 Webhook 回调地址为内网/回环 IP 时，在本地内存模拟存储并合并返回
+# （避免 gitlab.com 因拒绝内网回调地址而返回 422）
+mock_local_webhooks: true
+
+# 本地 /_debug/trigger-mr-webhook 调试接口推送 Webhook 的目标地址
+webhook_target_url: "http://127.0.0.1:8082/api/webhook"
+
+# 在成员列表中自动标记为 Committer 的 GitLab 用户名（不区分大小写）
+mock_committers:
+  - "your_gitlab_username"
+
+# 为 GitLab 仓库详情补充的企业内网合规扩展默认字段
+mock_repo_defaults:
+  is_kia: false
+  security: "private"
+  network_type: "internal"
+  main_repository_language: "Go"
+
+# 模拟企业版 MR 审批设置（响应 GET /projects/{id}/merge_requests/settings）
+mock_mr_setting:
+  merge_request_setting:
+    id: 1
+    disable_merge_by_self: true
+    can_force_merge: false
+    reset_approvals_on_push: true
+    reset_reviewers_on_push: false
+    review_mode: "approval"
+    approval_required_reviewers: 1
+    approval_required_approvers: 1
+    only_committer_can_approve: true
+    committer_must_cast_two_votes: false
+    only_allow_merge_if_vote_bigger_than: 1
+    must_pass_quality_gate: true
+    mr_codecheck: true
+    forced_rebuild_pipeline_before_merge: true
+    source_branch_pipeline_must_succeeds: true
+    newest_premerge_pipeline_must_succeeds: true
+    must_relate_issue: false
+    need_all_issues_check_passed: false
+    delete_source_branch_when_merged: true
+    auto_squash_merge: false
+    forbidden_guest_create_mr: true
+    close_issue_when_mr_merged: false
+    evaluation_merge_gate: true
+  only_allow_merge_if_all_discussions_are_resolved: true
+  only_allow_merge_if_pipeline_succeeds: true
+  merge_method: "merge"
+  only_allow_merge_if_vote_bigger_than: 1
+
+# 可选：按 GitLab 项目 ID 覆盖 MR 审批设置，方便构造不合规测试仓
+# mock_mr_setting_overrides:
+#   "12345678":
+#     merge_request_setting:
+#       disable_merge_by_self: false
+#       can_force_merge: true

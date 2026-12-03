@@ -12,7 +12,7 @@ COMMON_SRCS     := $(shell find $(COMMON_DIR) -type f 2>/dev/null)
 FRONTEND_SRCS   := $(shell find $(FRONTEND_DIR) -type f -not -path "*/node_modules/*" -not -path "*/dist/*" 2>/dev/null) $(COMMON_SRCS)
 BACKEND_SRCS    := $(shell find . -type f \( -name "*.go" -o -name "go.mod" -o -name "go.sum" \) -not -path "*/$(FRONTEND_DIR)/*" -not -path "*/.git/*")
 
-.PHONY: all install build frontend backend dev clean lint preview run test
+.PHONY: all install build frontend backend dev clean lint preview run test gitlab-proxy
 
 # 默认运行目标
 all: build
@@ -42,6 +42,11 @@ backend: $(BINARY)
 $(BINARY): $(BACKEND_SRCS) $(DIST_DIR)
 	@echo "Building Go backend..."
 	go build -ldflags "$(VERSION_LDFLAGS)" -o $(BINARY)
+
+# 编译 GitLab 本地转换代理
+gitlab-proxy:
+	@echo "Building gitlab-proxy..."
+	go build -o gitlab-proxy/gitlab-proxy ./gitlab-proxy
 
 # 快捷启动命令
 run: build
@@ -84,4 +89,4 @@ test:
 # 清理构建产物
 clean:
 	@echo "Cleaning build artifacts..."
-	rm -rf $(DIST_DIR) $(BINARY)
+	rm -rf $(DIST_DIR) $(BINARY) gitlab-proxy/gitlab-proxy

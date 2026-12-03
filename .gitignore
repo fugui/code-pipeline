@@ -37,3 +37,7 @@ frontend/vite.config.d.ts
 # Lock files (banned by workspace AGENTS.md)
 package-lock.json
 frontend/package-lock.json
+
+# GitLab local proxy build & local config (contains PAT)
+/gitlab-proxy/gitlab-proxy
+/gitlab-proxy/config.yaml
