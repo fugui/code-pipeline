@@ -129,6 +129,7 @@ pipeline_system:
     {
       "merge_requests_enabled": true
     }
+  merge_gate_callback_url: "http://192.168.56.18:8082/api/merge-gate"         # 本平台 Merge Gate 回调根前缀（CodeHub 启用时自动探活 {url}/verify）
 
 codehub:
   base_url: "http://192.168.56.18:9080/api/v1"                         # 远程 Git 平台接口的默认 BaseURL，用于建仓、保护分支以及成员ACL下发 (支持在 base_url 中自定义 API 前缀)
@@ -165,6 +166,10 @@ codehub:
       "principal_id": "{PRINCIPAL_ID}",
       "access_level": {ACCESS_LEVEL}
     }
+  storage_size_unit: "mb"                                              # statistics.storage_size 单位（现网为 "mb"，直连原生 GitLab 可设 "bytes"）
+  protect_push_levels: ""                                              # 默认保护分支允许直推的角色等级（"" 禁止直推）
+  protect_merge_levels: "35,40,50"                                     # 默认保护分支允许合入的角色等级（30=Dev,35=Committer,40=Maintainer,50=Owner）
+  service_account_name: ""                                             # 仅用于 403 CH.00401008 无写权限时提示管理员加权的平台服务账号名（不含密钥）
 
 star_smart_sheet:
   query_url: "https://star.sicarrier.com/smartSheet/services/api/dynamic/businessapi/querybusinesslist/{PAGE_SIZE}/{PAGE_NUMBER}"  # Star smartSheet 查询 API，支持 {PAGE_SIZE}/{PAGE_NUMBER} 占位符
@@ -178,3 +183,10 @@ bench_sync:
   base_url: "http://127.0.0.1:8000"                                    # code-bench 后端基地址；留空时跳过推送（兼容独立部署）
   timeout: 10s                                                         # 单次内部 HTTP 请求超时时间
   retry_count: 2                                                       # 网络抖动或 5xx 时的最大重试次数
+
+# ── 代码仓合规巡检与快照保留配置 ──
+compliance:
+  audit_concurrency: 10                                                # 全量合规巡检并发 Worker 数上限
+  snapshot_retention_days: 90                                          # 合规报告按日历史快照保留天数
+  scheduler_enabled: false                                             # 是否启用每日定时分支与合规巡检调度器
+  schedule_time: "02:00"                                               # 每日定时巡检触发时间 (HH:MM)

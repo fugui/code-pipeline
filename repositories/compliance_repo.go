@@ -2,11 +2,24 @@ package repositories
 
 import (
 	"context"
+	"errors"
+	"strings"
+	"time"
 
 	"code-pipeline/models"
 
 	"gorm.io/gorm"
 )
+
+// ComplianceReportListFilter 定义全域合规台账分页查询筛选条件
+type ComplianceReportListFilter struct {
+	Grade        string
+	FailedKey    string
+	DepartmentID *uint
+	SubsystemID  *uint
+	Page         int
+	PageSize     int
+}
 
 // ComplianceDashboardCounts 定义合规大盘聚合统计数据
 type ComplianceDashboardCounts struct {
@@ -40,6 +53,8 @@ type ComplianceRepository interface {
 	ReplaceRepoReport(ctx context.Context, repoID uint, report *models.RepoComplianceReport) error
 	DeleteReportsByRepoIDs(ctx context.Context, repoIDs []uint) error
 	FindLatestReportByRepoID(ctx context.Context, repoID uint) (*models.RepoComplianceReport, error)
+	ListLatestReports(ctx context.Context, filter ComplianceReportListFilter) ([]models.RepoComplianceReport, int64, error)
+	ListHistoryByRepoID(ctx context.Context, repoID uint, days int) ([]models.RepoComplianceReport, error)
 	GetComplianceDashboardStats(ctx context.Context) (ComplianceDashboardCounts, error)
 	ListComplianceBottom5(ctx context.Context) ([]ComplianceBottomItem, error)
 }
@@ -107,11 +122,58 @@ func (r *GormComplianceRepository) DeleteBaseline(ctx context.Context, id uint) 
 }
 
 func (r *GormComplianceRepository) ReplaceRepoReport(ctx context.Context, repoID uint, report *models.RepoComplianceReport) error {
-	db := r.db.WithContext(ctx)
-	if err := db.Where("managed_repository_id = ?", repoID).Delete(&models.RepoComplianceReport{}).Error; err != nil {
-		return err
+	if report == nil {
+		return errors.New("compliance report cannot be nil")
 	}
-	return db.Create(report).Error
+	now := time.Now()
+	if report.AuditedAt.IsZero() {
+		report.AuditedAt = now
+	}
+	if report.CreatedAt.IsZero() {
+		report.CreatedAt = report.AuditedAt
+	}
+	if strings.TrimSpace(report.SnapshotDate) == "" {
+		report.SnapshotDate = report.AuditedAt.Format("2006-01-02")
+	}
+	report.ManagedRepositoryID = repoID
+	report.IsLatest = true
+
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&models.RepoComplianceReport{}).
+			Where("managed_repository_id = ? AND is_latest = ?", repoID, true).
+			Update("is_latest", false).Error; err != nil {
+			return err
+		}
+
+		var existing models.RepoComplianceReport
+		err := tx.Where("managed_repository_id = ? AND snapshot_date = ?", repoID, report.SnapshotDate).
+			Order("id DESC").
+			First(&existing).Error
+		if err == nil {
+			report.ID = existing.ID
+			return tx.Model(&models.RepoComplianceReport{}).
+				Where("id = ?", existing.ID).
+				Updates(map[string]interface{}{
+					"baseline_id":     report.BaselineID,
+					"score":           report.Score,
+					"grade":           report.Grade,
+					"total_checks":    report.TotalChecks,
+					"passed_checks":   report.PassedChecks,
+					"failed_checks":   report.FailedChecks,
+					"unknown_checks":  report.UnknownChecks,
+					"exempted_checks": report.ExemptedChecks,
+					"is_latest":       true,
+					"snapshot_date":   report.SnapshotDate,
+					"details":         string(report.Details),
+					"audited_at":      report.AuditedAt,
+				}).Error
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+
+		return tx.Create(report).Error
+	})
 }
 
 func (r *GormComplianceRepository) DeleteReportsByRepoIDs(ctx context.Context, repoIDs []uint) error {
@@ -124,34 +186,117 @@ func (r *GormComplianceRepository) DeleteReportsByRepoIDs(ctx context.Context, r
 func (r *GormComplianceRepository) FindLatestReportByRepoID(ctx context.Context, repoID uint) (*models.RepoComplianceReport, error) {
 	var report models.RepoComplianceReport
 	if err := r.db.WithContext(ctx).
-		Where("managed_repository_id = ?", repoID).
+		Where("managed_repository_id = ? AND is_latest = ?", repoID, true).
 		Preload("Baseline").
-		Order("audited_at DESC").
+		Order("audited_at DESC, id DESC").
 		First(&report).Error; err != nil {
 		return nil, mapNotFound(err)
 	}
 	return &report, nil
 }
 
+func (r *GormComplianceRepository) ListLatestReports(ctx context.Context, filter ComplianceReportListFilter) ([]models.RepoComplianceReport, int64, error) {
+	page := filter.Page
+	if page <= 0 {
+		page = 1
+	}
+	pageSize := filter.PageSize
+	if pageSize <= 0 {
+		pageSize = 25
+	}
+	if pageSize > 100 {
+		pageSize = 100
+	}
+
+	query := r.db.WithContext(ctx).
+		Model(&models.RepoComplianceReport{}).
+		Joins("JOIN managed_repositories ON managed_repositories.id = repo_compliance_reports.managed_repository_id").
+		Where("repo_compliance_reports.is_latest = ? AND managed_repositories.is_hidden = ?", true, false)
+
+	if grade := strings.TrimSpace(strings.ToUpper(filter.Grade)); grade != "" {
+		query = query.Where("repo_compliance_reports.grade = ?", grade)
+	}
+	if filter.DepartmentID != nil && *filter.DepartmentID > 0 {
+		query = query.Where("managed_repositories.department_id = ?", *filter.DepartmentID)
+	}
+	if filter.SubsystemID != nil && *filter.SubsystemID > 0 {
+		query = query.Where("managed_repositories.subsystem_id = ?", *filter.SubsystemID)
+	}
+	if failedKey := strings.TrimSpace(filter.FailedKey); failedKey != "" {
+		query = query.Where(
+			`EXISTS (
+				SELECT 1 FROM jsonb_array_elements(
+					CASE
+						WHEN left(ltrim(COALESCE(repo_compliance_reports.details::text, '')), 1) = '['
+						THEN repo_compliance_reports.details::jsonb
+						ELSE '[]'::jsonb
+					END
+				) AS elem
+				WHERE elem->>'check_key' = ?
+				  AND (elem->>'status' = 'failed' OR (COALESCE(elem->>'status', '') = '' AND LOWER(COALESCE(elem->>'passed', 'true')) = 'false'))
+			)`,
+			failedKey,
+		)
+	}
+
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+
+	var items []models.RepoComplianceReport
+	if err := query.
+		Preload("Repo").
+		Preload("Baseline").
+		Order("repo_compliance_reports.score ASC, repo_compliance_reports.audited_at DESC, repo_compliance_reports.id DESC").
+		Offset((page - 1) * pageSize).
+		Limit(pageSize).
+		Find(&items).Error; err != nil {
+		return nil, 0, err
+	}
+	return items, total, nil
+}
+
+func (r *GormComplianceRepository) ListHistoryByRepoID(ctx context.Context, repoID uint, days int) ([]models.RepoComplianceReport, error) {
+	if days <= 0 {
+		days = 90
+	}
+	if days > 365 {
+		days = 365
+	}
+	cutoff := time.Now().AddDate(0, 0, -days)
+	cutoffDate := cutoff.Format("2006-01-02")
+
+	var items []models.RepoComplianceReport
+	if err := r.db.WithContext(ctx).
+		Where("managed_repository_id = ? AND ((snapshot_date <> '' AND snapshot_date >= ?) OR (snapshot_date = '' AND audited_at >= ?))",
+			repoID, cutoffDate, cutoff).
+		Order("snapshot_date ASC, audited_at ASC").
+		Find(&items).Error; err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 func (r *GormComplianceRepository) GetComplianceDashboardStats(ctx context.Context) (ComplianceDashboardCounts, error) {
 	db := r.db.WithContext(ctx)
 	var out ComplianceDashboardCounts
-	if err := db.Model(&models.RepoComplianceReport{}).Count(&out.TotalReports).Error; err != nil {
+	if err := db.Model(&models.RepoComplianceReport{}).Where("is_latest = ?", true).Count(&out.TotalReports).Error; err != nil {
 		return out, err
 	}
-	if err := db.Model(&models.RepoComplianceReport{}).Where("grade = 'A'").Count(&out.GradeA).Error; err != nil {
+	if err := db.Model(&models.RepoComplianceReport{}).Where("is_latest = ? AND grade = 'A'", true).Count(&out.GradeA).Error; err != nil {
 		return out, err
 	}
-	if err := db.Model(&models.RepoComplianceReport{}).Where("grade = 'B'").Count(&out.GradeB).Error; err != nil {
+	if err := db.Model(&models.RepoComplianceReport{}).Where("is_latest = ? AND grade = 'B'", true).Count(&out.GradeB).Error; err != nil {
 		return out, err
 	}
-	if err := db.Model(&models.RepoComplianceReport{}).Where("grade = 'C'").Count(&out.GradeC).Error; err != nil {
+	if err := db.Model(&models.RepoComplianceReport{}).Where("is_latest = ? AND grade = 'C'", true).Count(&out.GradeC).Error; err != nil {
 		return out, err
 	}
-	if err := db.Model(&models.RepoComplianceReport{}).Where("grade = 'D'").Count(&out.GradeD).Error; err != nil {
+	if err := db.Model(&models.RepoComplianceReport{}).Where("is_latest = ? AND grade = 'D'", true).Count(&out.GradeD).Error; err != nil {
 		return out, err
 	}
-	if err := db.Model(&models.RepoComplianceReport{}).Select("COALESCE(AVG(score), 0)").Scan(&out.AvgScore).Error; err != nil {
+	if err := db.Model(&models.RepoComplianceReport{}).Where("is_latest = ?", true).Select("COALESCE(AVG(score), 0)").Scan(&out.AvgScore).Error; err != nil {
 		return out, err
 	}
 	return out, nil
@@ -163,7 +308,7 @@ func (r *GormComplianceRepository) ListComplianceBottom5(ctx context.Context) ([
 		Table("repo_compliance_reports").
 		Select("repo_compliance_reports.managed_repository_id as repo_id, managed_repositories.name as repo_name, repo_compliance_reports.score, repo_compliance_reports.grade").
 		Joins("JOIN managed_repositories ON managed_repositories.id = repo_compliance_reports.managed_repository_id").
-		Where("managed_repositories.is_active = ? AND managed_repositories.is_archived = ?", true, false).
+		Where("repo_compliance_reports.is_latest = ? AND managed_repositories.is_active = ? AND managed_repositories.is_archived = ?", true, true, false).
 		Order("repo_compliance_reports.score ASC").
 		Limit(5).
 		Scan(&items).Error; err != nil {

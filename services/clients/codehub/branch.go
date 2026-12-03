@@ -6,10 +6,104 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"code-pipeline/utils"
 )
+
+// RemoteProtectedBranchUser 保护分支指定推/合人员摘要
+type RemoteProtectedBranchUser struct {
+	ID       uint   `json:"id"`
+	Username string `json:"username"`
+	Name     string `json:"name"`
+	NameCn   string `json:"name_cn"`
+}
+
+// RemoteProtectedBranchAction CodeHub 保护分支动作权限描述
+type RemoteProtectedBranchAction struct {
+	Action      string `json:"action"`
+	AccessLevel int    `json:"access_level"`
+}
+
+// RemoteProtectedBranch 远程保护分支规则详情（对齐 CodeHub api/v4 布尔组与指定名单）
+type RemoteProtectedBranch struct {
+	ID                 uint                          `json:"id"`
+	Name               string                        `json:"name"`
+	DevelopersCanPush  bool                          `json:"developers_can_push"`
+	DevelopersCanMerge bool                          `json:"developers_can_merge"`
+	CommitterCanPush   bool                          `json:"committer_can_push"`
+	CommitterCanMerge  bool                          `json:"committer_can_merge"`
+	MasterCanPush      bool                          `json:"master_can_push"`
+	MasterCanMerge     bool                          `json:"master_can_merge"`
+	MaintainerCanPush  bool                          `json:"maintainer_can_push"`
+	MaintainerCanMerge bool                          `json:"maintainer_can_merge"`
+	OwnerCanPush       bool                          `json:"owner_can_push"`
+	OwnerCanMerge      bool                          `json:"owner_can_merge"`
+	NoOneCanPush       bool                          `json:"no_one_can_push"`
+	NoOneCanMerge      bool                          `json:"no_one_can_merge"`
+	PushUsers          []RemoteProtectedBranchUser   `json:"push_users"`
+	MergeUsers         []RemoteProtectedBranchUser   `json:"merge_users"`
+	Actions            []RemoteProtectedBranchAction `json:"actions"`
+}
+
+// HasPushPermission 判断是否允许任何人直推（no_one_can_push==false 或存在直推白名单人员/角色）
+func (b *RemoteProtectedBranch) HasPushPermission() bool {
+	if !b.NoOneCanPush {
+		return true
+	}
+	if len(b.PushUsers) > 0 {
+		return true
+	}
+	return b.DevelopersCanPush || b.CommitterCanPush || b.MasterCanPush || b.MaintainerCanPush || b.OwnerCanPush
+}
+
+// HasMergePermission 判断是否存在合法可合入角色或指定可合入人员
+func (b *RemoteProtectedBranch) HasMergePermission() bool {
+	if !b.NoOneCanMerge {
+		return true
+	}
+	if len(b.MergeUsers) > 0 {
+		return true
+	}
+	return b.DevelopersCanMerge || b.CommitterCanMerge || b.MasterCanMerge || b.MaintainerCanMerge || b.OwnerCanMerge
+}
+
+// IsEmptyRule 判断是否为旧建仓产生的“全员无权空规则”（无人可推且无人可合入）
+func (b *RemoteProtectedBranch) IsEmptyRule() bool {
+	return !b.HasPushPermission() && !b.HasMergePermission()
+}
+
+// PushAllowedSummary 返回允许直推的角色或人员说明，供诊断展示
+func (b *RemoteProtectedBranch) PushAllowedSummary() string {
+	var roles []string
+	if b.DevelopersCanPush {
+		roles = append(roles, "Developer")
+	}
+	if b.CommitterCanPush {
+		roles = append(roles, "Committer")
+	}
+	if b.MasterCanPush {
+		roles = append(roles, "Master")
+	}
+	if b.MaintainerCanPush {
+		roles = append(roles, "Maintainer")
+	}
+	if b.OwnerCanPush {
+		roles = append(roles, "Owner")
+	}
+	for _, u := range b.PushUsers {
+		if u.Username != "" {
+			roles = append(roles, u.Username)
+		} else if u.Name != "" {
+			roles = append(roles, u.Name)
+		}
+	}
+	if len(roles) == 0 && !b.NoOneCanPush {
+		return "no_one_can_push=false"
+	}
+	return strings.Join(roles, ", ")
+}
 
 // RemoteBranchDetail 用于分支大盘审计的分支详情
 type RemoteBranchDetail struct {
@@ -86,6 +180,44 @@ func (c *HTTPClient) ConfigureBranchProtection(ctx context.Context, projectID, b
 		return fmt.Errorf("failed to configure branch protection: %w", err)
 	}
 	return nil
+}
+
+// GetRemoteProtectedBranches 查询代码仓全部保护分支规则
+func (c *HTTPClient) GetRemoteProtectedBranches(ctx context.Context, projectID string) ([]RemoteProtectedBranch, error) {
+	baseURL, err := c.baseURL()
+	if err != nil {
+		return nil, err
+	}
+	apiURL := fmt.Sprintf("%s/projects/%s/protected_branches", baseURL, projectID)
+
+	body, err := c.sendRequest(ctx, "GET", apiURL, nil, utils.HTTPOptions{
+		Headers: c.buildHeaders(false, nil),
+	}, []int{http.StatusOK}, "GetRemoteProtectedBranches")
+	if err != nil {
+		return nil, err
+	}
+
+	var wrappedCodeHub struct {
+		Total             int                     `json:"total"`
+		ProtectedBranches []RemoteProtectedBranch `json:"protected_branches"`
+	}
+	if err := json.Unmarshal(body, &wrappedCodeHub); err == nil && wrappedCodeHub.ProtectedBranches != nil {
+		return wrappedCodeHub.ProtectedBranches, nil
+	}
+
+	var wrappedResult struct {
+		Status string                  `json:"status"`
+		Result []RemoteProtectedBranch `json:"result"`
+	}
+	if err := json.Unmarshal(body, &wrappedResult); err == nil && wrappedResult.Status == "success" {
+		return wrappedResult.Result, nil
+	}
+
+	var list []RemoteProtectedBranch
+	if err := json.Unmarshal(body, &list); err != nil {
+		return nil, fmt.Errorf("failed to parse protected branches JSON: %w", err)
+	}
+	return list, nil
 }
 
 // GetRemoteProjectBranchCount 获取特定代码仓的分支总数

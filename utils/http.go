@@ -21,8 +21,19 @@ var ErrSSOExpired = errors.New("SSO session expired")
 
 // HTTPOptions 定义 HTTP 请求的附加参数
 type HTTPOptions struct {
-	Headers     map[string]string
-	QueryParams map[string]string
+	Headers         map[string]string
+	QueryParams     map[string]string
+	SuppressBodyLog bool
+}
+
+// HTTPStatusError 表示远端返回了非预期 HTTP 状态码的错误，保留状态码与响应体供上层解析业务错误码
+type HTTPStatusError struct {
+	StatusCode int
+	Body       []byte
+}
+
+func (e *HTTPStatusError) Error() string {
+	return fmt.Sprintf("remote API returned status code %d", e.StatusCode)
 }
 
 // LogHTTPErrorDetails 打印详细的 HTTP 错误日志，包括等价的 curl 调试命令及三方返回的原始报文
@@ -87,9 +98,15 @@ func SendHTTPRequest(ctx context.Context, method, rawURL string, payload interfa
 
 // SendHTTPRequestWithClient 支持注入自定义 *http.Client 的统一 HTTP 请求发送函数
 func SendHTTPRequestWithClient(ctx context.Context, client *http.Client, method, rawURL string, payload interface{}, opt HTTPOptions, expectedStatuses []int, contextMsg string) ([]byte, error) {
+	body, _, err := SendHTTPRequestWithMeta(ctx, client, method, rawURL, payload, opt, expectedStatuses, contextMsg)
+	return body, err
+}
+
+// SendHTTPRequestWithMeta 发送 HTTP 请求并返回响应体与响应头
+func SendHTTPRequestWithMeta(ctx context.Context, client *http.Client, method, rawURL string, payload interface{}, opt HTTPOptions, expectedStatuses []int, contextMsg string) ([]byte, http.Header, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse URL %s: %v", rawURL, err)
+		return nil, nil, fmt.Errorf("failed to parse URL %s: %v", rawURL, err)
 	}
 
 	if len(opt.QueryParams) > 0 {
@@ -105,14 +122,14 @@ func SendHTTPRequestWithClient(ctx context.Context, client *http.Client, method,
 		jsonBytes, err := json.Marshal(payload)
 		if err != nil {
 			log.Printf("[%s] Failed to marshal request payload: %v | Raw Payload: %#v\n", contextMsg, err, payload)
-			return nil, fmt.Errorf("failed to marshal request payload: %w", err)
+			return nil, nil, fmt.Errorf("failed to marshal request payload: %w", err)
 		}
 		bodyReader = bytes.NewReader(jsonBytes)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), bodyReader)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create HTTP request: %v", err)
+		return nil, nil, fmt.Errorf("failed to create HTTP request: %v", err)
 	}
 
 	req.Header = make(http.Header)
@@ -141,25 +158,29 @@ func SendHTTPRequestWithClient(ctx context.Context, client *http.Client, method,
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to execute remote request: %v", err)
+		return nil, nil, fmt.Errorf("failed to execute remote request: %v", err)
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read response body: %v", err)
+		return nil, nil, fmt.Errorf("failed to read response body: %v", err)
 	}
 
 	// 检查响应 Header 中是否存在 x-login-url，或 set-cookie: uid/prod_cftk/prod_J_SESSION_ID 为空; 代表 SSO 过期
 	if resp.Header.Get("x-login-url") != "" {
-		LogHTTPErrorDetails(contextMsg+" [SSO Expired: x-login-url detected]", req, resp.StatusCode, body)
-		return nil, ErrSSOExpired
+		if !opt.SuppressBodyLog {
+			LogHTTPErrorDetails(contextMsg+" [SSO Expired: x-login-url detected]", req, resp.StatusCode, body)
+		}
+		return nil, nil, ErrSSOExpired
 	}
 
 	for _, cookie := range resp.Cookies() {
 		if slices.Contains([]string{"uid", "prod_cftk", "prod_J_SESSION_ID"}, cookie.Name) && cookie.Value == "" {
-			LogHTTPErrorDetails(contextMsg+" [SSO Expired: empty auth cookie detected]", req, resp.StatusCode, body)
-			return nil, ErrSSOExpired
+			if !opt.SuppressBodyLog {
+				LogHTTPErrorDetails(contextMsg+" [SSO Expired: empty auth cookie detected]", req, resp.StatusCode, body)
+			}
+			return nil, nil, ErrSSOExpired
 		}
 	}
 
@@ -172,13 +193,15 @@ func SendHTTPRequestWithClient(ctx context.Context, client *http.Client, method,
 	}
 
 	if !isExpected {
-		LogHTTPErrorDetails(contextMsg, req, resp.StatusCode, body)
-		return nil, fmt.Errorf("remote API returned status code %d", resp.StatusCode)
+		if !opt.SuppressBodyLog {
+			LogHTTPErrorDetails(contextMsg, req, resp.StatusCode, body)
+		}
+		return nil, resp.Header.Clone(), &HTTPStatusError{StatusCode: resp.StatusCode, Body: body}
 	}
 
 	// 临时把非 GET 请求打印出来， 调试一下代码
-	if strings.ToUpper(req.Method) != "GET" {
+	if strings.ToUpper(req.Method) != "GET" && !opt.SuppressBodyLog {
 		LogHTTPErrorDetails(contextMsg, req, resp.StatusCode, body)
 	}
-	return body, nil
+	return body, resp.Header.Clone(), nil
 }

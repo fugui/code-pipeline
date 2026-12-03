@@ -79,6 +79,7 @@ type PipelineSystemConfig struct {
 	WebhookCallbackURL        string            `yaml:"webhook_callback_url"` // 托管平台配置的完整 Webhook 回调 URL
 	UpdateRepoSettingsURL     string            `yaml:"update_repo_settings_url"`
 	UpdateRepoSettingsBody    string            `yaml:"update_repo_settings_body"`
+	MergeGateCallbackURL      string            `yaml:"merge_gate_callback_url"`
 }
 
 type CodeHubConfig struct {
@@ -90,6 +91,18 @@ type CodeHubConfig struct {
 	CreateBranchBody        string            `yaml:"create_branch_body"`
 	ConfigureProtectionBody string            `yaml:"configure_protection_body"`
 	ConfigureACLBody        string            `yaml:"configure_acl_body"`
+	StorageSizeUnit         string            `yaml:"storage_size_unit"`
+	ProtectPushLevels       string            `yaml:"protect_push_levels"`
+	ProtectMergeLevels      string            `yaml:"protect_merge_levels"`
+	ServiceAccountName      string            `yaml:"service_account_name"`
+}
+
+// ComplianceConfig 配置合规巡检并发、快照保留周期与定时调度窗口。
+type ComplianceConfig struct {
+	AuditConcurrency      int    `yaml:"audit_concurrency"`
+	SnapshotRetentionDays int    `yaml:"snapshot_retention_days"`
+	SchedulerEnabled      bool   `yaml:"scheduler_enabled"`
+	ScheduleTime          string `yaml:"schedule_time"`
 }
 
 type StarSmartSheetConfig struct {
@@ -108,6 +121,7 @@ type Config struct {
 	CodeHub        CodeHubConfig        `yaml:"codehub"`
 	StarSmartSheet StarSmartSheetConfig `yaml:"star_smart_sheet"`
 	BenchSync      BenchSyncConfig      `yaml:"bench_sync"`
+	Compliance     ComplianceConfig     `yaml:"compliance"`
 }
 
 var AppConfig Config
@@ -219,5 +233,20 @@ func applyDefaults() {
 	}
 	if AppConfig.BenchSync.RetryCount <= 0 {
 		AppConfig.BenchSync.RetryCount = 2
+	}
+	if AppConfig.CodeHub.StorageSizeUnit == "" {
+		AppConfig.CodeHub.StorageSizeUnit = "mb"
+	}
+	if AppConfig.CodeHub.ProtectMergeLevels == "" {
+		AppConfig.CodeHub.ProtectMergeLevels = "35,40,50"
+	}
+	if AppConfig.Compliance.AuditConcurrency <= 0 {
+		AppConfig.Compliance.AuditConcurrency = 10
+	}
+	if AppConfig.Compliance.SnapshotRetentionDays <= 0 {
+		AppConfig.Compliance.SnapshotRetentionDays = 90
+	}
+	if AppConfig.Compliance.ScheduleTime == "" {
+		AppConfig.Compliance.ScheduleTime = "02:00"
 	}
 }

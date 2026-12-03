@@ -1,12 +1,15 @@
 package pipeline
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -969,5 +972,75 @@ func TestResolveOperatorIdentifier(t *testing.T) {
 	}
 	if res := client.ResolveOperatorIdentifier(context.Background()); res != "system" {
 		t.Errorf("expected 'system', got %q", res)
+	}
+}
+
+func TestCheckWebhookRegistered_PaginationAndNoTokenLeak(t *testing.T) {
+	var logBuf bytes.Buffer
+	log.SetOutput(&logBuf)
+	defer log.SetOutput(os.Stderr)
+
+	var requestedPages []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		page := r.URL.Query().Get("page")
+		requestedPages = append(requestedPages, page)
+		if page == "1" {
+			w.Header().Set("x-next-page", "2")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`[{"id":1,"url":"https://other.local/hook","token":"super-secret-token-p1"}]`))
+			return
+		}
+		if page == "2" {
+			w.Header().Set("x-next-page", "")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`[{"id":2,"url":"http://pipeline.local:8082/api/webhook","token":"super-secret-token-p2"}]`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer server.Close()
+
+	cfg := models.PipelineSystemConfig{
+		GetWebhooksURL:     server.URL + "/projects/{REPO_ID}/hooks?page=1",
+		WebhookCallbackURL: "http://pipeline.local:8082/api/webhook",
+	}
+	client := NewHTTPClient(cfg, nil, nil, server.Client())
+
+	registered, err := client.CheckWebhookRegistered(context.Background(), "101", nil)
+	if err != nil {
+		t.Fatalf("CheckWebhookRegistered failed: %v", err)
+	}
+	if !registered {
+		t.Fatalf("expected webhook to be found on page 2")
+	}
+	if strings.Join(requestedPages, ",") != "1,2" {
+		t.Fatalf("expected serial page traversal 1,2, got %v", requestedPages)
+	}
+	if strings.Contains(logBuf.String(), "super-secret-token") {
+		t.Fatalf("webhook secret token must not be leaked to logs")
+	}
+
+	// 验证未配置 WebhookCallbackURL 时返回错误，不误判 true
+	emptyCfgClient := NewHTTPClient(models.PipelineSystemConfig{GetWebhooksURL: server.URL + "/hooks"}, nil, nil, server.Client())
+	if _, err := emptyCfgClient.CheckWebhookRegistered(context.Background(), "101", nil); err == nil {
+		t.Fatal("expected error when webhook_callback_url is empty")
+	}
+
+	// 验证 500 报错时不泄漏响应中的明文 token
+	errServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"token":"super-secret-token-err"}`))
+	}))
+	defer errServer.Close()
+	errClient := NewHTTPClient(models.PipelineSystemConfig{
+		GetWebhooksURL:     errServer.URL + "/hooks",
+		WebhookCallbackURL: "http://pipeline.local:8082/api/webhook",
+	}, nil, nil, errServer.Client())
+	if _, err := errClient.CheckWebhookRegistered(context.Background(), "101", nil); err == nil {
+		t.Fatal("expected error on 500 response")
+	}
+	if strings.Contains(logBuf.String(), "super-secret-token-err") {
+		t.Fatalf("webhook error response secret token must not be leaked to logs")
 	}
 }

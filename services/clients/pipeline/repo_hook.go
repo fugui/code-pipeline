@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 
 	"code-pipeline/models"
@@ -166,35 +168,71 @@ func (c *HTTPClient) GetRepoBranchesRemote(ctx context.Context, repository, auth
 }
 
 // CheckWebhookRegistered 调用代码托管平台 API 检查指定仓库是否已注册指向 code-pipeline 的 Webhook
+// 严格按 x-next-page 串行翻页裸数组并丢弃明文 token（同时禁止响应体日志输出）。
 func (c *HTTPClient) CheckWebhookRegistered(ctx context.Context, projectID string, headers map[string]string) (bool, error) {
-	apiURLStr := c.cfg.GetWebhooksURL
+	apiURLStr := strings.TrimSpace(c.cfg.GetWebhooksURL)
 	if apiURLStr == "" {
 		return false, fmt.Errorf("get_webhooks_url not configured")
+	}
+
+	callbackURL := strings.TrimSpace(c.cfg.WebhookCallbackURL)
+	if callbackURL == "" {
+		return false, fmt.Errorf("webhook_callback_url not configured")
 	}
 
 	apiURLStr = strings.ReplaceAll(apiURLStr, "{REPO_ID}", projectID)
 	apiURLStr = strings.ReplaceAll(apiURLStr, "{PROJECT_ID}", projectID)
 
-	callbackURL := c.cfg.WebhookCallbackURL
-
-	body, err := c.sendRequest(ctx, "GET", apiURLStr, nil, utils.HTTPOptions{
-		Headers: headers,
-	}, []int{http.StatusOK}, "CheckWebhookRegistered")
+	parsedBase, err := url.Parse(apiURLStr)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("invalid get_webhooks_url %q: %w", apiURLStr, err)
 	}
 
-	var responseData []struct {
-		URL string `json:"url"`
-	}
-	if err := json.Unmarshal(body, &responseData); err != nil {
-		return false, fmt.Errorf("failed to parse webhook query response: %v", err)
-	}
+	const (
+		perPage  = 100
+		maxPages = 50
+	)
+	page := 1
 
-	for _, entity := range responseData {
-		if strings.Contains(entity.URL, callbackURL) {
-			return true, nil
+	for i := 0; i < maxPages; i++ {
+		pageURL := *parsedBase
+		q := pageURL.Query()
+		q.Set("page", strconv.Itoa(page))
+		q.Set("per_page", strconv.Itoa(perPage))
+		pageURL.RawQuery = q.Encode()
+
+		body, respHeaders, reqErr := c.sendRequestWithMeta(ctx, "GET", pageURL.String(), nil, utils.HTTPOptions{
+			Headers:         headers,
+			SuppressBodyLog: true,
+		}, []int{http.StatusOK}, "CheckWebhookRegistered")
+		if reqErr != nil {
+			return false, reqErr
 		}
+
+		// 仅解析 id 与 url，明文 token 不做任何绑定与存储
+		var responseData []struct {
+			ID  uint   `json:"id"`
+			URL string `json:"url"`
+		}
+		if err := json.Unmarshal(body, &responseData); err != nil {
+			return false, fmt.Errorf("failed to parse webhook query response: %v", err)
+		}
+
+		for _, entity := range responseData {
+			if strings.Contains(entity.URL, callbackURL) {
+				return true, nil
+			}
+		}
+
+		nextPageStr := strings.TrimSpace(respHeaders.Get("x-next-page"))
+		if nextPageStr == "" {
+			break
+		}
+		nextPage, convErr := strconv.Atoi(nextPageStr)
+		if convErr != nil || nextPage <= page {
+			break
+		}
+		page = nextPage
 	}
 
 	return false, nil

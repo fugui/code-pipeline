@@ -2,10 +2,18 @@ package database
 
 import (
 	commonModels "code-common/backend/models"
+	"code-common/backend/testdb"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
+	"code-pipeline/internal/testutil"
 	"code-pipeline/models"
+
+	"gorm.io/datatypes"
 )
 
 func TestOwnModels_ExcludesSharedTablesAndReusesDepartment(t *testing.T) {
@@ -92,5 +100,152 @@ func TestOwnModels_ExplicitTableNames(t *testing.T) {
 	}
 	if got := repoTabler.TableName(); got != "repositories" {
 		t.Fatalf("Repository TableName() = %q, want %q", got, "repositories")
+	}
+}
+
+func TestRepoComplianceReport_ExtendedColumnsMigration(t *testing.T) {
+	db := testdb.SetupIsolatedDB(t, "pipeline_comp_migrate", testutil.PipelineModels()...)
+	if db == nil {
+		t.Fatal("isolated test db must not be nil")
+	}
+
+	migrator := db.Migrator()
+	for _, col := range []string{"unknown_checks", "exempted_checks", "is_latest", "snapshot_date"} {
+		if !migrator.HasColumn(&models.RepoComplianceReport{}, col) {
+			t.Fatalf("expected repo_compliance_reports to have column %q", col)
+		}
+	}
+
+	now := time.Now().Truncate(time.Second)
+	legacyDetails, _ := json.Marshal([]models.ComplianceCheckResult{
+		{
+			CheckKey:      "has_owner",
+			Dimension:     "ownership",
+			Label:         "有明确负责人",
+			Severity:      "critical",
+			Passed:        true,
+			CurrentValue:  "OwnerID: 1",
+			ExpectedValue: "有明确负责人 (OwnerID > 0)",
+		},
+	})
+	legacyReport := models.RepoComplianceReport{
+		ManagedRepositoryID: 1001,
+		BaselineID:          1,
+		Score:               100,
+		Grade:               "A",
+		TotalChecks:         1,
+		PassedChecks:        1,
+		FailedChecks:        0,
+		Details:             datatypes.JSON(legacyDetails),
+		AuditedAt:           now,
+		CreatedAt:           now,
+	}
+	if err := db.Create(&legacyReport).Error; err != nil {
+		t.Fatalf("failed creating legacy-style compliance report: %v", err)
+	}
+
+	var loadedLegacy models.RepoComplianceReport
+	if err := db.First(&loadedLegacy, legacyReport.ID).Error; err != nil {
+		t.Fatalf("failed loading legacy-style report: %v", err)
+	}
+	if !loadedLegacy.IsLatest {
+		t.Fatalf("expected legacy report default is_latest=true, got false")
+	}
+	if loadedLegacy.UnknownChecks != 0 || loadedLegacy.ExemptedChecks != 0 {
+		t.Fatalf("expected default unknown/exempted checks = 0, got %d/%d", loadedLegacy.UnknownChecks, loadedLegacy.ExemptedChecks)
+	}
+
+	exID := uint(42)
+	fourStateDetails, _ := json.Marshal([]models.ComplianceCheckResult{
+		{
+			CheckKey:        "disable_merge_by_self",
+			Dimension:       "mr_review_security",
+			Label:           "禁止自己合并自己的 MR",
+			Severity:        "critical",
+			Status:          models.ComplianceStatusUnknown,
+			Passed:          false,
+			CurrentValue:    "远端采集失败",
+			ExpectedValue:   "必须开启禁止自审自合 (true)",
+			ErrorReason:     "403 CH.00401008",
+			RemediationType: models.RemediationTypeAuto,
+			RiskLevel:       models.RiskLevelSafe,
+			ExemptionID:     &exID,
+		},
+	})
+	fourStateReport := models.RepoComplianceReport{
+		ManagedRepositoryID: 1002,
+		BaselineID:          1,
+		Score:               0,
+		Grade:               "D",
+		TotalChecks:         1,
+		PassedChecks:        0,
+		FailedChecks:        0,
+		UnknownChecks:       1,
+		ExemptedChecks:      0,
+		IsLatest:            true,
+		SnapshotDate:        "2026-12-03",
+		Details:             datatypes.JSON(fourStateDetails),
+		AuditedAt:           now,
+		CreatedAt:           now,
+	}
+	if err := db.Create(&fourStateReport).Error; err != nil {
+		t.Fatalf("failed creating four-state compliance report: %v", err)
+	}
+
+	var loadedFourState models.RepoComplianceReport
+	if err := db.First(&loadedFourState, fourStateReport.ID).Error; err != nil {
+		t.Fatalf("failed loading four-state report: %v", err)
+	}
+	if loadedFourState.UnknownChecks != 1 || loadedFourState.SnapshotDate != "2026-12-03" {
+		t.Fatalf("unexpected four-state report fields: %+v", loadedFourState)
+	}
+
+	var parsedDetails []models.ComplianceCheckResult
+	if err := json.Unmarshal(loadedFourState.Details, &parsedDetails); err != nil || len(parsedDetails) != 1 {
+		t.Fatalf("failed unmarshaling details: %v", err)
+	}
+	item := parsedDetails[0]
+	if item.Status != models.ComplianceStatusUnknown || item.Passed || item.ErrorReason != "403 CH.00401008" ||
+		item.RemediationType != models.RemediationTypeAuto || item.RiskLevel != models.RiskLevelSafe ||
+		item.ExemptionID == nil || *item.ExemptionID != 42 {
+		t.Fatalf("unexpected unmarshaled ComplianceCheckResult: %+v", item)
+	}
+}
+
+func TestLoadConfig_ComplianceAndCodeHubDefaults(t *testing.T) {
+	oldCfg := models.AppConfig
+	t.Cleanup(func() { models.AppConfig = oldCfg })
+	models.AppConfig = models.Config{}
+
+	exampleData, err := os.ReadFile("../config.yaml.example")
+	if err != nil {
+		t.Fatalf("failed to read config.yaml.example: %v", err)
+	}
+	tmpPath := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(tmpPath, exampleData, 0600); err != nil {
+		t.Fatalf("failed to write temp config: %v", err)
+	}
+
+	if err := models.LoadConfig(tmpPath); err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+
+	if models.AppConfig.CodeHub.StorageSizeUnit != "mb" {
+		t.Errorf("expected CodeHub.StorageSizeUnit='mb', got %q", models.AppConfig.CodeHub.StorageSizeUnit)
+	}
+	if models.AppConfig.CodeHub.ProtectPushLevels != "" {
+		t.Errorf("expected CodeHub.ProtectPushLevels='', got %q", models.AppConfig.CodeHub.ProtectPushLevels)
+	}
+	if models.AppConfig.CodeHub.ProtectMergeLevels != "35,40,50" {
+		t.Errorf("expected CodeHub.ProtectMergeLevels='35,40,50', got %q", models.AppConfig.CodeHub.ProtectMergeLevels)
+	}
+	if models.AppConfig.Compliance.AuditConcurrency != 10 {
+		t.Errorf("expected Compliance.AuditConcurrency=10, got %d", models.AppConfig.Compliance.AuditConcurrency)
+	}
+	if models.AppConfig.Compliance.SnapshotRetentionDays != 90 {
+		t.Errorf("expected Compliance.SnapshotRetentionDays=90, got %d", models.AppConfig.Compliance.SnapshotRetentionDays)
+	}
+	if models.AppConfig.Compliance.ScheduleTime != "02:00" {
+		t.Errorf("expected Compliance.ScheduleTime='02:00', got %q", models.AppConfig.Compliance.ScheduleTime)
 	}
 }

@@ -1,0 +1,296 @@
+package repositories
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"code-common/backend/testdb"
+	"code-pipeline/internal/testutil"
+	"code-pipeline/models"
+
+	"gorm.io/datatypes"
+)
+
+func TestComplianceRepo_DailySnapshotOverwriteAndHistory(t *testing.T) {
+	db := testdb.SetupIsolatedDB(t, "pipeline_comp_repo_snap", testutil.PipelineModels()...)
+	if db == nil {
+		t.Fatal("isolated test db must not be nil")
+	}
+
+	repo := NewGormComplianceRepository(db)
+	ctx := context.Background()
+
+	baseline := models.ComplianceBaseline{
+		Name:      "通用合规基线",
+		IsDefault: true,
+		Rules:     datatypes.JSON(`[]`),
+		GroupIDs:  datatypes.JSON(`[]`),
+	}
+	if err := db.Create(&baseline).Error; err != nil {
+		t.Fatalf("failed seeding baseline: %v", err)
+	}
+
+	mg := models.ManagedGroup{ID: 1, Name: "grp", Path: "grp", FullPath: "grp"}
+	if err := db.Create(&mg).Error; err != nil {
+		t.Fatalf("failed seeding managed group: %v", err)
+	}
+
+	repo1 := models.ManagedRepository{
+		ID:             101,
+		ManagedGroupID: 1,
+		Name:           "repo-alpha",
+		SSHURL:         "git@example.com:grp/repo-alpha.git",
+		IsActive:       true,
+	}
+	repo2 := models.ManagedRepository{
+		ID:             102,
+		ManagedGroupID: 1,
+		Name:           "repo-beta",
+		SSHURL:         "git@example.com:grp/repo-beta.git",
+		IsActive:       true,
+	}
+	if err := db.Create(&repo1).Error; err != nil {
+		t.Fatalf("failed seeding repo1: %v", err)
+	}
+	if err := db.Create(&repo2).Error; err != nil {
+		t.Fatalf("failed seeding repo2: %v", err)
+	}
+
+	now := time.Now().UTC()
+	dayOld := now.AddDate(0, 0, -100)
+	dayYesterday := now.AddDate(0, 0, -1)
+	dayToday := now
+
+	// 1. 超过 90 天的旧快照（-100天）
+	oldReport := &models.RepoComplianceReport{
+		ManagedRepositoryID: 101,
+		BaselineID:          baseline.ID,
+		Score:               40,
+		Grade:               "D",
+		TotalChecks:         1,
+		FailedChecks:        1,
+		SnapshotDate:        dayOld.Format("2006-01-02"),
+		Details:             datatypes.JSON(`[]`),
+		AuditedAt:           dayOld,
+		CreatedAt:           dayOld,
+	}
+	if err := repo.ReplaceRepoReport(ctx, 101, oldReport); err != nil {
+		t.Fatalf("ReplaceRepoReport old failed: %v", err)
+	}
+
+	// 2. 昨日快照（-1天）
+	yesterdayReport := &models.RepoComplianceReport{
+		ManagedRepositoryID: 101,
+		BaselineID:          baseline.ID,
+		Score:               60,
+		Grade:               "C",
+		TotalChecks:         1,
+		FailedChecks:        1,
+		SnapshotDate:        dayYesterday.Format("2006-01-02"),
+		Details:             datatypes.JSON(`[]`),
+		AuditedAt:           dayYesterday,
+		CreatedAt:           dayYesterday,
+	}
+	if err := repo.ReplaceRepoReport(ctx, 101, yesterdayReport); err != nil {
+		t.Fatalf("ReplaceRepoReport yesterday failed: %v", err)
+	}
+
+	// 3. 今日第一次巡检
+	todayFirst := &models.RepoComplianceReport{
+		ManagedRepositoryID: 101,
+		BaselineID:          baseline.ID,
+		Score:               75,
+		Grade:               "B",
+		TotalChecks:         2,
+		PassedChecks:        1,
+		FailedChecks:        0,
+		UnknownChecks:       1,
+		SnapshotDate:        dayToday.Format("2006-01-02"),
+		Details:             datatypes.JSON(`[]`),
+		AuditedAt:           dayToday.Add(-1 * time.Hour),
+		CreatedAt:           dayToday.Add(-1 * time.Hour),
+	}
+	if err := repo.ReplaceRepoReport(ctx, 101, todayFirst); err != nil {
+		t.Fatalf("ReplaceRepoReport today first failed: %v", err)
+	}
+
+	// 4. 今日第二次巡检（同日应覆盖更新，不新增重复行）
+	todaySecond := &models.RepoComplianceReport{
+		ManagedRepositoryID: 101,
+		BaselineID:          baseline.ID,
+		Score:               95,
+		Grade:               "A",
+		TotalChecks:         2,
+		PassedChecks:        2,
+		FailedChecks:        0,
+		UnknownChecks:       0,
+		SnapshotDate:        dayToday.Format("2006-01-02"),
+		Details:             datatypes.JSON(`[]`),
+		AuditedAt:           dayToday,
+		CreatedAt:           dayToday,
+	}
+	if err := repo.ReplaceRepoReport(ctx, 101, todaySecond); err != nil {
+		t.Fatalf("ReplaceRepoReport today second failed: %v", err)
+	}
+
+	// 5. 第二个仓库今日快照
+	repo2Today := &models.RepoComplianceReport{
+		ManagedRepositoryID: 102,
+		BaselineID:          baseline.ID,
+		Score:               50,
+		Grade:               "C",
+		TotalChecks:         1,
+		FailedChecks:        1,
+		SnapshotDate:        dayToday.Format("2006-01-02"),
+		Details:             datatypes.JSON(`[]`),
+		AuditedAt:           dayToday,
+		CreatedAt:           dayToday,
+	}
+	if err := repo.ReplaceRepoReport(ctx, 102, repo2Today); err != nil {
+		t.Fatalf("ReplaceRepoReport repo2 failed: %v", err)
+	}
+
+	// 验证总记录数应为 3（repo1: old + yesterday + today；无重复 today）
+	var repo1Count int64
+	db.Model(&models.RepoComplianceReport{}).Where("managed_repository_id = ?", 101).Count(&repo1Count)
+	if repo1Count != 3 {
+		t.Fatalf("expected 3 snapshot rows for repo 101 (old, yesterday, overwritten today), got %d", repo1Count)
+	}
+
+	var latestCount int64
+	db.Model(&models.RepoComplianceReport{}).Where("managed_repository_id = ? AND is_latest = ?", 101, true).Count(&latestCount)
+	if latestCount != 1 {
+		t.Fatalf("expected exactly 1 is_latest=true row for repo 101, got %d", latestCount)
+	}
+
+	latest, err := repo.FindLatestReportByRepoID(ctx, 101)
+	if err != nil {
+		t.Fatalf("FindLatestReportByRepoID failed: %v", err)
+	}
+	if latest.Score != 95 || latest.Grade != "A" {
+		t.Fatalf("expected latest score=95 grade=A, got score=%d grade=%s", latest.Score, latest.Grade)
+	}
+
+	// 验证大盘聚合统计仅统计 is_latest=true（repo1: 95/A, repo2: 50/C）
+	stats, err := repo.GetComplianceDashboardStats(ctx)
+	if err != nil {
+		t.Fatalf("GetComplianceDashboardStats failed: %v", err)
+	}
+	if stats.TotalReports != 2 || stats.GradeA != 1 || stats.GradeC != 1 || stats.GradeD != 0 {
+		t.Fatalf("dashboard stats polluted by historical snapshots: %+v", stats)
+	}
+
+	bottom5, err := repo.ListComplianceBottom5(ctx)
+	if err != nil {
+		t.Fatalf("ListComplianceBottom5 failed: %v", err)
+	}
+	if len(bottom5) != 2 || bottom5[0].RepoID != 102 || bottom5[1].RepoID != 101 {
+		t.Fatalf("unexpected bottom5 (polluted by history?): %+v", bottom5)
+	}
+
+	// 验证近 90 天历史趋势按日期升序，且过滤掉 100 天前快照
+	history, err := repo.ListHistoryByRepoID(ctx, 101, 90)
+	if err != nil {
+		t.Fatalf("ListHistoryByRepoID failed: %v", err)
+	}
+	if len(history) != 2 {
+		t.Fatalf("expected 2 history snapshots within 90 days, got %d", len(history))
+	}
+	if history[0].SnapshotDate != dayYesterday.Format("2006-01-02") || history[1].SnapshotDate != dayToday.Format("2006-01-02") {
+		t.Fatalf("unexpected history dates order: %s, %s", history[0].SnapshotDate, history[1].SnapshotDate)
+	}
+}
+
+func TestComplianceRepo_ListLatestReportsFilteringAndPagination(t *testing.T) {
+	db := testdb.SetupIsolatedDB(t, "pipeline_comp_repo_list", testutil.PipelineModels()...)
+	if db == nil {
+		t.Fatal("isolated test db must not be nil")
+	}
+
+	repo := NewGormComplianceRepository(db)
+	ctx := context.Background()
+
+	baseline := models.ComplianceBaseline{Name: "默认基线", IsDefault: true, Rules: datatypes.JSON(`[]`), GroupIDs: datatypes.JSON(`[]`)}
+	db.Create(&baseline)
+	mg := models.ManagedGroup{ID: 1, Name: "g", Path: "g", FullPath: "g"}
+	db.Create(&mg)
+
+	dep1, dep2 := uint(11), uint(12)
+	sub1, sub2 := uint(21), uint(22)
+
+	db.Create(&models.ManagedRepository{ID: 201, ManagedGroupID: 1, Name: "r1", SSHURL: "s1", DepartmentID: &dep1, SubsystemID: &sub1, IsActive: true})
+	db.Create(&models.ManagedRepository{ID: 202, ManagedGroupID: 1, Name: "r2", SSHURL: "s2", DepartmentID: &dep1, SubsystemID: &sub2, IsActive: true})
+	db.Create(&models.ManagedRepository{ID: 203, ManagedGroupID: 1, Name: "r3-hidden", SSHURL: "s3", DepartmentID: &dep1, SubsystemID: &sub1, IsActive: true, IsHidden: true})
+	db.Create(&models.ManagedRepository{ID: 204, ManagedGroupID: 1, Name: "r4", SSHURL: "s4", DepartmentID: &dep2, SubsystemID: &sub2, IsActive: true})
+
+	failDetails, _ := json.Marshal([]models.ComplianceCheckResult{
+		{CheckKey: "disable_merge_by_self", Status: models.ComplianceStatusFailed, Passed: false},
+		{CheckKey: "has_owner", Status: models.ComplianceStatusPassed, Passed: true},
+	})
+	passDetails, _ := json.Marshal([]models.ComplianceCheckResult{
+		{CheckKey: "disable_merge_by_self", Status: models.ComplianceStatusPassed, Passed: true},
+	})
+
+	now := time.Now().UTC()
+	// r1 昨日失败，今日改为通过（确保 failed_key 不误匹配昨日快照）
+	_ = repo.ReplaceRepoReport(ctx, 201, &models.RepoComplianceReport{
+		ManagedRepositoryID: 201, BaselineID: baseline.ID, Score: 40, Grade: "D",
+		SnapshotDate: now.AddDate(0, 0, -1).Format("2006-01-02"), Details: datatypes.JSON(failDetails), AuditedAt: now.AddDate(0, 0, -1),
+	})
+	_ = repo.ReplaceRepoReport(ctx, 201, &models.RepoComplianceReport{
+		ManagedRepositoryID: 201, BaselineID: baseline.ID, Score: 95, Grade: "A",
+		SnapshotDate: now.Format("2006-01-02"), Details: datatypes.JSON(passDetails), AuditedAt: now,
+	})
+	_ = repo.ReplaceRepoReport(ctx, 202, &models.RepoComplianceReport{
+		ManagedRepositoryID: 202, BaselineID: baseline.ID, Score: 60, Grade: "C",
+		SnapshotDate: now.Format("2006-01-02"), Details: datatypes.JSON(failDetails), AuditedAt: now,
+	})
+	_ = repo.ReplaceRepoReport(ctx, 203, &models.RepoComplianceReport{
+		ManagedRepositoryID: 203, BaselineID: baseline.ID, Score: 55, Grade: "C",
+		SnapshotDate: now.Format("2006-01-02"), Details: datatypes.JSON(failDetails), AuditedAt: now,
+	})
+	_ = repo.ReplaceRepoReport(ctx, 204, &models.RepoComplianceReport{
+		ManagedRepositoryID: 204, BaselineID: baseline.ID, Score: 65, Grade: "C",
+		SnapshotDate: now.Format("2006-01-02"), Details: datatypes.JSON(failDetails), AuditedAt: now,
+	})
+
+	// 1. 按 grade=C 筛选，应排除 hidden 仓 r3，返回 r2 和 r4
+	items, total, err := repo.ListLatestReports(ctx, ComplianceReportListFilter{Grade: "C", Page: 1, PageSize: 1})
+	if err != nil {
+		t.Fatalf("ListLatestReports grade filter failed: %v", err)
+	}
+	if total != 2 || len(items) != 1 || items[0].ManagedRepositoryID != 202 {
+		t.Fatalf("unexpected paginated grade=C result: total=%d len=%d items=%+v", total, len(items), items)
+	}
+
+	// 2. 按 failed_key=disable_merge_by_self & department_id=11 & subsystem_id=22 筛选
+	items2, total2, err := repo.ListLatestReports(ctx, ComplianceReportListFilter{
+		FailedKey:    "disable_merge_by_self",
+		DepartmentID: &dep1,
+		SubsystemID:  &sub2,
+		Page:         1,
+		PageSize:     25,
+	})
+	if err != nil {
+		t.Fatalf("ListLatestReports failed_key filter failed: %v", err)
+	}
+	if total2 != 1 || len(items2) != 1 || items2[0].ManagedRepositoryID != 202 {
+		t.Fatalf("unexpected failed_key filtered result: total=%d items=%+v", total2, items2)
+	}
+
+	// 3. 验证 r1 不因历史快照命中 failed_key
+	items3, total3, err := repo.ListLatestReports(ctx, ComplianceReportListFilter{
+		FailedKey:   "disable_merge_by_self",
+		SubsystemID: &sub1,
+		Page:        1,
+		PageSize:    25,
+	})
+	if err != nil {
+		t.Fatalf("ListLatestReports failed_key subsystem filter failed: %v", err)
+	}
+	if total3 != 0 || len(items3) != 0 {
+		t.Fatalf("expected 0 results for r1 (today passed, r3 hidden), got total=%d items=%+v", total3, items3)
+	}
+}

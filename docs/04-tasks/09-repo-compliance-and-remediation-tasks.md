@@ -48,7 +48,7 @@ flowchart LR
 
 ### M1：后端 — 修复 4 项存量对接缺陷、四态合规引擎与历史快照
 
-- [ ] **M1.1 数据模型与配置扩展**
+- [x] **M1.1 数据模型与配置扩展**
   - **目标文件**：`models/compliance.go`、`models/config.go`、`config.yaml.example`、`database/db.go`
   - **核心改动**：
     - `ComplianceCheckResult` 扩展 `Status`（`passed`/`failed`/`unknown`/`exempted`）、`ErrorReason`、`RemediationType`、`RiskLevel`、`ExemptionID`（保留 `Passed bool` 向后兼容）；
@@ -56,7 +56,7 @@ flowchart LR
     - `CodeHubConfig` 新增 `StorageSizeUnit`（默认 `"mb"`）、`ProtectPushLevels`（默认 `""`）、`ProtectMergeLevels`（默认 `"35,40,50"`）、`ServiceAccountName`；`PipelineSystemConfig` 新增 `MergeGateCallbackURL`。
   - **Red 用例**：`database/db_test.go` 验证扩展列自动迁移与历史数据向后兼容。
 
-- [ ] **M1.2 外部读客户端修正与增量接口**
+- [x] **M1.2 外部读客户端修正与增量接口**
   - **目标文件**：`services/clients/codehub/client.go`、`repo.go`、`branch.go`、`acl.go`、`services/clients/pipeline/repo_hook.go`
   - **核心改动**：
     - 定义 `CodeHubAPIError` 与 `IsUnauthorizedCodeHubErr(err)`（识别 `CH.00401008`）；
@@ -68,14 +68,14 @@ flowchart LR
     - 修改 `CheckWebhookRegistered` 按 `x-next-page` 串行翻页裸数组并丢弃明文 `token`。
   - **Red 用例**：`services/clients/codehub/client_test.go`、`services/clients/pipeline/client_test.go` 覆盖上述 6 项解析、多页翻页终止、`per_page` 截断与明文 `token` 不泄漏。
 
-- [ ] **M1.3 仓储层按日快照与台账查询**
+- [x] **M1.3 仓储层按日快照与台账查询**
   - **目标文件**：`repositories/compliance_repo.go`、`repositories/store.go`
   - **核心改动**：
     - 改造 `ReplaceRepoReport` 在单事务内将既有 `is_latest=true` 置为 `false`，同日 `snapshot_date` 覆盖更新、跨天保留历史快照；
     - 新增 `ListLatestReports(ctx, filter)`（支持 `grade`、`failed_key`、`department_id`、`subsystem_id` 分页查询）与 `ListHistoryByRepoID(ctx, repoID, days)`。
   - **Red 用例**：同仓同日覆盖/跨天保留/多条件分页筛选隔离库单测。
 
-- [ ] **M1.4 四态 Fail-Closed 合规引擎与容器装配**
+- [x] **M1.4 四态 Fail-Closed 合规引擎与容器装配**
   - **目标文件**：`services/compliance_engine.go`、`services/container.go`、`services/managed_approval_service.go`
   - **核心改动**：
     - 彻底删除 `services/compliance_engine.go` L498-686 的假合规 `else` 分支；远端接口报错（含超时/403/429/500）一律标记 `status="unknown"` + `error_reason`；
@@ -85,7 +85,7 @@ flowchart LR
     - 为全部 29 条规则填充 `remediation_type` 与 `risk_level` 元数据；`ComplianceService` 补充注入 `pipelineClient`、`codeRepoRepo`、`pipelineRepo`、`committerRepo`。
   - **Red 用例**：`services/compliance_engine_test.go` 覆盖远端失败判 `unknown`、旧空保护分支判 `mr_audit_required=failed`、Merge Gate 双重校验真/假组合、容量 MB 计算与大仓成员分页。
 
-- [ ] **M1.5 控制器路由扩展与 Owner 自助巡检鉴权**
+- [x] **M1.5 控制器路由扩展与 Owner 自助巡检鉴权**
   - **目标文件**：`handlers/compliance.go`、`handlers/routes.go`
   - **核心改动**：
     - 将 `POST /api/managed-repos/:id/compliance/audit` 从仅管理员路由移出，在 Handler 层校验 `canOperateRepoCompliance`（`repo.OwnerID == userID || isAdmin`），非 Owner 返回 `403`；

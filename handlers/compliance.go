@@ -7,7 +7,9 @@ import (
 	"strconv"
 
 	commonAudit "code-common/backend/audit"
+	commonAuth "code-common/backend/auth"
 	"code-pipeline/models"
+	"code-pipeline/repositories"
 	"code-pipeline/services"
 
 	"github.com/gin-gonic/gin"
@@ -187,15 +189,16 @@ func (h *Handlers) TriggerComplianceAudit(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": "合规巡检完成", "success": success, "fail": fail})
 }
 
-// TriggerSingleRepoComplianceAudit 触发单仓合规巡检
+// TriggerSingleRepoComplianceAudit 触发单仓合规巡检（仓库 Owner 或管理员放行）
 func (h *Handlers) TriggerSingleRepoComplianceAudit(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
-	if err != nil {
+	if err != nil || id <= 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的 ID"})
 		return
 	}
 
-	repo, report, err := h.svc.Compliance.AuditSingleRepoByID(c.Request.Context(), uint(id))
+	uc := commonAuth.GetUserContext(c)
+	repo, report, err := h.svc.Compliance.AuditSingleRepoByIDAuthorized(c.Request.Context(), uint(id), uc.UserID, uc.Roles)
 	if err != nil {
 		respondServiceError(c, err)
 		return
@@ -207,6 +210,69 @@ func (h *Handlers) TriggerSingleRepoComplianceAudit(c *gin.Context) {
 		nil, map[string]interface{}{"score": report.Score, "grade": report.Grade})
 
 	c.JSON(http.StatusOK, report)
+}
+
+// ListComplianceReports 分页查询全域最新合规台账
+func (h *Handlers) ListComplianceReports(c *gin.Context) {
+	page, pageSize := ParsePagination(c, 25, 100)
+	filter := repositories.ComplianceReportListFilter{
+		Grade:     c.Query("grade"),
+		FailedKey: c.Query("failed_key"),
+		Page:      page,
+		PageSize:  pageSize,
+	}
+	if rawDept := c.Query("department_id"); rawDept != "" {
+		if v, err := strconv.Atoi(rawDept); err == nil && v > 0 {
+			u := uint(v)
+			filter.DepartmentID = &u
+		}
+	}
+	if rawSub := c.Query("subsystem_id"); rawSub != "" {
+		if v, err := strconv.Atoi(rawSub); err == nil && v > 0 {
+			u := uint(v)
+			filter.SubsystemID = &u
+		}
+	}
+
+	items, total, err := h.svc.Compliance.ListLatestReports(c.Request.Context(), filter)
+	if err != nil {
+		respondServiceError(c, err)
+		return
+	}
+	if items == nil {
+		items = []models.RepoComplianceReport{}
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"items":     items,
+		"total":     total,
+		"page":      page,
+		"page_size": pageSize,
+	})
+}
+
+// GetRepoComplianceHistory 获取单仓近 N 天按日合规趋势快照
+func (h *Handlers) GetRepoComplianceHistory(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的 ID"})
+		return
+	}
+	days := 90
+	if rawDays := c.Query("days"); rawDays != "" {
+		if v, convErr := strconv.Atoi(rawDays); convErr == nil && v > 0 {
+			days = v
+		}
+	}
+
+	history, err := h.svc.Compliance.GetRepoComplianceHistory(c.Request.Context(), uint(id), days)
+	if err != nil {
+		respondServiceError(c, err)
+		return
+	}
+	if history == nil {
+		history = []models.RepoComplianceReport{}
+	}
+	c.JSON(http.StatusOK, history)
 }
 
 // GetRepoComplianceReport 获取单仓最新合规报告

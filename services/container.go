@@ -147,7 +147,7 @@ func NewContainer(db *gorm.DB, cfg *models.Config, opts *ContainerOptions) *Cont
 		ManagedRepos:      NewManagedRepoService(store.ManagedRepos, store.ManagedGroups, store.Users, store.CodeRepos, codehubClient, pipelineClient, benchClient, branchAuditor),
 		Approvals:         NewManagedApprovalService(store.Approvals, store.ApprovalReviewers, store.Users, store.ManagedGroups, store.ManagedRepos, codehubClient, pipelineClient, benchClient),
 		ApprovalReviewers: NewApprovalReviewerService(store.ApprovalReviewers, store.Approvals, store.Users, store.ManagedGroups),
-		Compliance:        NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, codehubClient, cfg),
+		Compliance:        NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, codehubClient, pipelineClient, store.CodeRepos, store.Pipelines, store.Committers, cfg),
 		Committers:        NewCommitterService(store.Committers, store.Users, store.ManagedRepos, starClient, committerCache),
 		MergeGate:         NewMergeGateService(mergeGateEngine, store.Committers),
 	}

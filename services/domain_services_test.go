@@ -233,3 +233,53 @@ func TestCommitterService_CacheRefreshLifecycle(t *testing.T) {
 		t.Fatal("expected c001 removed from cache after delete")
 	}
 }
+
+func TestManagedApprovalService_WebhookFailureDoesNotHardcodeTrue(t *testing.T) {
+	db := setupIsolatedTestDB(t, "services_approval_webhook_fail")
+	store := repositories.NewStore(db)
+
+	dept := models.Department{Name: "基础研发部"}
+	db.Create(&dept)
+	prod := models.Subsystem{Identifier: "WH_PROD", NameCn: "P", NameEn: "P", Type: "product"}
+	db.Create(&prod)
+	sub := models.Subsystem{Identifier: "WH_SUB", NameCn: "S", NameEn: "S", Type: "subsystem", ParentID: &prod.ID}
+	db.Create(&sub)
+	mod := models.Subsystem{Identifier: "WH_MOD", NameCn: "M", NameEn: "M", Type: "module", ParentID: &sub.ID}
+	db.Create(&mod)
+
+	user := models.User{Username: "u_wh", Email: "u_wh@example.com", Name: "UWH", IsActive: true}
+	reviewer := models.User{Username: "rev_wh", Email: "rev_wh@example.com", Name: "RevWH", IsActive: true}
+	db.Create(&user)
+	db.Create(&reviewer)
+	db.Create(&models.ApprovalReviewer{UserID: reviewer.ID, ApprovalType: "all", ScopeType: "global", IsActive: true})
+	grp := models.ManagedGroup{ID: 60, Name: "grp", Path: "grp", FullPath: "org/grp"}
+	db.Create(&grp)
+
+	ch := &mockCodeHubClient{createRepoID: 6001}
+	pClient := &mockPipelineClient{registerWebhookErr: errors.New("webhook registration 500")}
+	bench := &failingBenchClient{}
+	svc := NewManagedApprovalService(store.Approvals, store.ApprovalReviewers, store.Users, store.ManagedGroups, store.ManagedRepos, ch, pClient, bench)
+
+	approval, err := svc.CreateApproval(context.Background(), user.ID, CreateApprovalInput{
+		Type:           "repo_create",
+		ManagedGroupID: grp.ID,
+		RepoName:       "wh-fail-svc",
+		DepartmentID:   &dept.ID,
+		ArchBindMode:   "existing",
+		ArchBindings:   []models.ApprovalArchBindingItem{{ElementID: mod.ID}},
+	})
+	if err != nil {
+		t.Fatalf("CreateApproval failed: %v", err)
+	}
+	if _, _, err := svc.Approve(context.Background(), approval.ID, reviewer.ID, "ok", nil, ""); err != nil {
+		t.Fatalf("Approve failed: %v", err)
+	}
+
+	repo, err := store.ManagedRepos.FindByID(context.Background(), 6001)
+	if err != nil {
+		t.Fatalf("FindByID failed: %v", err)
+	}
+	if repo.WebhookRegistered {
+		t.Fatalf("expected WebhookRegistered=false when RegisterWebhook fails, got true")
+	}
+}

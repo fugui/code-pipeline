@@ -6,6 +6,25 @@ import (
 	"gorm.io/datatypes"
 )
 
+// 合规检查结果四态常量
+const (
+	ComplianceStatusPassed   = "passed"
+	ComplianceStatusFailed   = "failed"
+	ComplianceStatusUnknown  = "unknown"
+	ComplianceStatusExempted = "exempted"
+)
+
+// 合规规则可修复性与风险等级常量
+const (
+	RemediationTypeAuto   = "auto"
+	RemediationTypeGuided = "guided"
+	RemediationTypeManual = "manual"
+
+	RiskLevelSafe     = "safe"
+	RiskLevelBlocking = "blocking"
+	RiskLevelHighRisk = "high_risk"
+)
+
 // ComplianceBaseline 合规基线模板
 type ComplianceBaseline struct {
 	ID          uint           `gorm:"primaryKey" json:"id"`
@@ -45,7 +64,11 @@ type RepoComplianceReport struct {
 	TotalChecks         int                 `gorm:"default:0" json:"total_checks"`
 	PassedChecks        int                 `gorm:"default:0" json:"passed_checks"`
 	FailedChecks        int                 `gorm:"default:0" json:"failed_checks"`
-	Details             datatypes.JSON      `gorm:"type:text" json:"details"` // 各检查项详细结果 ([]ComplianceCheckResult)
+	UnknownChecks       int                 `gorm:"default:0" json:"unknown_checks"`
+	ExemptedChecks      int                 `gorm:"default:0" json:"exempted_checks"`
+	IsLatest            bool                `gorm:"default:true;index" json:"is_latest"`
+	SnapshotDate        string              `gorm:"size:10;default:'';index" json:"snapshot_date"` // 按日快照日期 (YYYY-MM-DD)
+	Details             datatypes.JSON      `gorm:"type:text" json:"details"`                      // 各检查项详细结果 ([]ComplianceCheckResult)
 	AuditedAt           time.Time           `gorm:"index" json:"audited_at"`
 	CreatedAt           time.Time           `json:"created_at"`
 }
@@ -56,11 +79,16 @@ func (RepoComplianceReport) TableName() string {
 
 // ComplianceCheckResult 单个检查项的执行结果（序列化为 JSON 存储在 RepoComplianceReport.Details 中）
 type ComplianceCheckResult struct {
-	CheckKey      string `json:"check_key"`
-	Dimension     string `json:"dimension"`
-	Label         string `json:"label"`
-	Severity      string `json:"severity"`
-	Passed        bool   `json:"passed"`
-	CurrentValue  string `json:"current_value"`  // 当前值，如 "stale_unmerged_count: 12"
-	ExpectedValue string `json:"expected_value"` // 期望值，如 "≤ 5"
+	CheckKey        string `json:"check_key"`
+	Dimension       string `json:"dimension"`
+	Label           string `json:"label"`
+	Severity        string `json:"severity"`
+	Status          string `json:"status"`         // passed | failed | unknown | exempted
+	Passed          bool   `json:"passed"`         // 兼容字段：仅 passed/exempted 时为 true
+	CurrentValue    string `json:"current_value"`  // 当前值，如 "stale_unmerged_count: 12"
+	ExpectedValue   string `json:"expected_value"` // 期望值，如 "≤ 5"
+	ErrorReason     string `json:"error_reason"`
+	RemediationType string `json:"remediation_type"` // auto | guided | manual
+	RiskLevel       string `json:"risk_level"`       // safe | blocking | high_risk
+	ExemptionID     *uint  `json:"exemption_id,omitempty"`
 }

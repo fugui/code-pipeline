@@ -11,9 +11,11 @@ import (
 	"strings"
 	"time"
 
+	commonAuth "code-common/backend/auth"
 	"code-pipeline/models"
 	"code-pipeline/repositories"
 	"code-pipeline/services/clients/codehub"
+	"code-pipeline/services/clients/pipeline"
 
 	"gorm.io/datatypes"
 )
@@ -116,16 +118,24 @@ type ComplianceService struct {
 	groupRepo      repositories.ManagedGroupRepository
 	approvalRepo   repositories.ApprovalRepository
 	codehubClient  codehub.Client
+	pipelineClient pipeline.Client
+	codeRepoRepo   repositories.CodeRepoRepository
+	pipelineRepo   repositories.PipelineRepository
+	committerRepo  repositories.CommitterRepository
 	cfg            *models.Config
 }
 
-// NewComplianceService 构造注入仓储、CodeHub 客户端与配置的合规服务
+// NewComplianceService 构造注入仓储、CodeHub/Pipeline 客户端与配置的合规服务
 func NewComplianceService(
 	complianceRepo repositories.ComplianceRepository,
 	managedRepo repositories.ManagedRepoRepository,
 	groupRepo repositories.ManagedGroupRepository,
 	approvalRepo repositories.ApprovalRepository,
 	codehubClient codehub.Client,
+	pipelineClient pipeline.Client,
+	codeRepoRepo repositories.CodeRepoRepository,
+	pipelineRepo repositories.PipelineRepository,
+	committerRepo repositories.CommitterRepository,
 	cfg *models.Config,
 ) *ComplianceService {
 	return &ComplianceService{
@@ -134,7 +144,38 @@ func NewComplianceService(
 		groupRepo:      groupRepo,
 		approvalRepo:   approvalRepo,
 		codehubClient:  codehubClient,
+		pipelineClient: pipelineClient,
+		codeRepoRepo:   codeRepoRepo,
+		pipelineRepo:   pipelineRepo,
+		committerRepo:  committerRepo,
 		cfg:            cfg,
+	}
+}
+
+// ComplianceRuleMetadata 返回 29 条合规规则对应的可修复类型与风险等级
+func ComplianceRuleMetadata(checkKey string) (string, string) {
+	switch checkKey {
+	case "private_repo_required":
+		return models.RemediationTypeAuto, models.RiskLevelBlocking
+	case "non_open_source_required", "request_access_disabled",
+		"disable_merge_by_self", "can_force_merge_disabled",
+		"reset_approvals_on_push", "discussions_resolved_required",
+		"auto_delete_source_branch", "default_branch_protected",
+		"force_push_disabled", "mr_audit_required",
+		"webhook_registered", "merge_gate_registered":
+		return models.RemediationTypeAuto, models.RiskLevelSafe
+	case "approval_min_approvers", "pipeline_succeed_required",
+		"must_pass_quality_gate", "mr_codecheck_enabled",
+		"forced_rebuild_required", "must_relate_issue",
+		"issues_check_passed_required":
+		return models.RemediationTypeAuto, models.RiskLevelBlocking
+	case "has_description", "has_language", "stale_merged_limit",
+		"has_owner", "has_department", "has_subsystem":
+		return models.RemediationTypeGuided, models.RiskLevelSafe
+	case "repo_storage_limit", "stale_unmerged_limit", "committer_group_required":
+		return models.RemediationTypeManual, models.RiskLevelHighRisk
+	default:
+		return models.RemediationTypeManual, models.RiskLevelHighRisk
 	}
 }
 
@@ -415,66 +456,72 @@ func (s *ComplianceService) ResolveBaselineForRepo(ctx context.Context, repo *mo
 	return s.GetGlobalBaseline(ctx)
 }
 
-// AuditRepoCompliance 对单个仓库执行合规检查并生成报告
+// AuditRepoCompliance 对单个仓库执行 Fail-Closed 四态合规检查并生成按日快照报告
 func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *models.ManagedRepository, baseline *models.ComplianceBaseline) (*models.RepoComplianceReport, error) {
 	var rules []models.ComplianceRule
 	if err := json.Unmarshal(baseline.Rules, &rules); err != nil {
 		return nil, fmt.Errorf("解析合规规则失败: %w", err)
 	}
 
-	localProtectionRules, err := s.managedRepo.ListProtectedBranchRules(ctx, repo.ID)
-	if err != nil {
-		log.Printf("[Compliance] 查询仓库 %d 本地保护规则失败: %v", repo.ID, err)
-	}
-
-	hasDefaultBranchProtection := false
-	forcePushDisabled := false
-	mrAuditRequired := false
 	defaultBranch := repo.DefaultBranch
 	if defaultBranch == "" {
 		defaultBranch = "master"
 	}
 
-	for _, rule := range localProtectionRules {
-		if rule.BranchPattern == defaultBranch || rule.BranchPattern == "*" {
-			hasDefaultBranchProtection = true
-			if !rule.AllowForcePush {
-				forcePushDisabled = true
-			}
-			if rule.RequireMrAudit {
-				mrAuditRequired = true
-			}
-		}
-	}
-
-	if !hasDefaultBranchProtection {
-		protectedCount, countErr := s.managedRepo.CountProtectedBranchMonitor(ctx, repo.ID, defaultBranch)
-		if countErr != nil {
-			log.Printf("[Compliance] 查询仓库 %d 保护分支缓存失败: %v", repo.ID, countErr)
-		} else if protectedCount > 0 {
-			hasDefaultBranchProtection = true
-			forcePushDisabled = true
-			mrAuditRequired = true
-		}
-	}
-
 	repoStrID := strconv.Itoa(int(repo.ID))
-	var remoteDetail *RemoteRepoDetail
-	var remoteMRSetting *RemoteMrSetting
-	var remoteMembers []RemoteRepoMember
+	var (
+		remoteDetail            *RemoteRepoDetail
+		rdErr                   error
+		remoteMRSetting         *RemoteMrSetting
+		msErr                   error
+		remoteProtectedBranches []RemoteProtectedBranch
+		pbErr                   error
+		remoteVerifyServices    []RemoteVerifyService
+		vsErr                   error
+		remoteMembers           []RemoteRepoMember
+		memErr                  error
+		whRegistered            bool
+		whErr                   error
+	)
 
-	hasRemoteCfg := s.codehubClient != nil && (s.cfg == nil || strings.TrimSpace(s.cfg.CodeHub.BaseURL) != "" || strings.TrimSpace(s.cfg.CodeHub.GetMembersURL) != "")
-	if hasRemoteCfg {
-		if rd, rdErr := s.codehubClient.GetRemoteRepoDetail(ctx, repoStrID); rdErr == nil && rd != nil {
-			remoteDetail = rd
-		}
-		if ms, msErr := s.codehubClient.GetRemoteMrSetting(ctx, repoStrID); msErr == nil && ms != nil {
-			remoteMRSetting = ms
-		}
-		if members, memErr := s.codehubClient.GetRemoteRepoMembers(ctx, repoStrID); memErr == nil && members != nil {
-			remoteMembers = members
-		}
+	hasCodeHubBase := s.codehubClient != nil && (s.cfg == nil || strings.TrimSpace(s.cfg.CodeHub.BaseURL) != "")
+	hasMembersCfg := s.codehubClient != nil && (s.cfg == nil || strings.TrimSpace(s.cfg.CodeHub.BaseURL) != "" || strings.TrimSpace(s.cfg.CodeHub.GetMembersURL) != "")
+
+	if hasCodeHubBase {
+		remoteDetail, rdErr = s.codehubClient.GetRemoteRepoDetail(ctx, repoStrID)
+		remoteMRSetting, msErr = s.codehubClient.GetRemoteMrSetting(ctx, repoStrID)
+		remoteProtectedBranches, pbErr = s.codehubClient.GetRemoteProtectedBranches(ctx, repoStrID)
+		remoteVerifyServices, vsErr = s.codehubClient.GetRemoteVerifyServices(ctx, repoStrID)
+	} else {
+		notCfgErr := errors.New("not_configured: codehub.base_url")
+		rdErr, msErr, pbErr, vsErr = notCfgErr, notCfgErr, notCfgErr, notCfgErr
 	}
+
+	if hasMembersCfg {
+		remoteMembers, memErr = s.codehubClient.GetRemoteRepoMembers(ctx, repoStrID)
+	} else {
+		memErr = errors.New("not_configured: codehub members endpoint")
+	}
+
+	hasWebhookCfg := s.pipelineClient != nil && s.cfg != nil &&
+		strings.TrimSpace(s.cfg.PipelineSystem.GetWebhooksURL) != "" &&
+		strings.TrimSpace(s.cfg.PipelineSystem.WebhookCallbackURL) != ""
+	if hasWebhookCfg {
+		whRegistered, whErr = s.pipelineClient.CheckWebhookRegistered(ctx, repoStrID, nil)
+		if whErr == nil && whRegistered != repo.WebhookRegistered {
+			if updErr := s.managedRepo.UpdateFields(ctx, repo.ID, map[string]interface{}{
+				"webhook_registered": whRegistered,
+			}); updErr != nil {
+				log.Printf("[Compliance] 回写修正仓库 %d WebhookRegistered=%v 失败: %v", repo.ID, whRegistered, updErr)
+			} else {
+				repo.WebhookRegistered = whRegistered
+			}
+		}
+	} else {
+		whErr = errors.New("not_configured: webhook check")
+	}
+
+	matchedProtected := findProtectedBranchMatch(remoteProtectedBranches, defaultBranch)
 
 	var results []models.ComplianceCheckResult
 	totalWeight := 0
@@ -485,227 +532,261 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 			continue
 		}
 
+		remType, riskLevel := ComplianceRuleMetadata(rule.CheckKey)
 		result := models.ComplianceCheckResult{
-			CheckKey:  rule.CheckKey,
-			Dimension: rule.Dimension,
-			Label:     rule.Label,
-			Severity:  rule.Severity,
+			CheckKey:        rule.CheckKey,
+			Dimension:       rule.Dimension,
+			Label:           rule.Label,
+			Severity:        rule.Severity,
+			RemediationType: remType,
+			RiskLevel:       riskLevel,
 		}
 		weight := severityWeight(rule.Severity)
 		totalWeight += weight
 
 		switch rule.CheckKey {
 		case "private_repo_required":
-			if remoteDetail != nil && remoteDetail.Visibility != "" {
-				result.Passed = (remoteDetail.Visibility == "private" || remoteDetail.Visibility == "internal")
-				result.CurrentValue = fmt.Sprintf("访问范围: %s", remoteDetail.Visibility)
-			} else {
-				result.Passed = true
-				result.CurrentValue = "访问范围: 私有代码仓 (Private)"
-			}
 			result.ExpectedValue = "必须设为 private 或 internal"
+			if rdErr != nil || remoteDetail == nil {
+				markResultUnknown(&result, rdErr, "远端项目详情不可达")
+			} else {
+				markResultBool(&result, remoteDetail.Visibility == "private" || remoteDetail.Visibility == "internal")
+				result.CurrentValue = fmt.Sprintf("访问范围: %s", remoteDetail.Visibility)
+			}
 
 		case "non_open_source_required":
-			if remoteDetail != nil && remoteDetail.Security != "" {
-				result.Passed = (remoteDetail.Security != "open_source")
-				result.CurrentValue = fmt.Sprintf("开源属性: %s", remoteDetail.Security)
-			} else {
-				result.Passed = true
-				result.CurrentValue = "开源属性: 非开源受控仓"
-			}
 			result.ExpectedValue = "必须设为非开源仓"
+			if rdErr != nil || remoteDetail == nil {
+				markResultUnknown(&result, rdErr, "远端项目详情不可达")
+			} else {
+				markResultBool(&result, remoteDetail.Security != "" && remoteDetail.Security != "open_source")
+				result.CurrentValue = fmt.Sprintf("开源属性: %s", remoteDetail.Security)
+			}
 
 		case "request_access_disabled":
-			if remoteDetail != nil {
-				result.Passed = !remoteDetail.RequestAccessEnabled
-				result.CurrentValue = fmt.Sprintf("允许主动申请权限: %v", remoteDetail.RequestAccessEnabled)
-			} else {
-				result.Passed = true
-				result.CurrentValue = "允许主动申请权限: false"
-			}
 			result.ExpectedValue = "禁止非成员主动申请加入权限 (false)"
+			if rdErr != nil || remoteDetail == nil {
+				markResultUnknown(&result, rdErr, "远端项目详情不可达")
+			} else {
+				markResultBool(&result, !remoteDetail.RequestAccessEnabled)
+				result.CurrentValue = fmt.Sprintf("允许主动申请权限: %v", remoteDetail.RequestAccessEnabled)
+			}
 
 		case "repo_storage_limit":
 			threshold := rule.Threshold
 			if threshold <= 0 {
 				threshold = 2048
 			}
-			storageMB := float64(0)
-			if remoteDetail != nil && remoteDetail.Statistics.StorageSize > 0 {
-				storageMB = remoteDetail.Statistics.StorageSize
-			}
-			result.Passed = storageMB <= float64(threshold)
-			result.CurrentValue = fmt.Sprintf("仓库总容量: %.2f MB", storageMB)
 			result.ExpectedValue = fmt.Sprintf("≤ %d MB", threshold)
+			if rdErr != nil || remoteDetail == nil {
+				markResultUnknown(&result, rdErr, "远端容量统计不可达")
+			} else {
+				storageMB := remoteDetail.Statistics.StorageSize
+				if s.cfg != nil && strings.EqualFold(strings.TrimSpace(s.cfg.CodeHub.StorageSizeUnit), "bytes") {
+					storageMB = storageMB / (1024 * 1024)
+				}
+				markResultBool(&result, storageMB <= float64(threshold))
+				result.CurrentValue = fmt.Sprintf("仓库总容量: %.2f MB", storageMB)
+			}
 
 		case "has_description":
-			hasDesc := repo.Description != "" || (remoteDetail != nil && remoteDetail.Description != "")
-			result.Passed = hasDesc
-			if hasDesc {
+			result.ExpectedValue = "仓库具备描述信息"
+			desc := strings.TrimSpace(repo.Description)
+			if desc == "" && remoteDetail != nil {
+				desc = strings.TrimSpace(remoteDetail.Description)
+			}
+			if desc != "" {
+				markResultBool(&result, true)
 				result.CurrentValue = "有描述信息"
+			} else if rdErr != nil {
+				markResultUnknown(&result, rdErr, "远端项目详情不可达")
 			} else {
+				markResultBool(&result, false)
 				result.CurrentValue = "无描述信息"
 			}
-			result.ExpectedValue = "仓库具备描述信息"
 
 		case "has_language":
-			hasLang := repo.Language != "" || (remoteDetail != nil && remoteDetail.MainRepositoryLanguage != nil && *remoteDetail.MainRepositoryLanguage != "")
-			result.Passed = hasLang
-			if hasLang {
-				lang := repo.Language
-				if lang == "" && remoteDetail != nil && remoteDetail.MainRepositoryLanguage != nil {
-					lang = *remoteDetail.MainRepositoryLanguage
-				}
+			result.ExpectedValue = "已标识编程语言"
+			lang := strings.TrimSpace(repo.Language)
+			if lang == "" && remoteDetail != nil {
+				lang = remoteDetail.MainRepositoryLanguage.String()
+			}
+			if lang != "" {
+				markResultBool(&result, true)
 				result.CurrentValue = fmt.Sprintf("语言: %s", lang)
+			} else if rdErr != nil {
+				markResultUnknown(&result, rdErr, "远端项目详情不可达")
 			} else {
+				markResultBool(&result, false)
 				result.CurrentValue = "未标识语言"
 			}
-			result.ExpectedValue = "已标识编程语言"
 
 		case "disable_merge_by_self":
-			if remoteMRSetting != nil {
-				result.Passed = remoteMRSetting.MergeRequestSetting.DisableMergeBySelf
-				result.CurrentValue = fmt.Sprintf("禁止自审自合: %v", remoteMRSetting.MergeRequestSetting.DisableMergeBySelf)
-			} else {
-				result.Passed = true
-				result.CurrentValue = "禁止自审自合: true"
-			}
 			result.ExpectedValue = "必须开启禁止自审自合 (true)"
+			if msErr != nil || remoteMRSetting == nil {
+				markResultUnknown(&result, msErr, "远端 MR 设置不可达")
+			} else {
+				markResultBool(&result, remoteMRSetting.MergeRequestSetting.DisableMergeBySelf)
+				result.CurrentValue = fmt.Sprintf("禁止自审自合: %v", remoteMRSetting.MergeRequestSetting.DisableMergeBySelf)
+			}
 
 		case "can_force_merge_disabled":
-			if remoteMRSetting != nil {
-				result.Passed = !remoteMRSetting.MergeRequestSetting.CanForceMerge
-				result.CurrentValue = fmt.Sprintf("允许强制合并: %v", remoteMRSetting.MergeRequestSetting.CanForceMerge)
-			} else {
-				result.Passed = true
-				result.CurrentValue = "允许强制合并: false"
-			}
 			result.ExpectedValue = "严禁允许特权强制合并 (false)"
+			if msErr != nil || remoteMRSetting == nil {
+				markResultUnknown(&result, msErr, "远端 MR 设置不可达")
+			} else {
+				markResultBool(&result, !remoteMRSetting.MergeRequestSetting.CanForceMerge)
+				result.CurrentValue = fmt.Sprintf("允许强制合并: %v", remoteMRSetting.MergeRequestSetting.CanForceMerge)
+			}
 
 		case "reset_approvals_on_push":
-			if remoteMRSetting != nil {
-				result.Passed = remoteMRSetting.MergeRequestSetting.ResetApprovalsOnPush
-				result.CurrentValue = fmt.Sprintf("新推送重置批准: %v", remoteMRSetting.MergeRequestSetting.ResetApprovalsOnPush)
-			} else {
-				result.Passed = true
-				result.CurrentValue = "新推送重置批准: true"
-			}
 			result.ExpectedValue = "新代码推送必须重置 Approvals (true)"
+			if msErr != nil || remoteMRSetting == nil {
+				markResultUnknown(&result, msErr, "远端 MR 设置不可达")
+			} else {
+				markResultBool(&result, remoteMRSetting.MergeRequestSetting.ResetApprovalsOnPush)
+				result.CurrentValue = fmt.Sprintf("新推送重置批准: %v", remoteMRSetting.MergeRequestSetting.ResetApprovalsOnPush)
+			}
 
 		case "discussions_resolved_required":
-			if remoteMRSetting != nil {
-				result.Passed = remoteMRSetting.OnlyAllowMergeIfAllDiscussionsAreResolved || (remoteDetail != nil && remoteDetail.OnlyAllowMergeIfAllDiscussionsAreResolved)
-				result.CurrentValue = fmt.Sprintf("解决所有讨论才可合入: %v", result.Passed)
-			} else {
-				result.Passed = true
-				result.CurrentValue = "解决所有讨论才可合入: true"
-			}
 			result.ExpectedValue = "合入前解决所有评审意见 (true)"
+			if msErr != nil || remoteMRSetting == nil {
+				markResultUnknown(&result, msErr, "远端 MR 设置不可达")
+			} else {
+				resolved := remoteMRSetting.OnlyAllowMergeIfAllDiscussionsAreResolved || (remoteDetail != nil && remoteDetail.OnlyAllowMergeIfAllDiscussionsAreResolved)
+				markResultBool(&result, resolved)
+				result.CurrentValue = fmt.Sprintf("解决所有讨论才可合入: %v", resolved)
+			}
 
 		case "approval_min_approvers":
 			threshold := rule.Threshold
 			if threshold <= 0 {
 				threshold = 1
 			}
-			approvers := threshold
-			if remoteMRSetting != nil {
-				approvers = remoteMRSetting.MergeRequestSetting.ApprovalRequiredApprovers
-			}
-			result.Passed = approvers >= threshold
-			result.CurrentValue = fmt.Sprintf("法定审核人: %d 位", approvers)
 			result.ExpectedValue = fmt.Sprintf("≥ %d 位", threshold)
+			if msErr != nil || remoteMRSetting == nil {
+				markResultUnknown(&result, msErr, "远端 MR 设置不可达")
+			} else {
+				approvers := remoteMRSetting.MergeRequestSetting.ApprovalRequiredApprovers
+				markResultBool(&result, approvers >= threshold)
+				result.CurrentValue = fmt.Sprintf("法定审核人: %d 位", approvers)
+			}
 
 		case "pipeline_succeed_required":
-			if remoteMRSetting != nil {
-				result.Passed = remoteMRSetting.OnlyAllowMergeIfPipelineSucceeds || (remoteDetail != nil && remoteDetail.OnlyAllowMergeIfPipelineSucceeds)
-				result.CurrentValue = fmt.Sprintf("流水线成功才可合入: %v", result.Passed)
-			} else {
-				result.Passed = true
-				result.CurrentValue = "流水线成功才可合入: true"
-			}
 			result.ExpectedValue = "流水线必须成功才允许合入 (true)"
+			if msErr != nil || remoteMRSetting == nil {
+				markResultUnknown(&result, msErr, "远端 MR 设置不可达")
+			} else {
+				succeed := remoteMRSetting.OnlyAllowMergeIfPipelineSucceeds || (remoteDetail != nil && remoteDetail.OnlyAllowMergeIfPipelineSucceeds)
+				markResultBool(&result, succeed)
+				result.CurrentValue = fmt.Sprintf("流水线成功才可合入: %v", succeed)
+			}
 
 		case "must_pass_quality_gate":
-			if remoteMRSetting != nil {
-				result.Passed = remoteMRSetting.MergeRequestSetting.MustPassQualityGate
-				result.CurrentValue = fmt.Sprintf("必须过质量门禁: %v", remoteMRSetting.MergeRequestSetting.MustPassQualityGate)
-			} else {
-				result.Passed = true
-				result.CurrentValue = "必须过质量门禁: true"
-			}
 			result.ExpectedValue = "必须通过质量门禁 (true)"
+			if msErr != nil || remoteMRSetting == nil {
+				markResultUnknown(&result, msErr, "远端 MR 设置不可达")
+			} else {
+				markResultBool(&result, remoteMRSetting.MergeRequestSetting.MustPassQualityGate)
+				result.CurrentValue = fmt.Sprintf("必须过质量门禁: %v", remoteMRSetting.MergeRequestSetting.MustPassQualityGate)
+			}
 
 		case "mr_codecheck_enabled":
-			if remoteMRSetting != nil {
-				result.Passed = remoteMRSetting.MergeRequestSetting.MrCodeCheck
-				result.CurrentValue = fmt.Sprintf("开启代码静态检查: %v", remoteMRSetting.MergeRequestSetting.MrCodeCheck)
-			} else {
-				result.Passed = true
-				result.CurrentValue = "开启代码静态检查: true"
-			}
 			result.ExpectedValue = "必须开启 MR 代码静态检查 (true)"
+			if msErr != nil || remoteMRSetting == nil {
+				markResultUnknown(&result, msErr, "远端 MR 设置不可达")
+			} else {
+				markResultBool(&result, remoteMRSetting.MergeRequestSetting.MrCodeCheck)
+				result.CurrentValue = fmt.Sprintf("开启代码静态检查: %v", remoteMRSetting.MergeRequestSetting.MrCodeCheck)
+			}
 
 		case "forced_rebuild_required":
-			if remoteMRSetting != nil {
-				result.Passed = remoteMRSetting.MergeRequestSetting.ForcedRebuildPipelineBeforeMerge
-				result.CurrentValue = fmt.Sprintf("合并前强制重跑: %v", remoteMRSetting.MergeRequestSetting.ForcedRebuildPipelineBeforeMerge)
-			} else {
-				result.Passed = true
-				result.CurrentValue = "合并前强制重跑: true"
-			}
 			result.ExpectedValue = "合并前强制重新触发构建 (true)"
+			if msErr != nil || remoteMRSetting == nil {
+				markResultUnknown(&result, msErr, "远端 MR 设置不可达")
+			} else {
+				markResultBool(&result, remoteMRSetting.MergeRequestSetting.ForcedRebuildPipelineBeforeMerge)
+				result.CurrentValue = fmt.Sprintf("合并前强制重跑: %v", remoteMRSetting.MergeRequestSetting.ForcedRebuildPipelineBeforeMerge)
+			}
 
 		case "must_relate_issue":
-			if remoteMRSetting != nil {
-				result.Passed = remoteMRSetting.MergeRequestSetting.MustRelateIssue
-				result.CurrentValue = fmt.Sprintf("必须关联工作项: %v", remoteMRSetting.MergeRequestSetting.MustRelateIssue)
-			} else {
-				result.Passed = true
-				result.CurrentValue = "必须关联工作项: true"
-			}
 			result.ExpectedValue = "MR 必须关联需求/缺陷工作项 (true)"
+			if msErr != nil || remoteMRSetting == nil {
+				markResultUnknown(&result, msErr, "远端 MR 设置不可达")
+			} else {
+				markResultBool(&result, remoteMRSetting.MergeRequestSetting.MustRelateIssue)
+				result.CurrentValue = fmt.Sprintf("必须关联工作项: %v", remoteMRSetting.MergeRequestSetting.MustRelateIssue)
+			}
 
 		case "issues_check_passed_required":
-			if remoteMRSetting != nil {
-				result.Passed = remoteMRSetting.MergeRequestSetting.NeedAllIssuesCheckPassed
-				result.CurrentValue = fmt.Sprintf("单据状态核验通过: %v", remoteMRSetting.MergeRequestSetting.NeedAllIssuesCheckPassed)
-			} else {
-				result.Passed = true
-				result.CurrentValue = "单据状态核验通过: true"
-			}
 			result.ExpectedValue = "关联工作项状态必须校验通过 (true)"
+			if msErr != nil || remoteMRSetting == nil {
+				markResultUnknown(&result, msErr, "远端 MR 设置不可达")
+			} else {
+				markResultBool(&result, remoteMRSetting.MergeRequestSetting.NeedAllIssuesCheckPassed)
+				result.CurrentValue = fmt.Sprintf("单据状态核验通过: %v", remoteMRSetting.MergeRequestSetting.NeedAllIssuesCheckPassed)
+			}
 
 		case "auto_delete_source_branch":
-			if remoteMRSetting != nil {
-				result.Passed = remoteMRSetting.MergeRequestSetting.DeleteSourceBranchWhenMerged
-				result.CurrentValue = fmt.Sprintf("合入后删除源分支: %v", remoteMRSetting.MergeRequestSetting.DeleteSourceBranchWhenMerged)
-			} else {
-				result.Passed = true
-				result.CurrentValue = "合入后删除源分支: true"
-			}
 			result.ExpectedValue = "合入后自动清理源特性分支 (true)"
+			if msErr != nil || remoteMRSetting == nil {
+				markResultUnknown(&result, msErr, "远端 MR 设置不可达")
+			} else {
+				markResultBool(&result, remoteMRSetting.MergeRequestSetting.DeleteSourceBranchWhenMerged)
+				result.CurrentValue = fmt.Sprintf("合入后删除源分支: %v", remoteMRSetting.MergeRequestSetting.DeleteSourceBranchWhenMerged)
+			}
 
 		case "default_branch_protected":
-			result.Passed = hasDefaultBranchProtection
-			result.CurrentValue = fmt.Sprintf("默认分支 %s 保护: %v", defaultBranch, hasDefaultBranchProtection)
 			result.ExpectedValue = "默认分支已开启保护"
+			if pbErr != nil {
+				markResultUnknown(&result, pbErr, "远端保护分支策略不可达")
+			} else if matchedProtected == nil {
+				markResultBool(&result, false)
+				result.CurrentValue = fmt.Sprintf("默认分支 %s 未受保护", defaultBranch)
+			} else {
+				markResultBool(&result, true)
+				result.CurrentValue = fmt.Sprintf("默认分支 %s 保护: true", defaultBranch)
+			}
 
 		case "force_push_disabled":
-			result.Passed = forcePushDisabled
-			result.CurrentValue = fmt.Sprintf("禁止 Force Push: %v", forcePushDisabled)
-			result.ExpectedValue = "Force Push 已禁止"
+			result.ExpectedValue = "禁止 Force Push / 禁止直接 Push"
+			if pbErr != nil {
+				markResultUnknown(&result, pbErr, "远端保护分支策略不可达")
+			} else if matchedProtected == nil {
+				markResultBool(&result, false)
+				result.CurrentValue = fmt.Sprintf("默认分支 %s 未受保护", defaultBranch)
+			} else if matchedProtected.HasPushPermission() {
+				markResultBool(&result, false)
+				result.CurrentValue = fmt.Sprintf("允许直推: %s", matchedProtected.PushAllowedSummary())
+			} else {
+				markResultBool(&result, true)
+				result.CurrentValue = "禁止 Force Push / 禁直推: true"
+			}
 
 		case "mr_audit_required":
-			result.Passed = mrAuditRequired
-			result.CurrentValue = fmt.Sprintf("强制 MR 审核: %v", mrAuditRequired)
-			result.ExpectedValue = "合入需经 MR 审核"
+			result.ExpectedValue = "禁止直推且存在受控可合并角色"
+			if pbErr != nil {
+				markResultUnknown(&result, pbErr, "远端保护分支策略不可达")
+			} else if matchedProtected == nil {
+				markResultBool(&result, false)
+				result.CurrentValue = fmt.Sprintf("默认分支 %s 未受保护", defaultBranch)
+			} else if matchedProtected.IsEmptyRule() {
+				markResultBool(&result, false)
+				result.CurrentValue = "保护分支未配置可合并角色，请修复"
+			} else if matchedProtected.HasPushPermission() {
+				markResultBool(&result, false)
+				result.CurrentValue = fmt.Sprintf("允许直推绕过 MR: %s", matchedProtected.PushAllowedSummary())
+			} else {
+				markResultBool(&result, true)
+				result.CurrentValue = "强制 MR 审核: true"
+			}
 
 		case "stale_unmerged_limit":
 			threshold := rule.Threshold
 			if threshold <= 0 {
 				threshold = 5
 			}
-			result.Passed = repo.StaleUnmergedCount <= threshold
+			markResultBool(&result, repo.StaleUnmergedCount <= threshold)
 			result.CurrentValue = fmt.Sprintf("未合并僵死分支: %d", repo.StaleUnmergedCount)
 			result.ExpectedValue = fmt.Sprintf("≤ %d", threshold)
 
@@ -714,35 +795,38 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 			if threshold <= 0 {
 				threshold = 10
 			}
-			result.Passed = repo.StaleMergedCount <= threshold
+			markResultBool(&result, repo.StaleMergedCount <= threshold)
 			result.CurrentValue = fmt.Sprintf("已合并待清理分支: %d", repo.StaleMergedCount)
 			result.ExpectedValue = fmt.Sprintf("≤ %d", threshold)
 
 		case "has_owner":
-			result.Passed = repo.OwnerID > 0
+			markResultBool(&result, repo.OwnerID > 0)
 			result.CurrentValue = fmt.Sprintf("OwnerID: %d", repo.OwnerID)
 			result.ExpectedValue = "有明确负责人 (OwnerID > 0)"
 
 		case "has_department":
-			result.Passed = repo.DepartmentID != nil && *repo.DepartmentID > 0
 			depID := uint(0)
 			if repo.DepartmentID != nil {
 				depID = *repo.DepartmentID
 			}
+			markResultBool(&result, depID > 0)
 			result.CurrentValue = fmt.Sprintf("DepartmentID: %d", depID)
 			result.ExpectedValue = "已归属部门"
 
 		case "has_subsystem":
-			result.Passed = repo.SubsystemID != nil && *repo.SubsystemID > 0
 			subID := uint(0)
 			if repo.SubsystemID != nil {
 				subID = *repo.SubsystemID
 			}
+			markResultBool(&result, subID > 0)
 			result.CurrentValue = fmt.Sprintf("SubsystemID: %d", subID)
 			result.ExpectedValue = "已归属子系统"
 
 		case "committer_group_required":
-			if len(remoteMembers) > 0 {
+			result.ExpectedValue = "所有 Committer 必须来自群组 (domain_group != null)"
+			if memErr != nil {
+				markResultUnknown(&result, memErr, "远端成员列表不可达")
+			} else {
 				var committers []RemoteRepoMember
 				var invalidCommitters []string
 				groupNames := make(map[string]bool)
@@ -763,41 +847,56 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 				}
 
 				if len(committers) == 0 {
-					result.Passed = true
+					markResultBool(&result, true)
 					result.CurrentValue = "未配置独立 Committer 角色"
 				} else if len(invalidCommitters) > 0 {
-					result.Passed = false
+					markResultBool(&result, false)
 					result.CurrentValue = fmt.Sprintf("发现 %d 位非群组 Committer: %s", len(invalidCommitters), strings.Join(invalidCommitters, ", "))
 				} else {
-					result.Passed = true
+					markResultBool(&result, true)
 					var groupList []string
 					for g := range groupNames {
 						groupList = append(groupList, g)
 					}
 					result.CurrentValue = fmt.Sprintf("共 %d 位 Committer，全部归属群组: %s", len(committers), strings.Join(groupList, ", "))
 				}
-			} else {
-				result.Passed = true
-				result.CurrentValue = "未配置成员接口或暂无成员数据"
 			}
-			result.ExpectedValue = "所有 Committer 必须来自群组 (domain_group != null)"
 
 		case "webhook_registered":
-			result.Passed = repo.WebhookRegistered
-			result.CurrentValue = fmt.Sprintf("Webhook: %v", repo.WebhookRegistered)
 			result.ExpectedValue = "Webhook 已注册"
+			if whErr != nil {
+				markResultUnknown(&result, whErr, "远端 Webhook 状态不可达")
+			} else {
+				markResultBool(&result, whRegistered)
+				result.CurrentValue = fmt.Sprintf("Webhook: %v", whRegistered)
+			}
 
 		case "merge_gate_registered":
-			result.Passed = true
-			result.CurrentValue = "待接入仓库检查"
-			result.ExpectedValue = "Merge Gate 已注册"
+			result.ExpectedValue = "evaluation_merge_gate=true 且 MR 校验服务激活"
+			callbackURL := ""
+			if s.cfg != nil {
+				callbackURL = strings.TrimRight(strings.TrimSpace(s.cfg.PipelineSystem.MergeGateCallbackURL), "/")
+			}
+			switch {
+			case msErr != nil || remoteMRSetting == nil:
+				markResultUnknown(&result, msErr, "远端 MR 设置不可达")
+			case vsErr != nil:
+				markResultUnknown(&result, vsErr, "远端 mr_verify_services 不可达")
+			case callbackURL == "":
+				markResultUnknown(&result, errors.New("not_configured: pipeline_system.merge_gate_callback_url"), "Merge Gate 回调地址未配置")
+			default:
+				evalGate := remoteMRSetting.MergeRequestSetting.EvaluationMergeGate
+				hasActiveService := hasActiveMatchingVerifyService(remoteVerifyServices, callbackURL)
+				markResultBool(&result, evalGate && hasActiveService)
+				result.CurrentValue = fmt.Sprintf("开关: %v, 校验服务激活: %v", evalGate, hasActiveService)
+			}
 
 		default:
 			totalWeight -= weight
 			continue
 		}
 
-		if result.Passed {
+		if result.Status == models.ComplianceStatusPassed || result.Status == models.ComplianceStatusExempted {
 			passedWeight += weight
 		}
 		results = append(results, result)
@@ -810,10 +909,17 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 
 	passedCount := 0
 	failedCount := 0
+	unknownCount := 0
+	exemptedCount := 0
 	for _, r := range results {
-		if r.Passed {
+		switch r.Status {
+		case models.ComplianceStatusPassed:
 			passedCount++
-		} else {
+		case models.ComplianceStatusExempted:
+			exemptedCount++
+		case models.ComplianceStatusUnknown:
+			unknownCount++
+		default:
 			failedCount++
 		}
 	}
@@ -832,6 +938,10 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 		TotalChecks:         len(results),
 		PassedChecks:        passedCount,
 		FailedChecks:        failedCount,
+		UnknownChecks:       unknownCount,
+		ExemptedChecks:      exemptedCount,
+		IsLatest:            true,
+		SnapshotDate:        now.Format("2006-01-02"),
 		Details:             detailsJSON,
 		AuditedAt:           now,
 		CreatedAt:           now,
@@ -842,6 +952,118 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 	}
 
 	return report, nil
+}
+
+func markResultBool(res *models.ComplianceCheckResult, passed bool) {
+	res.Passed = passed
+	if passed {
+		res.Status = models.ComplianceStatusPassed
+	} else {
+		res.Status = models.ComplianceStatusFailed
+	}
+}
+
+func markResultUnknown(res *models.ComplianceCheckResult, err error, fallbackMsg string) {
+	res.Status = models.ComplianceStatusUnknown
+	res.Passed = false
+	res.CurrentValue = "远端采集失败"
+	if err != nil {
+		if codehub.IsUnauthorizedCodeHubErr(err) {
+			res.ErrorReason = "403 CH.00401008: 平台服务账号缺少该仓权限"
+			return
+		}
+		res.ErrorReason = err.Error()
+		return
+	}
+	res.ErrorReason = fallbackMsg
+}
+
+func findProtectedBranchMatch(branches []RemoteProtectedBranch, defaultBranch string) *RemoteProtectedBranch {
+	var wildcard *RemoteProtectedBranch
+	for i := range branches {
+		if branches[i].Name == defaultBranch {
+			return &branches[i]
+		}
+		if branches[i].Name == "*" && wildcard == nil {
+			wildcard = &branches[i]
+		}
+	}
+	return wildcard
+}
+
+func hasActiveMatchingVerifyService(services []RemoteVerifyService, callbackURL string) bool {
+	target := strings.TrimRight(strings.TrimSpace(callbackURL), "/")
+	if target == "" {
+		return false
+	}
+	for _, svc := range services {
+		if !svc.Active {
+			continue
+		}
+		vURL := strings.TrimRight(strings.TrimSpace(svc.VerifyURL), "/")
+		if vURL == target || strings.Contains(vURL, target) {
+			return true
+		}
+	}
+	return false
+}
+
+// CanOperateRepoCompliance 判断操作者是否有权执行单仓巡检、修复计划/下发与回滚（Owner + Admin）
+func (s *ComplianceService) CanOperateRepoCompliance(userID uint, roles []string, repo *models.ManagedRepository) bool {
+	for _, r := range roles {
+		if r == commonAuth.RoleSuperAdmin || r == commonAuth.RolePipelineAdmin {
+			return true
+		}
+	}
+	return repo != nil && userID > 0 && repo.OwnerID > 0 && repo.OwnerID == userID
+}
+
+// AuditSingleRepoByIDAuthorized 校验 Owner/Admin 权限后触发单仓合规巡检
+func (s *ComplianceService) AuditSingleRepoByIDAuthorized(ctx context.Context, repoID, userID uint, roles []string) (*models.ManagedRepository, *models.RepoComplianceReport, error) {
+	repo, err := s.managedRepo.FindByID(ctx, repoID)
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			return nil, nil, NewServiceError(http.StatusNotFound, "仓库不存在")
+		}
+		return nil, nil, WrapServiceError(http.StatusInternalServerError, "查询仓库失败", err)
+	}
+	if !s.CanOperateRepoCompliance(userID, roles, repo) {
+		return nil, nil, NewServiceError(http.StatusForbidden, "仅仓库负责人或平台管理员可执行单仓合规巡检")
+	}
+
+	baseline, err := s.ResolveBaselineForRepo(ctx, repo)
+	if err != nil {
+		return nil, nil, WrapServiceError(http.StatusBadRequest, err.Error(), err)
+	}
+	report, err := s.AuditRepoCompliance(ctx, repo, baseline)
+	if err != nil {
+		return nil, nil, WrapServiceError(http.StatusInternalServerError, err.Error(), err)
+	}
+	return repo, report, nil
+}
+
+// ListLatestReports 分页查询全域最新合规台账
+func (s *ComplianceService) ListLatestReports(ctx context.Context, filter repositories.ComplianceReportListFilter) ([]models.RepoComplianceReport, int64, error) {
+	items, total, err := s.complianceRepo.ListLatestReports(ctx, filter)
+	if err != nil {
+		return nil, 0, WrapServiceError(http.StatusInternalServerError, "查询合规台账失败", err)
+	}
+	return items, total, nil
+}
+
+// GetRepoComplianceHistory 查询单仓近 days 天按日合规趋势快照
+func (s *ComplianceService) GetRepoComplianceHistory(ctx context.Context, repoID uint, days int) ([]models.RepoComplianceReport, error) {
+	if _, err := s.managedRepo.FindByID(ctx, repoID); err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			return nil, NewServiceError(http.StatusNotFound, "仓库不存在")
+		}
+		return nil, WrapServiceError(http.StatusInternalServerError, "查询仓库失败", err)
+	}
+	history, err := s.complianceRepo.ListHistoryByRepoID(ctx, repoID, days)
+	if err != nil {
+		return nil, WrapServiceError(http.StatusInternalServerError, "查询合规历史趋势失败", err)
+	}
+	return history, nil
 }
 
 // AuditSingleRepoByID 根据仓库 ID 执行单仓合规巡检

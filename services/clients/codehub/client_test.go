@@ -2,6 +2,8 @@ package codehub
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -356,5 +358,274 @@ func TestCodeHubClient_MissingBaseURL(t *testing.T) {
 	}
 	if _, _, _, err := client.CreateRemoteRepo(context.Background(), "r", "g", 1, "", ""); err == nil {
 		t.Fatal("expected error when BaseURL is empty")
+	}
+}
+
+func TestCodeHubAPIError_UnauthorizedDetection(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error_code":"CH.00401008","error_msg":"No write permission for repository","title":"Forbidden"}`))
+	}))
+	defer server.Close()
+
+	client := NewHTTPClient(models.CodeHubConfig{BaseURL: server.URL}, server.Client())
+	_, err := client.GetRemoteRepoDetail(context.Background(), "101")
+	if err == nil {
+		t.Fatal("expected error on 403 response")
+	}
+	if !IsUnauthorizedCodeHubErr(err) {
+		t.Fatalf("expected IsUnauthorizedCodeHubErr(err) == true, got false; err=%v", err)
+	}
+	var apiErr *CodeHubAPIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("expected *CodeHubAPIError, got %T", err)
+	}
+	if apiErr.HTTPStatus != http.StatusForbidden || apiErr.Code != "CH.00401008" {
+		t.Fatalf("unexpected CodeHubAPIError: %+v", apiErr)
+	}
+
+	if IsUnauthorizedCodeHubErr(errors.New("generic timeout")) {
+		t.Fatal("expected IsUnauthorizedCodeHubErr to return false for generic error")
+	}
+}
+
+func TestGetRemoteMrSetting_SingularPathAndFields(t *testing.T) {
+	t.Parallel()
+
+	var requestedPath string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestedPath = r.URL.Path
+		if r.URL.Path == "/api/v4/projects/101/merge_requests/settings" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"merge_request_iid is invalid"}`))
+			return
+		}
+		if r.URL.Path == "/api/v4/projects/101/merge_requests/setting" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{
+				"merge_request_setting": {
+					"id": 501,
+					"project_id": 101,
+					"disable_merge_by_self": true,
+					"can_force_merge": false,
+					"evaluation_merge_gate": true
+				},
+				"only_allow_merge_if_all_discussions_are_resolved": true,
+				"only_allow_merge_if_pipeline_succeeds": true
+			}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+
+	client := NewHTTPClient(models.CodeHubConfig{BaseURL: server.URL + "/api/v4"}, server.Client())
+	setting, err := client.GetRemoteMrSetting(context.Background(), "101")
+	if err != nil {
+		t.Fatalf("GetRemoteMrSetting failed: %v", err)
+	}
+	if requestedPath != "/api/v4/projects/101/merge_requests/setting" {
+		t.Fatalf("expected singular path /merge_requests/setting, got %q", requestedPath)
+	}
+	if !setting.MergeRequestSetting.DisableMergeBySelf || !setting.MergeRequestSetting.EvaluationMergeGate {
+		t.Fatalf("unexpected MR setting parsed: %+v", setting.MergeRequestSetting)
+	}
+	if !setting.OnlyAllowMergeIfPipelineSucceeds || !setting.OnlyAllowMergeIfAllDiscussionsAreResolved {
+		t.Fatalf("unexpected outer MR setting fields: %+v", setting)
+	}
+}
+
+func TestGetRemoteRepoDetail_FlexibleLanguageAndStatistics(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		langJSON string
+		wantLang string
+	}{
+		{name: "Array format", langJSON: `["Go", "#00ADD8"]`, wantLang: "Go"},
+		{name: "String format", langJSON: `"Python"`, wantLang: "Python"},
+		{name: "Empty string", langJSON: `""`, wantLang: ""},
+		{name: "Null value", langJSON: `null`, wantLang: ""},
+		{name: "Empty array", langJSON: `[]`, wantLang: ""},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var gotStatsQuery string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotStatsQuery = r.URL.Query().Get("statistics")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{
+					"id": 101,
+					"name": "repo",
+					"visibility": "private",
+					"security": "confidential",
+					"main_repository_language": ` + tc.langJSON + `,
+					"statistics": {"storage_size": 12.5}
+				}`))
+			}))
+			defer server.Close()
+
+			client := NewHTTPClient(models.CodeHubConfig{BaseURL: server.URL}, server.Client())
+			detail, err := client.GetRemoteRepoDetail(context.Background(), "101")
+			if err != nil {
+				t.Fatalf("GetRemoteRepoDetail failed: %v", err)
+			}
+			if gotStatsQuery != "true" {
+				t.Errorf("expected statistics=true query param, got %q", gotStatsQuery)
+			}
+			if detail.MainRepositoryLanguage.String() != tc.wantLang {
+				t.Errorf("expected language %q, got %q", tc.wantLang, detail.MainRepositoryLanguage.String())
+			}
+			if detail.Statistics.StorageSize != 12.5 {
+				t.Errorf("expected storage_size 12.5, got %v", detail.Statistics.StorageSize)
+			}
+		})
+	}
+
+	var emptyLang FlexibleLanguage
+	if err := json.Unmarshal([]byte(`["TypeScript", "#3178C6"]`), &emptyLang); err != nil {
+		t.Fatalf("FlexibleLanguage unmarshal failed: %v", err)
+	}
+	if emptyLang.String() != "TypeScript" {
+		t.Fatalf("expected TypeScript, got %q", emptyLang.String())
+	}
+}
+
+func TestGetRemoteProtectedBranches_WrapperAndPermissions(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/projects/101/protected_branches" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{
+			"total": 2,
+			"protected_branches": [
+				{
+					"name": "master",
+					"developers_can_push": false,
+					"developers_can_merge": false,
+					"committer_can_push": false,
+					"committer_can_merge": true,
+					"master_can_push": false,
+					"master_can_merge": true,
+					"maintainer_can_push": false,
+					"maintainer_can_merge": true,
+					"owner_can_push": false,
+					"owner_can_merge": true,
+					"no_one_can_push": true,
+					"no_one_can_merge": false,
+					"push_users": [],
+					"merge_users": []
+				},
+				{
+					"name": "empty-rule",
+					"no_one_can_push": true,
+					"no_one_can_merge": true,
+					"push_users": [],
+					"merge_users": []
+				}
+			]
+		}`))
+	}))
+	defer server.Close()
+
+	client := NewHTTPClient(models.CodeHubConfig{BaseURL: server.URL}, server.Client())
+	branches, err := client.GetRemoteProtectedBranches(context.Background(), "101")
+	if err != nil {
+		t.Fatalf("GetRemoteProtectedBranches failed: %v", err)
+	}
+	if len(branches) != 2 {
+		t.Fatalf("expected 2 protected branches, got %d", len(branches))
+	}
+	if branches[0].Name != "master" || branches[0].HasPushPermission() || !branches[0].HasMergePermission() || branches[0].IsEmptyRule() {
+		t.Fatalf("unexpected master protected branch flags: %+v", branches[0])
+	}
+	if branches[1].Name != "empty-rule" || !branches[1].IsEmptyRule() {
+		t.Fatalf("expected empty-rule to be detected as empty rule: %+v", branches[1])
+	}
+}
+
+func TestGetRemoteVerifyServices_ParsesWithoutPrivateKey(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/projects/101/mr_verify_services" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`[
+			{
+				"id": 77,
+				"name": "default",
+				"active": true,
+				"verify_url": "http://pipeline.local:8082/api/merge-gate",
+				"applied_branches": "master,main",
+				"private_key": "super-secret-private-key",
+				"auth_user": "bot"
+			}
+		]`))
+	}))
+	defer server.Close()
+
+	client := NewHTTPClient(models.CodeHubConfig{BaseURL: server.URL}, server.Client())
+	services, err := client.GetRemoteVerifyServices(context.Background(), "101")
+	if err != nil {
+		t.Fatalf("GetRemoteVerifyServices failed: %v", err)
+	}
+	if len(services) != 1 || services[0].ID != 77 || !services[0].Active || services[0].VerifyURL != "http://pipeline.local:8082/api/merge-gate" {
+		t.Fatalf("unexpected verify services: %+v", services)
+	}
+}
+
+func TestGetRemoteRepoMembers_MembersAllPagination(t *testing.T) {
+	t.Parallel()
+
+	var requestedPages []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/projects/101/members/all" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.URL.Query().Get("per_page") != "100" {
+			t.Errorf("expected per_page=100, got %q", r.URL.Query().Get("per_page"))
+		}
+		page := r.URL.Query().Get("page")
+		requestedPages = append(requestedPages, page)
+		if page == "1" {
+			w.Header().Set("x-next-page", "2")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`[{"id":1,"username":"u1","domain_group":"GRP-1"}]`))
+			return
+		}
+		if page == "2" {
+			w.Header().Set("x-next-page", "")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`[{"id":2,"username":"u2","domain_group":"GRP-2"}]`))
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer server.Close()
+
+	client := NewHTTPClient(models.CodeHubConfig{BaseURL: server.URL}, server.Client())
+	members, err := client.GetRemoteRepoMembers(context.Background(), "101")
+	if err != nil {
+		t.Fatalf("GetRemoteRepoMembers failed: %v", err)
+	}
+	if len(members) != 2 || members[0].Username != "u1" || members[1].Username != "u2" {
+		t.Fatalf("unexpected paginated members: %+v", members)
+	}
+	if strings.Join(requestedPages, ",") != "1,2" {
+		t.Fatalf("expected serial pages 1,2, got %v", requestedPages)
 	}
 }

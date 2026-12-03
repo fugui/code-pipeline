@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -94,41 +95,69 @@ func (c *HTTPClient) ConfigureRemoteACL(ctx context.Context, targetType, targetI
 	return nil
 }
 
-// GetRemoteRepoMembers 获取特定代码仓的成员列表
+// GetRemoteRepoMembers 获取特定代码仓的全量成员列表（走 /members/all 并按 x-next-page 串行翻页）
 func (c *HTTPClient) GetRemoteRepoMembers(ctx context.Context, projectID string) ([]RemoteRepoMember, error) {
-	apiURL := c.cfg.GetMembersURL
-	if apiURL == "" {
+	rawBaseURL := strings.TrimSpace(c.cfg.GetMembersURL)
+	if rawBaseURL == "" {
 		baseURL, err := c.baseURL()
 		if err != nil {
 			return nil, err
 		}
-		apiURL = fmt.Sprintf("%s/projects/%s/members", baseURL, projectID)
+		rawBaseURL = fmt.Sprintf("%s/projects/%s/members/all", baseURL, projectID)
 	} else {
-		apiURL = strings.ReplaceAll(apiURL, "{REPO_ID}", projectID)
-		apiURL = strings.ReplaceAll(apiURL, "{PROJECT_ID}", projectID)
+		rawBaseURL = strings.ReplaceAll(rawBaseURL, "{REPO_ID}", projectID)
+		rawBaseURL = strings.ReplaceAll(rawBaseURL, "{PROJECT_ID}", projectID)
 	}
 
-	body, err := c.sendRequest(ctx, "GET", apiURL, nil, utils.HTTPOptions{
-		Headers: c.buildHeaders(false, nil),
-	}, []int{http.StatusOK}, "GetRemoteRepoMembers")
+	parsedBase, err := url.Parse(rawBaseURL)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("invalid members URL %q: %w", rawBaseURL, err)
 	}
 
-	type WrappedResp struct {
-		Status string             `json:"status"`
-		Result []RemoteRepoMember `json:"result"`
+	const (
+		perPage  = 100
+		maxPages = 200
+	)
+	var allMembers []RemoteRepoMember
+	page := 1
+
+	for i := 0; i < maxPages; i++ {
+		pageURL := *parsedBase
+		q := pageURL.Query()
+		q.Set("page", strconv.Itoa(page))
+		q.Set("per_page", strconv.Itoa(perPage))
+		pageURL.RawQuery = q.Encode()
+
+		body, headers, reqErr := c.sendRequestWithMeta(ctx, "GET", pageURL.String(), nil, utils.HTTPOptions{
+			Headers: c.buildHeaders(false, nil),
+		}, []int{http.StatusOK}, "GetRemoteRepoMembers")
+		if reqErr != nil {
+			return nil, reqErr
+		}
+
+		var pageMembers []RemoteRepoMember
+		var resp struct {
+			Status string             `json:"status"`
+			Result []RemoteRepoMember `json:"result"`
+		}
+		if uErr := json.Unmarshal(body, &resp); uErr == nil && resp.Status == "success" {
+			pageMembers = resp.Result
+		} else if uErr2 := json.Unmarshal(body, &pageMembers); uErr2 != nil {
+			return nil, fmt.Errorf("failed to parse members JSON on page %d: %w", page, uErr2)
+		}
+
+		allMembers = append(allMembers, pageMembers...)
+
+		nextPageStr := strings.TrimSpace(headers.Get("x-next-page"))
+		if nextPageStr == "" {
+			break
+		}
+		nextPage, convErr := strconv.Atoi(nextPageStr)
+		if convErr != nil || nextPage <= page {
+			break
+		}
+		page = nextPage
 	}
 
-	var resp WrappedResp
-	if err := json.Unmarshal(body, &resp); err == nil && resp.Status == "success" {
-		return resp.Result, nil
-	}
-
-	var members []RemoteRepoMember
-	if err := json.Unmarshal(body, &members); err != nil {
-		return nil, fmt.Errorf("failed to parse members JSON: %w", err)
-	}
-
-	return members, nil
+	return allMembers, nil
 }

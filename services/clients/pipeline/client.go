@@ -76,6 +76,10 @@ func (c *HTTPClient) sendRequest(ctx context.Context, method, rawURL string, pay
 	return utils.SendHTTPRequestWithClient(ctx, c.httpClient, method, rawURL, payload, opt, expectedStatuses, contextMsg)
 }
 
+func (c *HTTPClient) sendRequestWithMeta(ctx context.Context, method, rawURL string, payload interface{}, opt utils.HTTPOptions, expectedStatuses []int, contextMsg string) ([]byte, http.Header, error) {
+	return utils.SendHTTPRequestWithMeta(ctx, c.httpClient, method, rawURL, payload, opt, expectedStatuses, contextMsg)
+}
+
 func (c *HTTPClient) lookupPipelineBusinessID(localPipelineID uint, allowUnscoped bool) string {
 	if c.store == nil || localPipelineID == 0 {
 		return ""

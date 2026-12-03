@@ -74,12 +74,15 @@ func RegisterRoutes(r *gin.Engine, h *Handlers) {
 			api.POST("/managed-approvals/:id/reject", h.RejectManagedApproval)
 			api.POST("/managed-approvals/:id/retry-provision", h.RetryManagedApprovalProvision)
 
-			// 合规管控只读接口
+			// 合规管控只读与 Owner 自助接口
 			api.GET("/managed-repos/compliance/baseline", h.GetGlobalComplianceBaseline)
 			api.GET("/managed-repos/compliance/baselines", h.GetComplianceBaselines)
 			api.GET("/managed-repos/compliance/baselines/:id", h.GetComplianceBaseline)
 			api.GET("/managed-repos/compliance/default-rules", h.GetDefaultComplianceRules)
+			api.GET("/managed-repos/compliance/reports", h.ListComplianceReports)
 			api.GET("/managed-repos/:id/compliance/report", h.GetRepoComplianceReport)
+			api.GET("/managed-repos/:id/compliance/history", h.GetRepoComplianceHistory)
+			api.POST("/managed-repos/:id/compliance/audit", h.TriggerSingleRepoComplianceAudit)
 			api.GET("/managed-repos/dashboard/stats", h.GetManagedDashboardStats)
 
 			// 流水线配置与方案只读/触发接口
@@ -134,7 +137,6 @@ func RegisterRoutes(r *gin.Engine, h *Handlers) {
 				admin.PUT("/managed-repos/compliance/baselines/:id", h.UpdateComplianceBaseline)
 				admin.DELETE("/managed-repos/compliance/baselines/:id", h.DeleteComplianceBaseline)
 				admin.POST("/managed-repos/compliance/audit", h.TriggerComplianceAudit)
-				admin.POST("/managed-repos/:id/compliance/audit", h.TriggerSingleRepoComplianceAudit)
 				admin.POST("/managed-repos/:id/compliance/remote-check", h.TriggerRepoRemoteProtectionCheck)
 
 				// Committer 个体管理写/管控接口

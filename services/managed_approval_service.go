@@ -824,11 +824,16 @@ func (s *ManagedApprovalService) Approve(ctx context.Context, id uint, approverI
 		}
 
 		projectIDStr := strconv.Itoa(int(remoteID))
-		if whErr := s.pipelineClient.RegisterWebhook(ctx, projectIDStr, headers); whErr != nil {
-			log.Printf("[ApproveManagedApproval] Warning: register webhook for repo %d failed: %v", remoteID, whErr)
-		}
-		if setErr := s.pipelineClient.UpdateRepoSettings(ctx, projectIDStr, headers); setErr != nil {
-			log.Printf("[ApproveManagedApproval] Warning: update repo settings for repo %d failed: %v", remoteID, setErr)
+		webhookRegistered := false
+		if s.pipelineClient != nil {
+			if whErr := s.pipelineClient.RegisterWebhook(ctx, projectIDStr, headers); whErr != nil {
+				log.Printf("[ApproveManagedApproval] Warning: register webhook for repo %d failed: %v", remoteID, whErr)
+			} else {
+				webhookRegistered = true
+			}
+			if setErr := s.pipelineClient.UpdateRepoSettings(ctx, projectIDStr, headers); setErr != nil {
+				log.Printf("[ApproveManagedApproval] Warning: update repo settings for repo %d failed: %v", remoteID, setErr)
+			}
 		}
 
 		defaultBranch := approval.DefaultBranch
@@ -859,7 +864,7 @@ func (s *ManagedApprovalService) Approve(ctx context.Context, id uint, approverI
 			Description:       approval.Description,
 			DefaultBranch:     defaultBranch,
 			IsActive:          true,
-			WebhookRegistered: true,
+			WebhookRegistered: webhookRegistered,
 			SyncToBench:       true,
 			CreatedAt:         time.Now(),
 		}

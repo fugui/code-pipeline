@@ -1,47 +1,84 @@
 package codehub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"code-pipeline/utils"
 )
 
+// FlexibleLanguage 兼容 CodeHub 返回数组 ["Go", "#00ADD8"]、字符串 "Go" 与 null 的主语言类型
+type FlexibleLanguage string
+
+// UnmarshalJSON 解析数组、字符串或 null 格式的主语言字段
+func (f *FlexibleLanguage) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*f = ""
+		return nil
+	}
+	if trimmed[0] == '[' {
+		var arr []string
+		if err := json.Unmarshal(trimmed, &arr); err != nil {
+			return err
+		}
+		if len(arr) > 0 {
+			*f = FlexibleLanguage(strings.TrimSpace(arr[0]))
+		} else {
+			*f = ""
+		}
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(trimmed, &s); err != nil {
+		return err
+	}
+	*f = FlexibleLanguage(strings.TrimSpace(s))
+	return nil
+}
+
+// String 返回语言名称字符串
+func (f FlexibleLanguage) String() string {
+	return string(f)
+}
+
 // RemoteRepoDetail 远程仓库基本信息详情
 type RemoteRepoDetail struct {
-	ID                                        uint    `json:"id"`
-	Name                                      string  `json:"name"`
-	NameWithNamespace                         string  `json:"name_with_namespace"`
-	Path                                      string  `json:"path"`
-	PathWithNamespace                         string  `json:"path_with_namespace"`
-	Description                               string  `json:"description"`
-	DefaultBranch                             string  `json:"default_branch"`
-	MainRepositoryLanguage                    *string `json:"main_repository_language"`
-	Visibility                                string  `json:"visibility"`
-	Security                                  string  `json:"security"`
-	NetworkType                               string  `json:"network_type"`
-	IsKIA                                     bool    `json:"is_kia"`
-	Archived                                  bool    `json:"archived"`
-	EmptyRepo                                 bool    `json:"empty_repo"`
-	MergeRequestsEnabled                      bool    `json:"merge_requests_enabled"`
-	IssuesEnabled                             bool    `json:"issues_enabled"`
-	WikiEnabled                               bool    `json:"wiki_enabled"`
-	JobsEnabled                               bool    `json:"jobs_enabled"`
-	ContainerRegistryEnabled                  bool    `json:"container_registry_enabled"`
-	SharedRunnersEnabled                      bool    `json:"shared_runners_enabled"`
-	PublicJobs                                bool    `json:"public_jobs"`
-	LFSEnabled                                bool    `json:"lfs_enabled"`
-	RequestAccessEnabled                      bool    `json:"request_access_enabled"`
-	MergeMethod                               string  `json:"merge_method"`
-	OnlyAllowMergeIfPipelineSucceeds          bool    `json:"only_allow_merge_if_pipeline_succeeds"`
-	OnlyAllowMergeIfAllDiscussionsAreResolved bool    `json:"only_allow_merge_if_all_discussions_are_resolved"`
-	ResolveOutdatedDiffDiscussions            bool    `json:"resolve_outdated_diff_discussions"`
-	BranchCount                               int     `json:"branch_count"`
-	TagCount                                  int     `json:"tag_count"`
-	MemberCount                               int     `json:"member_count"`
+	ID                                        uint             `json:"id"`
+	Name                                      string           `json:"name"`
+	NameWithNamespace                         string           `json:"name_with_namespace"`
+	Path                                      string           `json:"path"`
+	PathWithNamespace                         string           `json:"path_with_namespace"`
+	Description                               string           `json:"description"`
+	DefaultBranch                             string           `json:"default_branch"`
+	MainRepositoryLanguage                    FlexibleLanguage `json:"main_repository_language"`
+	Visibility                                string           `json:"visibility"`
+	Security                                  string           `json:"security"`
+	NetworkType                               string           `json:"network_type"`
+	IsKIA                                     bool             `json:"is_kia"`
+	Archived                                  bool             `json:"archived"`
+	EmptyRepo                                 bool             `json:"empty_repo"`
+	MergeRequestsEnabled                      bool             `json:"merge_requests_enabled"`
+	IssuesEnabled                             bool             `json:"issues_enabled"`
+	WikiEnabled                               bool             `json:"wiki_enabled"`
+	JobsEnabled                               bool             `json:"jobs_enabled"`
+	ContainerRegistryEnabled                  bool             `json:"container_registry_enabled"`
+	SharedRunnersEnabled                      bool             `json:"shared_runners_enabled"`
+	PublicJobs                                bool             `json:"public_jobs"`
+	LFSEnabled                                bool             `json:"lfs_enabled"`
+	RequestAccessEnabled                      bool             `json:"request_access_enabled"`
+	MergeMethod                               string           `json:"merge_method"`
+	OnlyAllowMergeIfPipelineSucceeds          bool             `json:"only_allow_merge_if_pipeline_succeeds"`
+	OnlyAllowMergeIfAllDiscussionsAreResolved bool             `json:"only_allow_merge_if_all_discussions_are_resolved"`
+	ResolveOutdatedDiffDiscussions            bool             `json:"resolve_outdated_diff_discussions"`
+	BranchCount                               int              `json:"branch_count"`
+	TagCount                                  int              `json:"tag_count"`
+	MemberCount                               int              `json:"member_count"`
 	Statistics                                struct {
 		CommitCount      int     `json:"commit_count"`
 		StorageSize      float64 `json:"storage_size"`
@@ -145,6 +182,16 @@ func (c *HTTPClient) CreateRemoteRepo(ctx context.Context, name, groupPath strin
 	return resp.ID, resp.SSHURL, resp.HTTPURL, nil
 }
 
+// RemoteVerifyService 远程 Merge Gate 校验服务信息（刻意忽略 private_key 等敏感凭据字段）
+type RemoteVerifyService struct {
+	ID              uint   `json:"id"`
+	Name            string `json:"name"`
+	Active          bool   `json:"active"`
+	VerifyURL       string `json:"verify_url"`
+	AppliedBranches string `json:"applied_branches"`
+	AuthUser        string `json:"auth_user"`
+}
+
 // GetRemoteRepoDetail 调用托管平台接口获取特定代码仓的详细信息
 func (c *HTTPClient) GetRemoteRepoDetail(ctx context.Context, projectID string) (*RemoteRepoDetail, error) {
 	baseURL, err := c.baseURL()
@@ -154,7 +201,8 @@ func (c *HTTPClient) GetRemoteRepoDetail(ctx context.Context, projectID string) 
 	apiURL := fmt.Sprintf("%s/projects/%s", baseURL, projectID)
 
 	body, err := c.sendRequest(ctx, "GET", apiURL, nil, utils.HTTPOptions{
-		Headers: c.buildHeaders(false, nil),
+		Headers:     c.buildHeaders(false, nil),
+		QueryParams: map[string]string{"statistics": "true"},
 	}, []int{http.StatusOK}, "GetRemoteRepoDetail")
 	if err != nil {
 		return nil, err
@@ -178,13 +226,13 @@ func (c *HTTPClient) GetRemoteRepoDetail(ctx context.Context, projectID string) 
 	return &detail, nil
 }
 
-// GetRemoteMrSetting 调用托管平台接口获取特定代码仓的 MR 设置信息
+// GetRemoteMrSetting 调用托管平台接口获取特定代码仓的 MR 设置信息（单数路径 /merge_requests/setting）
 func (c *HTTPClient) GetRemoteMrSetting(ctx context.Context, projectID string) (*RemoteMrSetting, error) {
 	baseURL, err := c.baseURL()
 	if err != nil {
 		return nil, err
 	}
-	apiURL := fmt.Sprintf("%s/projects/%s/merge_requests/settings", baseURL, projectID)
+	apiURL := fmt.Sprintf("%s/projects/%s/merge_requests/setting", baseURL, projectID)
 
 	body, err := c.sendRequest(ctx, "GET", apiURL, nil, utils.HTTPOptions{
 		Headers: c.buildHeaders(false, nil),
@@ -209,4 +257,42 @@ func (c *HTTPClient) GetRemoteMrSetting(ctx context.Context, projectID string) (
 	}
 
 	return &setting, nil
+}
+
+// GetRemoteVerifyServices 获取特定代码仓注册的 MR 校验服务列表（抑制响应体日志防泄漏 private_key）
+func (c *HTTPClient) GetRemoteVerifyServices(ctx context.Context, projectID string) ([]RemoteVerifyService, error) {
+	baseURL, err := c.baseURL()
+	if err != nil {
+		return nil, err
+	}
+	apiURL := fmt.Sprintf("%s/projects/%s/mr_verify_services", baseURL, projectID)
+
+	body, err := c.sendRequest(ctx, "GET", apiURL, nil, utils.HTTPOptions{
+		Headers:         c.buildHeaders(false, nil),
+		SuppressBodyLog: true,
+	}, []int{http.StatusOK}, "GetRemoteVerifyServices")
+	if err != nil {
+		return nil, err
+	}
+
+	var wrappedResult struct {
+		Status string                `json:"status"`
+		Result []RemoteVerifyService `json:"result"`
+	}
+	if err := json.Unmarshal(body, &wrappedResult); err == nil && wrappedResult.Status == "success" {
+		return wrappedResult.Result, nil
+	}
+
+	var wrappedObj struct {
+		MRVerifyServices []RemoteVerifyService `json:"mr_verify_services"`
+	}
+	if err := json.Unmarshal(body, &wrappedObj); err == nil && wrappedObj.MRVerifyServices != nil {
+		return wrappedObj.MRVerifyServices, nil
+	}
+
+	var list []RemoteVerifyService
+	if err := json.Unmarshal(body, &list); err != nil {
+		return nil, fmt.Errorf("failed to parse mr_verify_services JSON: %w", err)
+	}
+	return list, nil
 }
