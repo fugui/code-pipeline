@@ -145,7 +145,7 @@ flowchart LR
 
 ### M4：外部写客户端与开发环境 `gitlab-proxy` 联调适配
 
-- [ ] **M4.1 `codehub.Client` 写方法实现**
+- [x] **M4.1 `codehub.Client` 写方法实现**
   - **目标文件**：`services/clients/codehub/client.go`、`repo.go`、`branch.go`
   - **核心改动**：
     - `UpdateRemoteRepoSecurity`：`PUT /projects/{id}`（强制 `visibility`+`security` 成对校验与合法枚举白名单；`request_access_enabled` 可独立传）；
@@ -153,7 +153,7 @@ flowchart LR
     - `CreateEmptyProtectedBranch`（`POST /protected_branches`）+ `UpdateProtectedBranch`（`PUT /repository/branches/protect` 局部更新 `access_level_string` / `push_user`）；
     - `CreateRemoteVerifyService` / `UpdateRemoteVerifyService`（全量传参含 `applied_branches`）/ `DeleteRemoteVerifyService`。
 
-- [ ] **M4.2 `gitlab-proxy` 全量同构适配**
+- [x] **M4.2 `gitlab-proxy` 全量同构适配**
   - **目标文件**：`gitlab-proxy/proxy.go`、`gitlab-proxy/config.go`、`gitlab-proxy/proxy_test.go`
   - **核心改动**：适配单数 `GET/PUT .../merge_requests/setting` 局部状态持久化、`main_repository_language` 数组与 `storage_size` MB 换算、`GET .../protected_branches` `{total, protected_branches[]}` 包装 + `PUT .../repository/branches/protect`、`/members/all` 分页头，以及 `mr_verify_services` CRUD 模拟（含 `CH.00401999`/`CH.00408040`/`CH.00405174` 校验）。
   - **Red 用例与 M4 Gate**：`services/clients/codehub/client_test.go` & `gitlab-proxy/proxy_test.go` 全覆盖，`make test`、`make gitlab-proxy`、`make lint` 全绿。

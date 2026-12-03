@@ -31,6 +31,19 @@ func (e *CodeHubAPIError) Error() string {
 	return fmt.Sprintf("codehub API error (status=%d): %s", e.HTTPStatus, msg)
 }
 
+const (
+	// ErrCodeNoWritePermission 表示平台账号缺少目标代码仓写权限 (HTTP 403)
+	ErrCodeNoWritePermission = "CH.00401008"
+	// ErrCodeInvalidParam 表示请求参数校验失败，例如缺少 applied_branches 等必填字段 (HTTP 400)
+	ErrCodeInvalidParam = "CH.00401999"
+	// ErrCodeProtectedBranchExists 表示保护分支规则已存在冲突 (HTTP 409)
+	ErrCodeProtectedBranchExists = "CH.00404001"
+	// ErrCodeVerifyServiceProbeError 表示开启 Merge Gate 时回调探活失败 (HTTP 422)
+	ErrCodeVerifyServiceProbeError = "CH.00405174"
+	// ErrCodeVerifyServiceInvalidURL 表示 Merge Gate verify_url 非法或不可达 (HTTP 422)
+	ErrCodeVerifyServiceInvalidURL = "CH.00408040"
+)
+
 // IsCodeHubErrorCode 判断错误是否为指定的 CodeHub 业务错误码
 func IsCodeHubErrorCode(err error, code string) bool {
 	if err == nil || code == "" {
@@ -45,7 +58,22 @@ func IsCodeHubErrorCode(err error, code string) bool {
 
 // IsUnauthorizedCodeHubErr 判断错误是否为 CodeHub 无写权限错误 (403 CH.00401008)
 func IsUnauthorizedCodeHubErr(err error) bool {
-	return IsCodeHubErrorCode(err, "CH.00401008")
+	return IsCodeHubErrorCode(err, ErrCodeNoWritePermission)
+}
+
+// IsProtectedBranchExistsErr 判断错误是否为保护分支规则已存在冲突 (409 CH.00404001)
+func IsProtectedBranchExistsErr(err error) bool {
+	return IsCodeHubErrorCode(err, ErrCodeProtectedBranchExists)
+}
+
+// IsVerifyServiceProbeErr 判断错误是否为 Merge Gate 回调探活失败 (422 CH.00405174)
+func IsVerifyServiceProbeErr(err error) bool {
+	return IsCodeHubErrorCode(err, ErrCodeVerifyServiceProbeError)
+}
+
+// IsVerifyServiceInvalidURLErr 判断错误是否为 Merge Gate verify_url 非法或不可达 (422 CH.00408040)
+func IsVerifyServiceInvalidURLErr(err error) bool {
+	return IsCodeHubErrorCode(err, ErrCodeVerifyServiceInvalidURL)
 }
 
 func parseCodeHubError(err error) error {
@@ -93,12 +121,19 @@ type Client interface {
 	GetMrListFromGitRemote(ctx context.Context, projectID, repoName string, contextHeaders map[string]string) ([]GitMr, error)
 	CreateRemoteRepo(ctx context.Context, name, groupPath string, groupID uint, tags, description string) (uint, string, string, error)
 	GetRemoteRepoDetail(ctx context.Context, projectID string) (*RemoteRepoDetail, error)
+	UpdateRemoteRepoSecurity(ctx context.Context, projectID string, payload RepoSecurityUpdatePayload) error
 	GetRemoteMrSetting(ctx context.Context, projectID string) (*RemoteMrSetting, error)
+	UpdateRemoteMrSetting(ctx context.Context, projectID string, patch map[string]interface{}) error
 	GetRemoteProtectedBranches(ctx context.Context, projectID string) ([]RemoteProtectedBranch, error)
 	GetRemoteVerifyServices(ctx context.Context, projectID string) ([]RemoteVerifyService, error)
+	CreateRemoteVerifyService(ctx context.Context, projectID string, input VerifyServicePayload) (*RemoteVerifyService, error)
+	UpdateRemoteVerifyService(ctx context.Context, projectID string, serviceID uint, input VerifyServicePayload) (*RemoteVerifyService, error)
+	DeleteRemoteVerifyService(ctx context.Context, projectID string, serviceID uint) error
 	CreateRemoteBranch(ctx context.Context, projectID, branchName, ref string) error
 	DeleteRemoteBranch(ctx context.Context, projectID, branchName string) error
 	ConfigureBranchProtection(ctx context.Context, projectID, branchPattern string) error
+	CreateEmptyProtectedBranch(ctx context.Context, projectID, branchName string) error
+	UpdateProtectedBranch(ctx context.Context, projectID string, req UpdateProtectedBranchInput) error
 	GetRemoteProjectBranchCount(ctx context.Context, projectID string) (int, error)
 	GetRemoteBranchesDetail(ctx context.Context, projectID string, branchCount int) ([]RemoteBranchDetail, error)
 	GetRemoteGroupDetails(ctx context.Context, fullPath string) (uint, error)

@@ -32,11 +32,14 @@ mock_committers:
 # 为 GitLab 仓库详情补充的企业内网合规扩展默认字段
 mock_repo_defaults:
   is_kia: false
-  security: "private"
+  security: "confidential"
   network_type: "internal"
   main_repository_language: "Go"
 
-# 模拟企业版 MR 审批设置（响应 GET /projects/{id}/merge_requests/settings）
+# 将 GitLab 上游 statistics.storage_size (Bytes) 换算为 CodeHub 口径的 MB
+convert_storage_size_to_mb: true
+
+# 模拟企业版 MR 审批设置（响应 GET/PUT /projects/{id}/merge_requests/setting）
 mock_mr_setting:
   merge_request_setting:
     id: 1

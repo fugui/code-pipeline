@@ -296,3 +296,174 @@ func (c *HTTPClient) GetRemoteVerifyServices(ctx context.Context, projectID stri
 	}
 	return list, nil
 }
+
+// RepoSecurityUpdatePayload 定义 PUT /projects/{id} 安全属性更新参数（visibility 与 security 必须成对传递）
+type RepoSecurityUpdatePayload struct {
+	Visibility           string `json:"visibility,omitempty"`
+	Security             string `json:"security,omitempty"`
+	RequestAccessEnabled *bool  `json:"request_access_enabled,omitempty"`
+}
+
+// UpdateRemoteRepoSecurity 调用 PUT /projects/{id} 更新代码仓安全属性与访问申请开关
+func (c *HTTPClient) UpdateRemoteRepoSecurity(ctx context.Context, projectID string, payload RepoSecurityUpdatePayload) error {
+	vis := strings.TrimSpace(payload.Visibility)
+	sec := strings.TrimSpace(payload.Security)
+	if (vis != "") != (sec != "") {
+		return fmt.Errorf("visibility and security must be specified together")
+	}
+	if vis != "" {
+		if vis != "private" && vis != "internal" {
+			return fmt.Errorf("invalid visibility %q: must be private or internal", vis)
+		}
+		if sec != "confidential" && sec != "open_source" {
+			return fmt.Errorf("invalid security %q: must be confidential or open_source", sec)
+		}
+	}
+	if vis == "" && payload.RequestAccessEnabled == nil {
+		return fmt.Errorf("at least one repo security field must be provided")
+	}
+
+	baseURL, err := c.baseURL()
+	if err != nil {
+		return err
+	}
+
+	reqBody := make(map[string]interface{}, 3)
+	if vis != "" {
+		reqBody["visibility"] = vis
+		reqBody["security"] = sec
+	}
+	if payload.RequestAccessEnabled != nil {
+		reqBody["request_access_enabled"] = *payload.RequestAccessEnabled
+	}
+
+	apiURL := fmt.Sprintf("%s/projects/%s", baseURL, projectID)
+	_, err = c.sendRequest(ctx, http.MethodPut, apiURL, reqBody, utils.HTTPOptions{
+		Headers: c.buildHeaders(true, nil),
+	}, []int{http.StatusOK}, "UpdateRemoteRepoSecurity")
+	return err
+}
+
+// UpdateRemoteMrSetting 调用 PUT /projects/{id}/merge_requests/setting 局部更新代码仓 MR 设置（含外层字段）
+func (c *HTTPClient) UpdateRemoteMrSetting(ctx context.Context, projectID string, patch map[string]interface{}) error {
+	if len(patch) == 0 {
+		return fmt.Errorf("mr setting patch cannot be empty")
+	}
+	baseURL, err := c.baseURL()
+	if err != nil {
+		return err
+	}
+
+	apiURL := fmt.Sprintf("%s/projects/%s/merge_requests/setting", baseURL, projectID)
+	_, err = c.sendRequest(ctx, http.MethodPut, apiURL, patch, utils.HTTPOptions{
+		Headers: c.buildHeaders(true, nil),
+	}, []int{http.StatusOK}, "UpdateRemoteMrSetting")
+	return err
+}
+
+// VerifyServicePayload 定义 Create/Update MR 校验服务全量请求载荷（含 applied_branches）
+type VerifyServicePayload struct {
+	Name            string `json:"name"`
+	Active          bool   `json:"active"`
+	VerifyURL       string `json:"verify_url"`
+	AppliedBranches string `json:"applied_branches"`
+	AuthUser        string `json:"auth_user"`
+	PrivateKey      string `json:"private_key"`
+}
+
+func validateVerifyServicePayload(input VerifyServicePayload) (VerifyServicePayload, error) {
+	input.Name = strings.TrimSpace(input.Name)
+	input.VerifyURL = strings.TrimSpace(input.VerifyURL)
+	input.AppliedBranches = strings.TrimSpace(input.AppliedBranches)
+	input.AuthUser = strings.TrimSpace(input.AuthUser)
+	if input.Name == "" {
+		return input, fmt.Errorf("verify service name is required")
+	}
+	if input.VerifyURL == "" {
+		return input, fmt.Errorf("verify service verify_url is required")
+	}
+	if input.AppliedBranches == "" {
+		return input, fmt.Errorf("verify service applied_branches is required")
+	}
+	return input, nil
+}
+
+func decodeRemoteVerifyService(body []byte) (*RemoteVerifyService, error) {
+	var wrapped struct {
+		Status string              `json:"status"`
+		Result RemoteVerifyService `json:"result"`
+	}
+	if err := json.Unmarshal(body, &wrapped); err == nil && wrapped.Status == "success" && wrapped.Result.ID > 0 {
+		return &wrapped.Result, nil
+	}
+	var item RemoteVerifyService
+	if err := json.Unmarshal(body, &item); err != nil {
+		return nil, fmt.Errorf("failed to parse mr_verify_service JSON: %w", err)
+	}
+	return &item, nil
+}
+
+// CreateRemoteVerifyService 注册 Merge Gate MR 校验服务（抑制请求/响应日志防泄漏 private_key）
+func (c *HTTPClient) CreateRemoteVerifyService(ctx context.Context, projectID string, input VerifyServicePayload) (*RemoteVerifyService, error) {
+	validated, err := validateVerifyServicePayload(input)
+	if err != nil {
+		return nil, err
+	}
+	baseURL, err := c.baseURL()
+	if err != nil {
+		return nil, err
+	}
+
+	apiURL := fmt.Sprintf("%s/projects/%s/mr_verify_services", baseURL, projectID)
+	body, err := c.sendRequest(ctx, http.MethodPost, apiURL, validated, utils.HTTPOptions{
+		Headers:         c.buildHeaders(true, nil),
+		SuppressBodyLog: true,
+	}, []int{http.StatusOK, http.StatusCreated}, "CreateRemoteVerifyService")
+	if err != nil {
+		return nil, err
+	}
+	return decodeRemoteVerifyService(body)
+}
+
+// UpdateRemoteVerifyService 全量更新已注册的 Merge Gate MR 校验服务（必传 applied_branches 等全量字段）
+func (c *HTTPClient) UpdateRemoteVerifyService(ctx context.Context, projectID string, serviceID uint, input VerifyServicePayload) (*RemoteVerifyService, error) {
+	if serviceID == 0 {
+		return nil, fmt.Errorf("verify service id must be positive")
+	}
+	validated, err := validateVerifyServicePayload(input)
+	if err != nil {
+		return nil, err
+	}
+	baseURL, err := c.baseURL()
+	if err != nil {
+		return nil, err
+	}
+
+	apiURL := fmt.Sprintf("%s/projects/%s/mr_verify_services/%d", baseURL, projectID, serviceID)
+	body, err := c.sendRequest(ctx, http.MethodPut, apiURL, validated, utils.HTTPOptions{
+		Headers:         c.buildHeaders(true, nil),
+		SuppressBodyLog: true,
+	}, []int{http.StatusOK}, "UpdateRemoteVerifyService")
+	if err != nil {
+		return nil, err
+	}
+	return decodeRemoteVerifyService(body)
+}
+
+// DeleteRemoteVerifyService 删除已注册的 Merge Gate MR 校验服务
+func (c *HTTPClient) DeleteRemoteVerifyService(ctx context.Context, projectID string, serviceID uint) error {
+	if serviceID == 0 {
+		return fmt.Errorf("verify service id must be positive")
+	}
+	baseURL, err := c.baseURL()
+	if err != nil {
+		return err
+	}
+
+	apiURL := fmt.Sprintf("%s/projects/%s/mr_verify_services/%d", baseURL, projectID, serviceID)
+	_, err = c.sendRequest(ctx, http.MethodDelete, apiURL, nil, utils.HTTPOptions{
+		Headers:         c.buildHeaders(false, nil),
+		SuppressBodyLog: true,
+	}, []int{http.StatusOK, http.StatusNoContent}, "DeleteRemoteVerifyService")
+	return err
+}

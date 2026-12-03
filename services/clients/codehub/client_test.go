@@ -629,3 +629,329 @@ func TestGetRemoteRepoMembers_MembersAllPagination(t *testing.T) {
 		t.Fatalf("expected serial pages 1,2, got %v", requestedPages)
 	}
 }
+
+func TestUpdateRemoteRepoSecurity(t *testing.T) {
+	t.Parallel()
+
+	t.Run("成对更新 visibility 和 security 并支持独立更新 request_access_enabled", func(t *testing.T) {
+		var receivedBodies []map[string]interface{}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPut || r.URL.Path != "/projects/101" {
+				t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+			}
+			raw, _ := io.ReadAll(r.Body)
+			var body map[string]interface{}
+			if err := json.Unmarshal(raw, &body); err != nil {
+				t.Fatalf("invalid json body: %v", err)
+			}
+			receivedBodies = append(receivedBodies, body)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"id":101}`))
+		}))
+		defer server.Close()
+
+		client := NewHTTPClient(models.CodeHubConfig{BaseURL: server.URL}, server.Client())
+		if err := client.UpdateRemoteRepoSecurity(context.Background(), "101", RepoSecurityUpdatePayload{
+			Visibility: "private",
+			Security:   "confidential",
+		}); err != nil {
+			t.Fatalf("UpdateRemoteRepoSecurity paired failed: %v", err)
+		}
+
+		reqAccess := false
+		if err := client.UpdateRemoteRepoSecurity(context.Background(), "101", RepoSecurityUpdatePayload{
+			RequestAccessEnabled: &reqAccess,
+		}); err != nil {
+			t.Fatalf("UpdateRemoteRepoSecurity request_access_enabled failed: %v", err)
+		}
+
+		if len(receivedBodies) != 2 {
+			t.Fatalf("expected 2 requests, got %d", len(receivedBodies))
+		}
+		if receivedBodies[0]["visibility"] != "private" || receivedBodies[0]["security"] != "confidential" {
+			t.Fatalf("unexpected paired body: %#v", receivedBodies[0])
+		}
+		if v, ok := receivedBodies[1]["request_access_enabled"].(bool); !ok || v {
+			t.Fatalf("expected request_access_enabled=false, got %#v", receivedBodies[1])
+		}
+	})
+
+	t.Run("参数校验拒绝单传或非法枚举并识别 CH.00401008", func(t *testing.T) {
+		var calls int
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"code":"CH.00401008","message":"no permission"}`))
+		}))
+		defer server.Close()
+
+		client := NewHTTPClient(models.CodeHubConfig{BaseURL: server.URL}, server.Client())
+
+		if err := client.UpdateRemoteRepoSecurity(context.Background(), "101", RepoSecurityUpdatePayload{}); err == nil {
+			t.Fatalf("expected error on empty payload")
+		}
+		if err := client.UpdateRemoteRepoSecurity(context.Background(), "101", RepoSecurityUpdatePayload{Visibility: "private"}); err == nil {
+			t.Fatalf("expected error when security missing")
+		}
+		if err := client.UpdateRemoteRepoSecurity(context.Background(), "101", RepoSecurityUpdatePayload{Security: "confidential"}); err == nil {
+			t.Fatalf("expected error when visibility missing")
+		}
+		if err := client.UpdateRemoteRepoSecurity(context.Background(), "101", RepoSecurityUpdatePayload{Visibility: "public", Security: "confidential"}); err == nil {
+			t.Fatalf("expected error for invalid visibility public")
+		}
+		if err := client.UpdateRemoteRepoSecurity(context.Background(), "101", RepoSecurityUpdatePayload{Visibility: "internal", Security: "inner_source"}); err == nil {
+			t.Fatalf("expected error for invalid security inner_source")
+		}
+		if calls != 0 {
+			t.Fatalf("expected 0 HTTP calls on validation error, got %d", calls)
+		}
+
+		err := client.UpdateRemoteRepoSecurity(context.Background(), "101", RepoSecurityUpdatePayload{
+			Visibility: "private",
+			Security:   "open_source",
+		})
+		if !IsUnauthorizedCodeHubErr(err) {
+			t.Fatalf("expected CH.00401008 error, got %v", err)
+		}
+	})
+}
+
+func TestUpdateRemoteMrSetting(t *testing.T) {
+	t.Parallel()
+
+	var calls int
+	var gotBody map[string]interface{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.Method != http.MethodPut || r.URL.Path != "/projects/101/merge_requests/setting" {
+			t.Fatalf("expected PUT /projects/101/merge_requests/setting, got %s %s", r.Method, r.URL.Path)
+		}
+		if calls == 2 {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"code":"CH.00401008","message":"no permission"}`))
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &gotBody)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"merge_request_setting":{"disable_merge_by_self":true}}`))
+	}))
+	defer server.Close()
+
+	client := NewHTTPClient(models.CodeHubConfig{BaseURL: server.URL}, server.Client())
+
+	if err := client.UpdateRemoteMrSetting(context.Background(), "101", nil); err == nil {
+		t.Fatalf("expected error on empty patch")
+	}
+	if calls != 0 {
+		t.Fatalf("expected 0 HTTP calls on empty patch, got %d", calls)
+	}
+
+	err := client.UpdateRemoteMrSetting(context.Background(), "101", map[string]interface{}{
+		"disable_merge_by_self":                 true,
+		"only_allow_merge_if_pipeline_succeeds": true,
+	})
+	if err != nil {
+		t.Fatalf("UpdateRemoteMrSetting failed: %v", err)
+	}
+	if gotBody["disable_merge_by_self"] != true || gotBody["only_allow_merge_if_pipeline_succeeds"] != true {
+		t.Fatalf("unexpected patch payload: %#v", gotBody)
+	}
+
+	err403 := client.UpdateRemoteMrSetting(context.Background(), "101", map[string]interface{}{"can_force_merge": false})
+	if !IsUnauthorizedCodeHubErr(err403) {
+		t.Fatalf("expected IsUnauthorizedCodeHubErr true, got %v", err403)
+	}
+}
+
+func TestProtectedBranchWriteMethods(t *testing.T) {
+	t.Parallel()
+
+	var createCalls, protectCalls int
+	var lastProtectBody map[string]interface{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/projects/101/protected_branches":
+			createCalls++
+			if createCalls == 2 {
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"code":"CH.00404001","message":"protected branch already exists"}`))
+				return
+			}
+			raw, _ := io.ReadAll(r.Body)
+			var body map[string]interface{}
+			_ = json.Unmarshal(raw, &body)
+			if len(body) != 1 || body["name"] != "main" {
+				t.Fatalf("unexpected CreateEmptyProtectedBranch payload: %#v", body)
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"name":"main"}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/projects/101/repository/branches/protect":
+			protectCalls++
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &lastProtectBody)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"name":"main"}`))
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	client := NewHTTPClient(models.CodeHubConfig{BaseURL: server.URL}, server.Client())
+
+	if err := client.CreateEmptyProtectedBranch(context.Background(), "101", " "); err == nil {
+		t.Fatalf("expected error on blank branchName")
+	}
+	if err := client.CreateEmptyProtectedBranch(context.Background(), "101", "main"); err != nil {
+		t.Fatalf("CreateEmptyProtectedBranch failed: %v", err)
+	}
+	errConflict := client.CreateEmptyProtectedBranch(context.Background(), "101", "main")
+	if !IsProtectedBranchExistsErr(errConflict) {
+		t.Fatalf("expected CH.00404001 conflict error, got %v", errConflict)
+	}
+
+	if err := client.UpdateProtectedBranch(context.Background(), "101", UpdateProtectedBranchInput{Name: "main"}); err == nil {
+		t.Fatalf("expected error when no update fields provided")
+	}
+
+	pushLevels := ""
+	mergeLevels := "35,40,50"
+	pushUser := ""
+	if err := client.UpdateProtectedBranch(context.Background(), "101", UpdateProtectedBranchInput{
+		Name:              "main",
+		PushAccessLevels:  &pushLevels,
+		MergeAccessLevels: &mergeLevels,
+		PushUser:          &pushUser,
+	}); err != nil {
+		t.Fatalf("UpdateProtectedBranch failed: %v", err)
+	}
+	if protectCalls != 1 {
+		t.Fatalf("expected 1 protect PUT call, got %d", protectCalls)
+	}
+	if v, ok := lastProtectBody["push_access_levels"]; !ok || v != "" {
+		t.Fatalf("expected push_access_levels=\"\", got %#v", lastProtectBody)
+	}
+	if lastProtectBody["merge_access_levels"] != "35,40,50" {
+		t.Fatalf("expected merge_access_levels=35,40,50, got %#v", lastProtectBody["merge_access_levels"])
+	}
+	if v, ok := lastProtectBody["push_user"]; !ok || v != "" {
+		t.Fatalf("expected push_user=\"\", got %#v", lastProtectBody)
+	}
+}
+
+func TestRemoteVerifyServiceCRUD(t *testing.T) {
+	t.Parallel()
+
+	var scenario string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/projects/101/mr_verify_services":
+			switch scenario {
+			case "invalid_url":
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = w.Write([]byte(`{"code":"CH.00408040","message":"verify_url unreachable"}`))
+			case "probe_fail":
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = w.Write([]byte(`{"code":"CH.00405174","message":"verify probe failed"}`))
+			default:
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte(`{"id":9,"name":"default","active":true,"verify_url":"http://pipeline.local:8082/api/merge-gate","applied_branches":"main"}`))
+			}
+		case r.Method == http.MethodPut && r.URL.Path == "/projects/101/mr_verify_services/9":
+			if scenario == "missing_applied_branches" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"code":"CH.00401999","message":"applied_branches required"}`))
+				return
+			}
+			raw, _ := io.ReadAll(r.Body)
+			var body map[string]interface{}
+			_ = json.Unmarshal(raw, &body)
+			if body["applied_branches"] != "main,master" {
+				t.Fatalf("expected full applied_branches in PUT, got %#v", body)
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"id":9,"name":"default","active":true,"verify_url":"http://pipeline.local:8082/api/merge-gate","applied_branches":"main,master"}`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/projects/101/mr_verify_services/9":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	client := NewHTTPClient(models.CodeHubConfig{BaseURL: server.URL}, server.Client())
+
+	if _, err := client.CreateRemoteVerifyService(context.Background(), "101", VerifyServicePayload{Name: "default"}); err == nil {
+		t.Fatalf("expected validation error when verify_url/applied_branches missing")
+	}
+
+	created, err := client.CreateRemoteVerifyService(context.Background(), "101", VerifyServicePayload{
+		Name:            "default",
+		Active:          true,
+		VerifyURL:       "http://pipeline.local:8082/api/merge-gate",
+		AppliedBranches: "main",
+	})
+	if err != nil || created.ID != 9 {
+		t.Fatalf("CreateRemoteVerifyService failed: %v, resp=%+v", err, created)
+	}
+
+	scenario = "invalid_url"
+	_, errInvalidURL := client.CreateRemoteVerifyService(context.Background(), "101", VerifyServicePayload{
+		Name:            "default",
+		Active:          true,
+		VerifyURL:       "http://127.0.0.1:8082/api/merge-gate",
+		AppliedBranches: "main",
+	})
+	if !IsVerifyServiceInvalidURLErr(errInvalidURL) {
+		t.Fatalf("expected CH.00408040, got %v", errInvalidURL)
+	}
+
+	scenario = "probe_fail"
+	_, errProbe := client.CreateRemoteVerifyService(context.Background(), "101", VerifyServicePayload{
+		Name:            "default",
+		Active:          true,
+		VerifyURL:       "http://pipeline.local:8082/api/merge-gate",
+		AppliedBranches: "main",
+	})
+	if !IsVerifyServiceProbeErr(errProbe) {
+		t.Fatalf("expected CH.00405174, got %v", errProbe)
+	}
+
+	scenario = ""
+	if _, err := client.UpdateRemoteVerifyService(context.Background(), "101", 9, VerifyServicePayload{
+		Name:      "default",
+		VerifyURL: "http://pipeline.local:8082/api/merge-gate",
+	}); err == nil {
+		t.Fatalf("expected validation error when applied_branches missing on update")
+	}
+
+	scenario = "missing_applied_branches"
+	_, err400 := client.UpdateRemoteVerifyService(context.Background(), "101", 9, VerifyServicePayload{
+		Name:            "default",
+		Active:          true,
+		VerifyURL:       "http://pipeline.local:8082/api/merge-gate",
+		AppliedBranches: "main",
+	})
+	if !IsCodeHubErrorCode(err400, ErrCodeInvalidParam) {
+		t.Fatalf("expected CH.00401999, got %v", err400)
+	}
+
+	scenario = ""
+	updated, err := client.UpdateRemoteVerifyService(context.Background(), "101", 9, VerifyServicePayload{
+		Name:            "default",
+		Active:          true,
+		VerifyURL:       "http://pipeline.local:8082/api/merge-gate",
+		AppliedBranches: "main,master",
+	})
+	if err != nil || updated.AppliedBranches != "main,master" {
+		t.Fatalf("UpdateRemoteVerifyService failed: %v, resp=%+v", err, updated)
+	}
+
+	if err := client.DeleteRemoteVerifyService(context.Background(), "101", 0); err == nil {
+		t.Fatalf("expected error on serviceID=0")
+	}
+	if err := client.DeleteRemoteVerifyService(context.Background(), "101", 9); err != nil {
+		t.Fatalf("DeleteRemoteVerifyService failed: %v", err)
+	}
+}

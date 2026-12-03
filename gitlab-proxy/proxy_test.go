@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -155,17 +156,19 @@ func TestCreateProjectTransform(t *testing.T) {
 
 func TestGetProjectEnrichmentAndBranchCount(t *testing.T) {
 	proxy, _ := newTestProxy(t, func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/v4/projects/88":
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/88":
 			if r.URL.Query().Get("statistics") != "true" {
 				t.Fatalf("缺少 statistics=true")
 			}
-			_, _ = w.Write([]byte(`{"id":88,"name":"repo88","visibility":"private"}`))
-		case "/api/v4/projects/88/repository/branches":
+			_, _ = w.Write([]byte(`{"id":88,"name":"repo88","visibility":"private","statistics":{"commit_count":12,"storage_size":104857600}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/88/repository/branches":
 			w.Header().Set("X-Total", "7")
 			_, _ = w.Write([]byte(`[{"name":"main"}]`))
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v4/projects/88":
+			_, _ = w.Write([]byte(`{"id":88,"visibility":"private","request_access_enabled":false}`))
 		default:
-			t.Fatalf("意外请求路径: %s", r.URL.Path)
+			t.Fatalf("意外请求路径: %s %s", r.Method, r.URL.Path)
 		}
 	}, nil)
 
@@ -178,14 +181,48 @@ func TestGetProjectEnrichmentAndBranchCount(t *testing.T) {
 	if int(proj["branch_count"].(float64)) != 7 {
 		t.Fatalf("期望 branch_count=7，得到 %#v", proj["branch_count"])
 	}
-	if proj["network_type"] != "internal" || proj["security"] != "private" {
+	if proj["network_type"] != "internal" || proj["security"] != "confidential" {
 		t.Fatalf("未注入合规默认字段: %#v", proj)
+	}
+	langArr, ok := proj["main_repository_language"].([]interface{})
+	if !ok || len(langArr) == 0 || langArr[0] != "Go" {
+		t.Fatalf("期望 main_repository_language 为数组 [\"Go\", ...], 得到 %#v", proj["main_repository_language"])
+	}
+	stats, _ := proj["statistics"].(map[string]interface{})
+	if stats["storage_size"].(float64) != 100 {
+		t.Fatalf("期望 storage_size 换算为 100 MB, 得到 %#v", stats["storage_size"])
+	}
+
+	// 单传 visibility 应报 400 CH.00401999
+	recBadPair := doProxyRequest(t, proxy, http.MethodPut, "/api/v4/projects/88", map[string]interface{}{
+		"visibility": "private",
+	})
+	if recBadPair.Code != http.StatusBadRequest || !strings.Contains(recBadPair.Body.String(), "CH.00401999") {
+		t.Fatalf("单传 visibility 应返回 400 CH.00401999，得到 %d %s", recBadPair.Code, recBadPair.Body.String())
+	}
+
+	// 合法成对更新与独立更新 request_access_enabled
+	reqAccess := false
+	recPut := doProxyRequest(t, proxy, http.MethodPut, "/api/v4/projects/88", map[string]interface{}{
+		"visibility":             "internal",
+		"security":               "open_source",
+		"request_access_enabled": reqAccess,
+	})
+	if recPut.Code != http.StatusOK {
+		t.Fatalf("成对更新失败: %d %s", recPut.Code, recPut.Body.String())
+	}
+
+	recAfter := doProxyRequest(t, proxy, http.MethodGet, "/api/v4/projects/88", nil)
+	var projAfter map[string]interface{}
+	_ = json.Unmarshal(recAfter.Body.Bytes(), &projAfter)
+	if projAfter["visibility"] != "internal" || projAfter["security"] != "open_source" || projAfter["request_access_enabled"] != false {
+		t.Fatalf("PUT 后的安全属性未持久反映到 GET: %#v", projAfter)
 	}
 }
 
 func TestGetMRSettingsDefaultAndOverride(t *testing.T) {
 	proxy, _ := newTestProxy(t, func(w http.ResponseWriter, r *http.Request) {
-		t.Fatalf("不应向上游转发 MR settings 请求")
+		t.Fatalf("不应向上游转发 MR setting 请求: %s %s", r.Method, r.URL.Path)
 	}, func(c *Config) {
 		c.MockMRSettingOverrides = map[string]map[string]interface{}{
 			"202": {
@@ -197,7 +234,22 @@ func TestGetMRSettingsDefaultAndOverride(t *testing.T) {
 		}
 	})
 
-	recDefault := doProxyRequest(t, proxy, http.MethodGet, "/api/v1/projects/101/merge_requests/settings", nil)
+	// 复数 settings 路径必须对齐 CodeHub 返回 400
+	recPlural := doProxyRequest(t, proxy, http.MethodGet, "/api/v4/projects/101/merge_requests/settings", nil)
+	if recPlural.Code != http.StatusBadRequest {
+		t.Fatalf("复数 /merge_requests/settings 应返回 400，得到 %d", recPlural.Code)
+	}
+
+	// PATCH 方法必须返回 404
+	recPatch := doProxyRequest(t, proxy, http.MethodPatch, "/api/v4/projects/101/merge_requests/setting", map[string]interface{}{
+		"disable_merge_by_self": false,
+	})
+	if recPatch.Code != http.StatusNotFound {
+		t.Fatalf("PATCH /merge_requests/setting 应返回 404，得到 %d", recPatch.Code)
+	}
+
+	// 单数 GET 返回默认与 override
+	recDefault := doProxyRequest(t, proxy, http.MethodGet, "/api/v1/projects/101/merge_requests/setting", nil)
 	if recDefault.Code != http.StatusOK {
 		t.Fatalf("期望 200，得到 %d", recDefault.Code)
 	}
@@ -205,9 +257,29 @@ func TestGetMRSettingsDefaultAndOverride(t *testing.T) {
 		t.Fatalf("默认 MR 设置异常: %s", recDefault.Body.String())
 	}
 
-	recOverride := doProxyRequest(t, proxy, http.MethodGet, "/api/v1/projects/202/merge_requests/settings", nil)
+	recOverride := doProxyRequest(t, proxy, http.MethodGet, "/api/v1/projects/202/merge_requests/setting", nil)
 	if !strings.Contains(recOverride.Body.String(), `"can_force_merge":true`) {
 		t.Fatalf("项目覆盖 MR 设置未生效: %s", recOverride.Body.String())
+	}
+
+	// 单数 PUT 局部更新内层与外层字段，并持久化保留未传字段
+	recUpdate := doProxyRequest(t, proxy, http.MethodPut, "/api/v4/projects/202/merge_requests/setting", map[string]interface{}{
+		"disable_merge_by_self":                 true,
+		"only_allow_merge_if_pipeline_succeeds": false,
+	})
+	if recUpdate.Code != http.StatusOK {
+		t.Fatalf("PUT /merge_requests/setting 失败: %d %s", recUpdate.Code, recUpdate.Body.String())
+	}
+
+	recAfter := doProxyRequest(t, proxy, http.MethodGet, "/api/v4/projects/202/merge_requests/setting", nil)
+	var afterMap map[string]interface{}
+	_ = json.Unmarshal(recAfter.Body.Bytes(), &afterMap)
+	inner, _ := afterMap["merge_request_setting"].(map[string]interface{})
+	if inner["disable_merge_by_self"] != true || inner["can_force_merge"] != true {
+		t.Fatalf("局部更新后内层字段异常: %#v", inner)
+	}
+	if afterMap["only_allow_merge_if_pipeline_succeeds"] != false {
+		t.Fatalf("外层字段更新未持久化: %#v", afterMap)
 	}
 }
 
@@ -472,5 +544,195 @@ func TestNewProxy_DefaultClientSkipTLSVerify(t *testing.T) {
 	rec := doProxyRequest(t, proxy, http.MethodGet, "/api/v1/groups?search=tls-group", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected proxy with default nil httpClient to skip TLS verification and return 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestProtectedBranchesIsomorphicTwoStepAndWrapper(t *testing.T) {
+	proxy, _ := newTestProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v4/projects/31/protected_branches":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"name":"main"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/31/protected_branches":
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			t.Fatalf("意外请求: %s %s", r.Method, r.URL.Path)
+		}
+	}, nil)
+
+	// Step 1: POST 仅传 {"name":"main"} 创建空保护规则
+	recCreate := doProxyRequest(t, proxy, http.MethodPost, "/api/v4/projects/31/protected_branches", map[string]string{
+		"name": "main",
+	})
+	if recCreate.Code != http.StatusCreated {
+		t.Fatalf("POST /protected_branches 失败: %d %s", recCreate.Code, recCreate.Body.String())
+	}
+
+	// 重复 POST 应返回 409 CH.00404001
+	recDup := doProxyRequest(t, proxy, http.MethodPost, "/api/v4/projects/31/protected_branches", map[string]string{
+		"name": "main",
+	})
+	if recDup.Code != http.StatusConflict || !strings.Contains(recDup.Body.String(), "CH.00404001") {
+		t.Fatalf("重复 POST 应返回 409 CH.00404001，得到 %d %s", recDup.Code, recDup.Body.String())
+	}
+
+	// 验证初始空规则：no_one_can_push=true, no_one_can_merge=true
+	recListEmpty := doProxyRequest(t, proxy, http.MethodGet, "/api/v4/projects/31/protected_branches", nil)
+	if recListEmpty.Code != http.StatusOK {
+		t.Fatalf("GET /protected_branches 失败: %d", recListEmpty.Code)
+	}
+	var listEmpty struct {
+		Total             int                      `json:"total"`
+		ProtectedBranches []map[string]interface{} `json:"protected_branches"`
+	}
+	_ = json.Unmarshal(recListEmpty.Body.Bytes(), &listEmpty)
+	if listEmpty.Total != 1 || len(listEmpty.ProtectedBranches) != 1 {
+		t.Fatalf("期望 total=1 包装结构，得到 %+v", listEmpty)
+	}
+	if listEmpty.ProtectedBranches[0]["no_one_can_push"] != true || listEmpty.ProtectedBranches[0]["no_one_can_merge"] != true {
+		t.Fatalf("初始空规则权限标记异常: %#v", listEmpty.ProtectedBranches[0])
+	}
+
+	// Step 2: PUT /repository/branches/protect 写入 push="" / merge="35,40,50"
+	recUpdate := doProxyRequest(t, proxy, http.MethodPut, "/api/v4/projects/31/repository/branches/protect", map[string]interface{}{
+		"name":                "main",
+		"push_access_levels":  "",
+		"merge_access_levels": "35,40,50",
+		"push_user":           "",
+	})
+	if recUpdate.Code != http.StatusOK {
+		t.Fatalf("PUT /repository/branches/protect 失败: %d %s", recUpdate.Code, recUpdate.Body.String())
+	}
+
+	recListAfter := doProxyRequest(t, proxy, http.MethodGet, "/api/v4/projects/31/protected_branches", nil)
+	var listAfter struct {
+		Total             int                      `json:"total"`
+		ProtectedBranches []map[string]interface{} `json:"protected_branches"`
+	}
+	_ = json.Unmarshal(recListAfter.Body.Bytes(), &listAfter)
+	pb := listAfter.ProtectedBranches[0]
+	if pb["no_one_can_push"] != true ||
+		pb["no_one_can_merge"] != false ||
+		pb["committer_can_merge"] != true ||
+		pb["maintainer_can_merge"] != true ||
+		pb["owner_can_merge"] != true {
+		t.Fatalf("更新后保护分支权限未正确映射: %#v", pb)
+	}
+}
+
+func TestMembersAllPaginationHeaders(t *testing.T) {
+	var seenPerPage string
+	proxy, _ := newTestProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v4/projects/77/members/all" {
+			t.Fatalf("意外路径: %s", r.URL.Path)
+		}
+		seenPerPage = r.URL.Query().Get("per_page")
+		w.Header().Set("X-Total", "120")
+		w.Header().Set("X-Page", "1")
+		w.Header().Set("X-Per-Page", seenPerPage)
+		w.Header().Set("X-Next-Page", "2")
+		_, _ = w.Write([]byte(`[{"id":1,"name":"Alice","username":"alice","access_level":40}]`))
+	}, nil)
+
+	rec := doProxyRequest(t, proxy, http.MethodGet, "/api/v4/projects/77/members/all?page=1&per_page=200", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("期望 200，得到 %d", rec.Code)
+	}
+	if seenPerPage != "100" {
+		t.Fatalf("期望 per_page 被钳制为 100，得到 %q", seenPerPage)
+	}
+	if rec.Header().Get("X-Total") != "120" || rec.Header().Get("X-Next-Page") != "2" || rec.Header().Get("X-Per-Page") != "100" {
+		t.Fatalf("分页响应头丢失: %#v", rec.Header())
+	}
+}
+
+func TestVerifyServicesCRUDAndErrorCodes(t *testing.T) {
+	probeStatus := http.StatusInternalServerError
+	verifySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/merge-gate/verify" {
+			w.WriteHeader(probeStatus)
+			_, _ = w.Write([]byte(`{"Status":"success"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer verifySrv.Close()
+
+	// 1) 默认不允许回环 verify_url -> 422 CH.00408040
+	strictProxy, _ := newTestProxy(t, func(w http.ResponseWriter, r *http.Request) {}, nil)
+	recLoopback := doProxyRequest(t, strictProxy, http.MethodPost, "/api/v4/projects/66/mr_verify_services", map[string]interface{}{
+		"name":             "default",
+		"active":           true,
+		"verify_url":       "http://127.0.0.1:8082/api/merge-gate",
+		"applied_branches": "main",
+	})
+	if recLoopback.Code != http.StatusUnprocessableEntity || !strings.Contains(recLoopback.Body.String(), "CH.00408040") {
+		t.Fatalf("默认配置下回环 verify_url 应返 422 CH.00408040，得到 %d %s", recLoopback.Code, recLoopback.Body.String())
+	}
+
+	// 2) 允许测试回环后：active=true 探活失败返 422 CH.00405174；探活 200 时支持完整 CRUD
+	proxy, _ := newTestProxy(t, func(w http.ResponseWriter, r *http.Request) {}, func(c *Config) {
+		c.AllowLoopbackVerifyURL = true
+	})
+
+	recProbeFail := doProxyRequest(t, proxy, http.MethodPost, "/api/v4/projects/66/mr_verify_services", map[string]interface{}{
+		"name":             "default",
+		"active":           true,
+		"verify_url":       verifySrv.URL + "/api/merge-gate",
+		"applied_branches": "main",
+	})
+	if recProbeFail.Code != http.StatusUnprocessableEntity || !strings.Contains(recProbeFail.Body.String(), "CH.00405174") {
+		t.Fatalf("探活失败应返 422 CH.00405174，得到 %d %s", recProbeFail.Code, recProbeFail.Body.String())
+	}
+
+	probeStatus = http.StatusOK
+	recCreate := doProxyRequest(t, proxy, http.MethodPost, "/api/v4/projects/66/mr_verify_services", map[string]interface{}{
+		"name":             "default",
+		"active":           true,
+		"verify_url":       verifySrv.URL + "/api/merge-gate",
+		"applied_branches": "main",
+		"private_key":      "must-not-leak",
+	})
+	if recCreate.Code != http.StatusCreated {
+		t.Fatalf("创建 mr_verify_service 失败: %d %s", recCreate.Code, recCreate.Body.String())
+	}
+	if strings.Contains(recCreate.Body.String(), "must-not-leak") {
+		t.Fatalf("响应中不得回显 private_key: %s", recCreate.Body.String())
+	}
+	var created map[string]interface{}
+	_ = json.Unmarshal(recCreate.Body.Bytes(), &created)
+	sid := int64(created["id"].(float64))
+
+	// PUT 缺少 applied_branches -> 400 CH.00401999
+	recMissingBranches := doProxyRequest(t, proxy, http.MethodPut, "/api/v4/projects/66/mr_verify_services/"+strconv.FormatInt(sid, 10), map[string]interface{}{
+		"name":       "default",
+		"active":     true,
+		"verify_url": verifySrv.URL + "/api/merge-gate",
+	})
+	if recMissingBranches.Code != http.StatusBadRequest || !strings.Contains(recMissingBranches.Body.String(), "CH.00401999") {
+		t.Fatalf("PUT 缺 applied_branches 应返 400 CH.00401999，得到 %d %s", recMissingBranches.Code, recMissingBranches.Body.String())
+	}
+
+	// PUT 全量更新
+	recUpdate := doProxyRequest(t, proxy, http.MethodPut, "/api/v4/projects/66/mr_verify_services/"+strconv.FormatInt(sid, 10), map[string]interface{}{
+		"name":             "default",
+		"active":           true,
+		"verify_url":       verifySrv.URL + "/api/merge-gate",
+		"applied_branches": "main,master",
+	})
+	if recUpdate.Code != http.StatusOK {
+		t.Fatalf("PUT 更新 mr_verify_service 失败: %d %s", recUpdate.Code, recUpdate.Body.String())
+	}
+
+	// GET 列表
+	recList := doProxyRequest(t, proxy, http.MethodGet, "/api/v4/projects/66/mr_verify_services", nil)
+	if recList.Code != http.StatusOK || !strings.Contains(recList.Body.String(), "main,master") || strings.Contains(recList.Body.String(), "must-not-leak") {
+		t.Fatalf("GET mr_verify_services 响应异常: %d %s", recList.Code, recList.Body.String())
+	}
+
+	// DELETE
+	recDel := doProxyRequest(t, proxy, http.MethodDelete, "/api/v4/projects/66/mr_verify_services/"+strconv.FormatInt(sid, 10), nil)
+	if recDel.Code != http.StatusNoContent {
+		t.Fatalf("DELETE mr_verify_service 失败: %d", recDel.Code)
 	}
 }

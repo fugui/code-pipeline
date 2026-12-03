@@ -301,3 +301,78 @@ func (c *HTTPClient) GetRemoteBranchesDetail(ctx context.Context, projectID stri
 
 	return allBranches, nil
 }
+
+// CreateEmptyProtectedBranch 调用 POST /projects/{id}/protected_branches 创建保护分支规则（两步建规第一步）
+func (c *HTTPClient) CreateEmptyProtectedBranch(ctx context.Context, projectID, branchName string) error {
+	name := strings.TrimSpace(branchName)
+	if name == "" {
+		return fmt.Errorf("protected branch name cannot be empty")
+	}
+	baseURL, err := c.baseURL()
+	if err != nil {
+		return err
+	}
+
+	apiURL := fmt.Sprintf("%s/projects/%s/protected_branches", baseURL, projectID)
+	payload := map[string]string{"name": name}
+	_, err = c.sendRequest(ctx, http.MethodPost, apiURL, payload, utils.HTTPOptions{
+		Headers: c.buildHeaders(true, nil),
+	}, []int{http.StatusOK, http.StatusCreated}, "CreateEmptyProtectedBranch")
+	return err
+}
+
+// UpdateProtectedBranchInput 定义 PUT /projects/{id}/repository/branches/protect 局部更新参数
+// 使用指针类型以精确区分“未传字段（保持原值）”与“显式传空字符串（如 push_access_levels=\"\" 禁直推）”
+type UpdateProtectedBranchInput struct {
+	Name              string
+	PushAccessLevels  *string
+	MergeAccessLevels *string
+	AccessLevelString *string
+	PushUser          *string
+	MergeUser         *string
+}
+
+// UpdateProtectedBranch 调用 PUT /projects/{id}/repository/branches/protect 局部更新保护分支权限角色
+func (c *HTTPClient) UpdateProtectedBranch(ctx context.Context, projectID string, req UpdateProtectedBranchInput) error {
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		return fmt.Errorf("protected branch name cannot be empty")
+	}
+	if req.PushAccessLevels == nil &&
+		req.MergeAccessLevels == nil &&
+		req.AccessLevelString == nil &&
+		req.PushUser == nil &&
+		req.MergeUser == nil {
+		return fmt.Errorf("at least one protected branch permission field must be provided")
+	}
+
+	baseURL, err := c.baseURL()
+	if err != nil {
+		return err
+	}
+
+	payload := map[string]interface{}{
+		"name": name,
+	}
+	if req.PushAccessLevels != nil {
+		payload["push_access_levels"] = *req.PushAccessLevels
+	}
+	if req.MergeAccessLevels != nil {
+		payload["merge_access_levels"] = *req.MergeAccessLevels
+	}
+	if req.AccessLevelString != nil {
+		payload["access_level_string"] = *req.AccessLevelString
+	}
+	if req.PushUser != nil {
+		payload["push_user"] = *req.PushUser
+	}
+	if req.MergeUser != nil {
+		payload["merge_user"] = *req.MergeUser
+	}
+
+	apiURL := fmt.Sprintf("%s/projects/%s/repository/branches/protect", baseURL, projectID)
+	_, err = c.sendRequest(ctx, http.MethodPut, apiURL, payload, utils.HTTPOptions{
+		Headers: c.buildHeaders(true, nil),
+	}, []int{http.StatusOK}, "UpdateProtectedBranch")
+	return err
+}

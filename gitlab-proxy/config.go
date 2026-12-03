@@ -26,6 +26,8 @@ type Config struct {
 	InitRepoWithReadme     bool                              `yaml:"init_repo_with_readme"`
 	MockLocalWebhooks      bool                              `yaml:"mock_local_webhooks"`
 	WebhookTargetURL       string                            `yaml:"webhook_target_url"`
+	ConvertStorageSizeToMB bool                              `yaml:"convert_storage_size_to_mb"`
+	AllowLoopbackVerifyURL bool                              `yaml:"allow_loopback_verify_url"`
 	MockCommitters         []string                          `yaml:"mock_committers"`
 	MockRepoDefaults       MockRepoDefaultsConfig            `yaml:"mock_repo_defaults"`
 	MockMRSetting          map[string]interface{}            `yaml:"mock_mr_setting"`
@@ -35,15 +37,17 @@ type Config struct {
 // defaultConfig 返回带安全默认开关的初始配置。
 func defaultConfig() Config {
 	return Config{
-		ListenAddr:         ":9080",
-		UpstreamBaseURL:    "https://gitlab.com/api/v4",
-		Timeout:            30 * time.Second,
-		InitRepoWithReadme: true,
-		MockLocalWebhooks:  true,
-		WebhookTargetURL:   "http://127.0.0.1:8082/api/webhook",
+		ListenAddr:             ":9080",
+		UpstreamBaseURL:        "https://gitlab.com/api/v4",
+		Timeout:                30 * time.Second,
+		InitRepoWithReadme:     true,
+		MockLocalWebhooks:      true,
+		WebhookTargetURL:       "http://127.0.0.1:8082/api/webhook",
+		ConvertStorageSizeToMB: true,
+		AllowLoopbackVerifyURL: false,
 		MockRepoDefaults: MockRepoDefaultsConfig{
 			IsKIA:                  false,
-			Security:               "private",
+			Security:               "confidential",
 			NetworkType:            "internal",
 			MainRepositoryLanguage: "Go",
 		},
@@ -143,7 +147,7 @@ func (c *Config) normalizeAndValidate() error {
 	}
 
 	if c.MockRepoDefaults.Security == "" {
-		c.MockRepoDefaults.Security = "private"
+		c.MockRepoDefaults.Security = "confidential"
 	}
 	if c.MockRepoDefaults.NetworkType == "" {
 		c.MockRepoDefaults.NetworkType = "internal"
