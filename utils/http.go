@@ -26,13 +26,21 @@ type HTTPOptions struct {
 	SuppressBodyLog bool
 }
 
-// HTTPStatusError 表示远端返回了非预期 HTTP 状态码的错误，保留状态码与响应体供上层解析业务错误码
+// HTTPStatusError 表示远端返回了非预期 HTTP 状态码的错误，保留请求方法、URL、状态码与响应体供上层解析与排查
 type HTTPStatusError struct {
+	Method     string
+	URL        string
 	StatusCode int
 	Body       []byte
 }
 
 func (e *HTTPStatusError) Error() string {
+	if e.Method != "" && e.URL != "" {
+		return fmt.Sprintf("remote API %s %s returned status code %d", e.Method, e.URL, e.StatusCode)
+	}
+	if e.URL != "" {
+		return fmt.Sprintf("remote API %s returned status code %d", e.URL, e.StatusCode)
+	}
 	return fmt.Sprintf("remote API returned status code %d", e.StatusCode)
 }
 
@@ -65,7 +73,7 @@ func LogHTTPErrorDetails(contextMsg string, req *http.Request, statusCode int, r
 	}
 
 	log.Printf("[%s] Curl Command:\n%s\n", contextMsg, curlCmd)
-	log.Printf("[%s] Remote server returned status %d. Response Body: %s\n", contextMsg, statusCode, string(respBody))
+	log.Printf("[%s] Remote server returned status %d for %s %s. Response Body: %s\n", contextMsg, statusCode, req.Method, req.URL.String(), string(respBody))
 }
 
 // NewInsecureHTTPClient 构造复用默认传输参数且跳过服务端 TLS 证书校验的 HTTP 客户端。
@@ -164,13 +172,15 @@ func SendHTTPRequestWithMeta(ctx context.Context, client *http.Client, method, r
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to read response body: %v", err)
+		return nil, nil, fmt.Errorf("failed to read response body for %s %s: %v", req.Method, req.URL.String(), err)
 	}
 
 	// 检查响应 Header 中是否存在 x-login-url，或 set-cookie: uid/prod_cftk/prod_J_SESSION_ID 为空; 代表 SSO 过期
 	if resp.Header.Get("x-login-url") != "" {
 		if !opt.SuppressBodyLog {
 			LogHTTPErrorDetails(contextMsg+" [SSO Expired: x-login-url detected]", req, resp.StatusCode, body)
+		} else {
+			log.Printf("[%s] [SSO Expired: x-login-url detected] Remote server returned status %d for %s %s (body log suppressed)\n", contextMsg, resp.StatusCode, req.Method, req.URL.String())
 		}
 		return nil, nil, ErrSSOExpired
 	}
@@ -179,6 +189,8 @@ func SendHTTPRequestWithMeta(ctx context.Context, client *http.Client, method, r
 		if slices.Contains([]string{"uid", "prod_cftk", "prod_J_SESSION_ID"}, cookie.Name) && cookie.Value == "" {
 			if !opt.SuppressBodyLog {
 				LogHTTPErrorDetails(contextMsg+" [SSO Expired: empty auth cookie detected]", req, resp.StatusCode, body)
+			} else {
+				log.Printf("[%s] [SSO Expired: empty auth cookie detected] Remote server returned status %d for %s %s (body log suppressed)\n", contextMsg, resp.StatusCode, req.Method, req.URL.String())
 			}
 			return nil, nil, ErrSSOExpired
 		}
@@ -195,8 +207,15 @@ func SendHTTPRequestWithMeta(ctx context.Context, client *http.Client, method, r
 	if !isExpected {
 		if !opt.SuppressBodyLog {
 			LogHTTPErrorDetails(contextMsg, req, resp.StatusCode, body)
+		} else {
+			log.Printf("[%s] Remote server returned status %d for %s %s (body log suppressed)\n", contextMsg, resp.StatusCode, req.Method, req.URL.String())
 		}
-		return nil, resp.Header.Clone(), &HTTPStatusError{StatusCode: resp.StatusCode, Body: body}
+		return nil, resp.Header.Clone(), &HTTPStatusError{
+			Method:     req.Method,
+			URL:        req.URL.String(),
+			StatusCode: resp.StatusCode,
+			Body:       body,
+		}
 	}
 
 	// 临时把非 GET 请求打印出来， 调试一下代码

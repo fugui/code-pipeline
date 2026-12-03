@@ -120,6 +120,19 @@ func TestLogHTTPErrorDetails(t *testing.T) {
 	if !strings.Contains(output, "-d '{\"hello\":\"world\"}'") {
 		t.Errorf("expected log output to contain request body in curl command, got: %s", output)
 	}
+	var statusLine string
+	for _, line := range strings.Split(output, "\n") {
+		if strings.Contains(line, "Remote server returned status 500") {
+			statusLine = line
+			break
+		}
+	}
+	if statusLine == "" {
+		t.Fatalf("expected status log line in output, got: %s", output)
+	}
+	if !strings.Contains(statusLine, "POST http://example.com/api") || !strings.Contains(statusLine, `{"error":"internal"}`) {
+		t.Errorf("expected status log line to contain method, URL and response body, got: %s", statusLine)
+	}
 }
 
 func TestSendHTTPRequest_HeaderCase(t *testing.T) {
@@ -201,5 +214,111 @@ func TestNewInsecureHTTPClient_SkipTLSVerify(t *testing.T) {
 	}
 	if string(body2) != `{"tls":"ok"}` {
 		t.Fatalf("unexpected response body: %s", string(body2))
+	}
+}
+
+func TestSendHTTPRequest_UnexpectedStatusIncludesURL(t *testing.T) {
+	var logBuf bytes.Buffer
+	log.SetOutput(&logBuf)
+	defer log.SetOutput(os.Stderr)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"merge_request_iid is invalid"}`))
+	}))
+	defer server.Close()
+
+	targetURL := server.URL + "/api/v4/projects/101/merge_requests/settings"
+	_, err := SendHTTPRequest(
+		context.Background(),
+		http.MethodGet,
+		targetURL,
+		nil,
+		HTTPOptions{},
+		[]int{http.StatusOK},
+		"GetRemoteMrSetting",
+	)
+	if err == nil {
+		t.Fatalf("expected error for 400 response, got nil")
+	}
+
+	var statusErr *HTTPStatusError
+	if !errors.As(err, &statusErr) {
+		t.Fatalf("expected *HTTPStatusError, got %T (%v)", err, err)
+	}
+	if statusErr.StatusCode != http.StatusBadRequest {
+		t.Errorf("expected status 400, got %d", statusErr.StatusCode)
+	}
+	if statusErr.Method != http.MethodGet {
+		t.Errorf("expected method GET, got %q", statusErr.Method)
+	}
+	if !strings.Contains(statusErr.URL, "/api/v4/projects/101/merge_requests/settings") {
+		t.Errorf("expected statusErr.URL to contain request path, got %q", statusErr.URL)
+	}
+	if !strings.Contains(err.Error(), "/api/v4/projects/101/merge_requests/settings") {
+		t.Errorf("expected err.Error() to contain request URL, got %q", err.Error())
+	}
+
+	var statusLine string
+	for _, line := range strings.Split(logBuf.String(), "\n") {
+		if strings.Contains(line, "Remote server returned status 400") {
+			statusLine = line
+			break
+		}
+	}
+	if statusLine == "" {
+		t.Fatalf("expected status 400 log line, got: %s", logBuf.String())
+	}
+	if !strings.Contains(statusLine, targetURL) || !strings.Contains(statusLine, `{"error":"merge_request_iid is invalid"}`) {
+		t.Errorf("expected status log line to contain target URL and response body, got: %s", statusLine)
+	}
+}
+
+func TestSendHTTPRequest_SuppressBodyLogIncludesURLWithoutBody(t *testing.T) {
+	var logBuf bytes.Buffer
+	log.SetOutput(&logBuf)
+	defer log.SetOutput(os.Stderr)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"token":"super-secret-token"}`))
+	}))
+	defer server.Close()
+
+	targetURL := server.URL + "/api/v4/projects/101/mr_verify_services"
+	_, err := SendHTTPRequest(
+		context.Background(),
+		http.MethodPost,
+		targetURL,
+		map[string]string{"private_key": "super-secret-private-key"},
+		HTTPOptions{
+			Headers: map[string]string{
+				"Authorization": "Bearer super-secret-auth",
+			},
+			SuppressBodyLog: true,
+		},
+		[]int{http.StatusOK, http.StatusCreated},
+		"CreateRemoteVerifyService",
+	)
+	if err == nil {
+		t.Fatalf("expected error for 400 response, got nil")
+	}
+
+	var statusErr *HTTPStatusError
+	if !errors.As(err, &statusErr) {
+		t.Fatalf("expected *HTTPStatusError, got %T (%v)", err, err)
+	}
+	if statusErr.Method != http.MethodPost || !strings.Contains(statusErr.URL, "/api/v4/projects/101/mr_verify_services") {
+		t.Errorf("unexpected statusErr method/URL: %s %s", statusErr.Method, statusErr.URL)
+	}
+
+	logOutput := logBuf.String()
+	if !strings.Contains(logOutput, "POST "+targetURL) || !strings.Contains(logOutput, "status 400") || !strings.Contains(logOutput, "body log suppressed") {
+		t.Errorf("expected suppressed log to contain method, URL, status 400 and suppression marker, got: %s", logOutput)
+	}
+	for _, secret := range []string{"super-secret-private-key", "super-secret-token", "super-secret-auth"} {
+		if strings.Contains(logOutput, secret) {
+			t.Fatalf("sensitive value %q leaked into suppressed log: %s", secret, logOutput)
+		}
 	}
 }
