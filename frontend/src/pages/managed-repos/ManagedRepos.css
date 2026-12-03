@@ -2264,3 +2264,55 @@
   color: var(--color-info);
   flex-shrink: 0;
 }
+
+/* ── 大盘合规状态徽标按钮 ── */
+.code-mrepo-compliance-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: var(--transition-fast);
+}
+
+.code-mrepo-compliance-btn:hover {
+  opacity: 0.88;
+}
+
+.code-mrepo-compliance-btn--a {
+  background: var(--color-success-subtle);
+  color: var(--color-success);
+  border-color: var(--color-success-border);
+}
+
+.code-mrepo-compliance-btn--b {
+  background: var(--color-info-subtle);
+  color: var(--color-info);
+  border-color: var(--color-info-border);
+}
+
+.code-mrepo-compliance-btn--c {
+  background: var(--color-warning-subtle);
+  color: var(--color-warning);
+  border-color: var(--color-warning-border);
+}
+
+.code-mrepo-compliance-btn--d {
+  background: var(--color-danger-subtle);
+  color: var(--color-danger);
+  border-color: var(--color-danger-border);
+}
+
+.code-mrepo-compliance-btn--unknown {
+  background: var(--color-bg-muted);
+  color: var(--color-text-secondary);
+  border-color: var(--color-border-primary);
+}
+
+.code-mrepo-compliance-grade {
+  font-weight: 800;
+}

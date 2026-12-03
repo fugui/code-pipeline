@@ -1,11 +1,12 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   BarChart3, GitBranch, Shield, AlertTriangle, CheckCircle2, RefreshCw,
-  ArrowRight, Package, Webhook, FileText, TrendingDown
+  ArrowRight, Package, Webhook, FileText, TrendingDown, X
 } from 'lucide-react'
-import { ManagedDashboardStats } from '../types'
-import { getManagedDashboardStats, triggerComplianceAudit } from '../api'
+import { ComplianceAuditJob, ManagedDashboardStats } from '../types'
+import { getComplianceAuditJob, getManagedDashboardStats, triggerComplianceAudit } from '../api'
+import { computeAuditJobProgress } from '../utils/complianceHelpers'
 import './ManagedDashboard.css'
 
 interface ManagedDashboardProps {
@@ -36,8 +37,17 @@ export const ManagedDashboard: React.FC<ManagedDashboardProps> = ({ apiBase, tok
   const [stats, setStats] = useState<ManagedDashboardStats | null>(null)
   const [loading, setLoading] = useState(false)
   const [auditing, setAuditing] = useState(false)
+  const [auditJob, setAuditJob] = useState<ComplianceAuditJob | null>(null)
+  const pollTimerRef = useRef<number | null>(null)
 
-  const fetchStats = async () => {
+  const stopPolling = useCallback(() => {
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current)
+      pollTimerRef.current = null
+    }
+  }, [])
+
+  const fetchStats = useCallback(async () => {
     setLoading(true)
     try {
       const data = await getManagedDashboardStats({ apiBase, token })
@@ -47,21 +57,67 @@ export const ManagedDashboard: React.FC<ManagedDashboardProps> = ({ apiBase, tok
     } finally {
       setLoading(false)
     }
-  }
+  }, [apiBase, token])
+
+  const startJobPolling = useCallback(
+    (jobId: number) => {
+      stopPolling()
+      const pollOnce = async () => {
+        try {
+          const job = await getComplianceAuditJob(jobId, { apiBase, token })
+          setAuditJob(job)
+          const prog = computeAuditJobProgress(job)
+          if (prog.isTerminal) {
+            stopPolling()
+            setAuditing(false)
+            await fetchStats()
+          }
+        } catch (err) {
+          console.error('轮询合规巡检任务失败:', err)
+          stopPolling()
+          setAuditing(false)
+        }
+      }
+      pollTimerRef.current = window.setInterval(() => {
+        void pollOnce()
+      }, 1500)
+    },
+    [apiBase, token, fetchStats, stopPolling],
+  )
 
   const triggerAudit = async () => {
     setAuditing(true)
     try {
-      await triggerComplianceAudit({ apiBase, token })
-      await fetchStats()
+      const res = await triggerComplianceAudit({ apiBase, token })
+      const initialJob: ComplianceAuditJob = res.job || {
+        id: res.job_id,
+        trigger_type: 'manual',
+        triggered_by: 0,
+        status: 'pending',
+        total_repos: 0,
+        completed_repos: 0,
+        success_count: 0,
+        fail_count: 0,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      }
+      setAuditJob(initialJob)
+      if (computeAuditJobProgress(initialJob).isTerminal) {
+        setAuditing(false)
+        await fetchStats()
+      } else {
+        startJobPolling(res.job_id)
+      }
     } catch (err) {
       console.error('合规巡检触发失败:', err)
-    } finally {
       setAuditing(false)
     }
   }
 
-  useEffect(() => { fetchStats() }, [])
+  useEffect(() => {
+    void fetchStats()
+    return () => stopPolling()
+  }, [fetchStats, stopPolling])
 
   if (loading && !stats) {
     return (
@@ -114,6 +170,55 @@ export const ManagedDashboard: React.FC<ManagedDashboardProps> = ({ apiBase, tok
           )}
         </div>
       </div>
+
+      {/* 异步合规巡检任务进度条 */}
+      {auditJob && (() => {
+        const progress = computeAuditJobProgress(auditJob)
+        const statusTextMap: Record<ComplianceAuditJob['status'], string> = {
+          pending: '排队中',
+          running: '巡检进行中',
+          completed: '巡检已完成',
+          failed: '巡检失败',
+          cancelled: '巡检已取消',
+        }
+        return (
+          <div className="glass-card code-mdash-job-card">
+            <div className="code-mdash-job-header">
+              <div className="code-mdash-job-title">
+                <Shield size={15} className="code-mdash-icon--primary" />
+                <span>
+                  全量合规巡检任务 #{auditJob.id} · {statusTextMap[auditJob.status]}
+                </span>
+              </div>
+              <div className="code-mdash-job-meta">
+                <span>
+                  进度：{auditJob.completed_repos} / {auditJob.total_repos} 仓 ({progress.percent}%)
+                </span>
+                <span className="code-mdash-job-success">成功 {auditJob.success_count}</span>
+                {auditJob.fail_count > 0 && (
+                  <span className="code-mdash-job-fail">失败 {auditJob.fail_count}</span>
+                )}
+                {progress.isTerminal && (
+                  <button
+                    type="button"
+                    onClick={() => setAuditJob(null)}
+                    className="btn btn-secondary btn-small"
+                    title="关闭进度条"
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="code-mdash-job-bar">
+              <div
+                className={`code-mdash-job-fill code-mdash-job-fill--${auditJob.status === 'failed' ? 'danger' : auditJob.status === 'completed' ? 'success' : 'primary'}`}
+                style={{ width: `${progress.percent}%` }}
+              />
+            </div>
+          </div>
+        )
+      })()}
 
       {/* KPI 卡片行 */}
       <div className="code-mdash-kpi-grid">
@@ -211,7 +316,7 @@ export const ManagedDashboard: React.FC<ManagedDashboardProps> = ({ apiBase, tok
                 <div
                   key={item.repo_id}
                   className="code-mdash-bottom-card"
-                  onClick={() => navigate(`/managed-repos/hub?repo_id=${item.repo_id}`)}
+                  onClick={() => navigate(`/managed-repos/hub?repo_id=${item.repo_id}&tab=compliance`)}
                 >
                   <div className="code-mdash-bottom-left">
                     <span className={`code-mdash-grade-badge code-mdash-grade-badge--${gradeMod}`}>{item.grade}</span>

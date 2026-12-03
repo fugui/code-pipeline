@@ -8,6 +8,7 @@ import {
 import type {
   ApprovalArchBindingItem,
   ArchTreeNodeOption,
+  RepoComplianceReport,
 } from '../../../types'
 import {
   buildBatchEditPayload,
@@ -27,6 +28,8 @@ import {
   deleteManagedGroup,
   getErrorMessage,
   getManagedRepoBranchesAudit,
+  getRepoComplianceHistory,
+  getRepoComplianceReport,
   grantManagedAcl,
   notifyManagedRepoBranchOwner,
   offboardManagedReposFromBench,
@@ -36,6 +39,7 @@ import {
   toggleManagedGroupHide,
   toggleManagedRepoArchive,
   triggerManagedRepoBranchAudit,
+  triggerSingleRepoComplianceAudit,
   updateArchElement,
   updateManagedRepo,
 } from '../../../api'
@@ -69,6 +73,7 @@ export interface UseManagedRepoActionsParams {
   archTree: ArchTreeNodeOption[]
   fetchArchTree: () => void
   clearDeepLinkParams: () => void
+  onComplianceReportUpdated?: (report: RepoComplianceReport) => void
   showToast: (type: 'success' | 'error' | 'warning', text: string) => void
 }
 
@@ -122,6 +127,7 @@ export function useManagedRepoActions({
   archTree,
   fetchArchTree,
   clearDeepLinkParams,
+  onComplianceReportUpdated,
   showToast,
 }: UseManagedRepoActionsParams) {
   const confirmDialog = useConfirm()
@@ -134,6 +140,10 @@ export function useManagedRepoActions({
   const [selectedBranchNames, setSelectedBranchNames] = useState<string[]>([])
   const [isCleaningBranches, setIsCleaningBranches] = useState(false)
   const [activeTab, setActiveTab] = useState<ManagedDrawerTab>('branches')
+  const [complianceReport, setComplianceReport] = useState<RepoComplianceReport | null>(null)
+  const [complianceHistory, setComplianceHistory] = useState<RepoComplianceReport[]>([])
+  const [isLoadingCompliance, setIsLoadingCompliance] = useState(false)
+  const [isAuditingCompliance, setIsAuditingCompliance] = useState(false)
 
   // 批量选择与操作忙碌态
   const [selectedRepoIds, setSelectedRepoIds] = useState<number[]>([])
@@ -291,21 +301,89 @@ export function useManagedRepoActions({
     [fetchAcls],
   )
 
+  const fetchRepoComplianceData = useCallback(
+    async (repoId: number) => {
+      setIsLoadingCompliance(true)
+      try {
+        const [repResult, histResult] = await Promise.allSettled([
+          getRepoComplianceReport(repoId, { apiBase, token }),
+          getRepoComplianceHistory(repoId, 90, { apiBase, token }),
+        ])
+        if (repResult.status === 'fulfilled') {
+          setComplianceReport(repResult.value)
+        } else {
+          setComplianceReport(null)
+        }
+        if (histResult.status === 'fulfilled') {
+          setComplianceHistory(Array.isArray(histResult.value) ? histResult.value : [])
+        } else {
+          setComplianceHistory([])
+        }
+      } finally {
+        setIsLoadingCompliance(false)
+      }
+    },
+    [apiBase, token],
+  )
+
   const handleOpenControlDrawer = useCallback(
     (repo: ManagedRepository, targetTab: ManagedDrawerTab = 'branches') => {
       setActiveRepo(repo)
+      setComplianceReport(null)
+      setComplianceHistory([])
       fetchBranchAudits(repo.id)
       handleOpenAclManager('repository', repo.id)
       setActiveTab(targetTab)
       if (targetTab === 'links') {
         fetchArchElementsForDrawer()
       }
+      if (targetTab === 'compliance') {
+        void fetchRepoComplianceData(repo.id)
+      }
     },
-    [fetchBranchAudits, handleOpenAclManager, fetchArchElementsForDrawer],
+    [fetchBranchAudits, handleOpenAclManager, fetchArchElementsForDrawer, fetchRepoComplianceData],
+  )
+
+  const handleDrawerTabChange = useCallback(
+    (tab: ManagedDrawerTab) => {
+      setActiveTab(tab)
+      if (!activeRepo) return
+      if (tab === 'links') {
+        fetchArchElementsForDrawer()
+      } else if (tab === 'compliance' && !complianceReport && !isLoadingCompliance) {
+        void fetchRepoComplianceData(activeRepo.id)
+      }
+    },
+    [activeRepo, complianceReport, isLoadingCompliance, fetchArchElementsForDrawer, fetchRepoComplianceData],
+  )
+
+  const handleTriggerComplianceAudit = useCallback(
+    async (repoId: number) => {
+      setIsAuditingCompliance(true)
+      try {
+        const report = await triggerSingleRepoComplianceAudit(repoId, { apiBase, token })
+        setComplianceReport(report)
+        onComplianceReportUpdated?.(report)
+        showToast('success', `合规复检完成：${report.grade} 级 (${report.score} 分)`)
+        try {
+          const hist = await getRepoComplianceHistory(repoId, 90, { apiBase, token })
+          setComplianceHistory(Array.isArray(hist) ? hist : [])
+        } catch {
+          // 历史趋势刷新失败不阻断复检结果展示
+        }
+      } catch (err) {
+        showToast('error', `合规复检失败: ${getErrorMessage(err, '合规复检请求失败')}`)
+      } finally {
+        setIsAuditingCompliance(false)
+      }
+    },
+    [apiBase, token, onComplianceReportUpdated, showToast],
   )
 
   const handleCloseControlDrawer = useCallback(() => {
     setActiveRepo(null)
+    setComplianceReport(null)
+    setComplianceHistory([])
     clearDeepLinkParams()
   }, [clearDeepLinkParams])
 
@@ -948,6 +1026,10 @@ export function useManagedRepoActions({
     isCleaningBranches,
     activeTab,
     setActiveTab,
+    complianceReport,
+    complianceHistory,
+    isLoadingCompliance,
+    isAuditingCompliance,
     acls,
     selectedRepoIds,
     setSelectedRepoIds,
@@ -1048,8 +1130,10 @@ export function useManagedRepoActions({
     isCreatingBranch,
     fetchBranchAudits,
     handleOpenControlDrawer,
+    handleDrawerTabChange,
     handleCloseControlDrawer,
     handleTriggerAudit,
+    handleTriggerComplianceAudit,
     handleNotifyOwner,
     handleCleanupBranches,
     handleConfirmUnmergedCleanup,

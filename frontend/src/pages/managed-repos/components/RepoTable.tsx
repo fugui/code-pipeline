@@ -17,8 +17,11 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Shield,
 } from 'lucide-react'
 import type { ManagedDrawerTab, ManagedRepoLinkageItem } from '../../../utils/managedRepoLinkage'
+import { getComplianceGradeTone } from '../../../utils/complianceHelpers'
+import type { RepoComplianceReport } from '../../../types'
 import {
   MACHINE_TYPE_LABEL_MAP,
   formatLastCommitTime,
@@ -35,6 +38,7 @@ export interface RepoTableProps {
   hasActiveFilters: boolean
   hasAnyGroups: boolean
   linkageMap: Record<string, ManagedRepoLinkageItem>
+  complianceMap: Record<string, RepoComplianceReport>
   selectedRepoIds: number[]
   busyActionRepoId: number | null
   isAuditing: boolean
@@ -63,6 +67,7 @@ export const RepoTable: React.FC<RepoTableProps> = ({
   hasActiveFilters,
   hasAnyGroups,
   linkageMap,
+  complianceMap,
   selectedRepoIds,
   busyActionRepoId,
   isAuditing,
@@ -112,6 +117,7 @@ export const RepoTable: React.FC<RepoTableProps> = ({
               <th>所属嵌套组</th>
               <th>Bench 纳管态</th>
               <th>架构关联</th>
+              <th>合规状态</th>
               <th
                 onClick={() => onSort('branch_count')}
                 className="cursor-pointer"
@@ -135,7 +141,7 @@ export const RepoTable: React.FC<RepoTableProps> = ({
             {paginatedRepos.length === 0 ? (
               <EmptyState
                 inTable
-                colSpan={isAdmin ? 9 : 8}
+                colSpan={isAdmin ? 10 : 9}
                 type={hasActiveFilters ? 'search' : 'folder'}
                 title={hasActiveFilters ? '未找到匹配的被管代码仓' : '暂无被管代码仓'}
                 description={
@@ -394,6 +400,46 @@ export const RepoTable: React.FC<RepoTableProps> = ({
                           </button>
                         )}
                       </div>
+                    </td>
+                    <td className="code-mrepo-td-cell">
+                      {(() => {
+                        const report = complianceMap[String(r.id)]
+                        if (!report) {
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => onOpenControlDrawer(r, 'compliance')}
+                              className="code-mrepo-pill code-mrepo-pill--muted code-mrepo-pill--clickable"
+                              title="点击查看合规诊断并发起巡检"
+                            >
+                              <Shield size={11} /> 未巡检
+                            </button>
+                          )
+                        }
+                        const gradeTone = getComplianceGradeTone(report.grade)
+                        const unknownCount = report.unknown_checks || 0
+                        return (
+                          <div className="code-mrepo-cell-row">
+                            <button
+                              type="button"
+                              onClick={() => onOpenControlDrawer(r, 'compliance')}
+                              className={`code-mrepo-compliance-btn code-mrepo-compliance-btn--${gradeTone}`}
+                              title={`点击查看合规诊断详情（通过 ${report.passed_checks}/${report.total_checks}）`}
+                            >
+                              <span className="code-mrepo-compliance-grade">{report.grade}</span>
+                              <span>{report.score}分</span>
+                            </button>
+                            {unknownCount > 0 && (
+                              <span
+                                className="code-mrepo-pill code-mrepo-pill--warning"
+                                title={`存在 ${unknownCount} 项远端采集异常`}
+                              >
+                                <AlertTriangle size={10} /> {unknownCount}
+                              </span>
+                            )}
+                          </div>
+                        )
+                      })()}
                     </td>
                     <td className="code-mrepo-td-cell">
                       <div className="code-mrepo-cell-row">

@@ -193,6 +193,10 @@ describe('parseManagedRepoDeepLink', () => {
       { repoId: 42, tab: 'links' },
     );
     assert.deepEqual(
+      parseManagedRepoDeepLink(new URLSearchParams('repo_id=101&tab=compliance')),
+      { repoId: 101, tab: 'compliance' },
+    );
+    assert.deepEqual(
       parseManagedRepoDeepLink(new URLSearchParams('repo_id=42&tab=unknown')),
       { repoId: 42, tab: 'links' },
     );

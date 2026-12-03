@@ -1,11 +1,28 @@
-import type { ComplianceBaseline, ComplianceRule, MessageResponse } from '../types';
-import { request } from './client';
+import type {
+  ComplianceAuditJob,
+  ComplianceBaseline,
+  ComplianceReportsListResponse,
+  ComplianceRule,
+  MessageResponse,
+  RepoComplianceReport,
+} from '../types';
+import { buildQueryString, request } from './client';
 import type { ApiContext } from './auth';
 
 export interface ComplianceAuditResponse {
-  success: number;
-  fail: number;
   message?: string;
+  job_id: number;
+  already_running?: boolean;
+  job?: ComplianceAuditJob;
+}
+
+export interface ListComplianceReportsParams {
+  grade?: string;
+  failed_key?: string;
+  department_id?: number;
+  subsystem_id?: number;
+  page?: number;
+  page_size?: number;
 }
 
 export function getComplianceBaseline(ctx?: ApiContext): Promise<ComplianceBaseline> {
@@ -30,6 +47,51 @@ export function getComplianceDefaultRules(ctx?: ApiContext): Promise<ComplianceR
 export function triggerComplianceAudit(ctx?: ApiContext): Promise<ComplianceAuditResponse> {
   return request<ComplianceAuditResponse>('/managed-repos/compliance/audit', {
     method: 'POST',
+    ...ctx,
+  });
+}
+
+export function getComplianceAuditJob(
+  jobId: number,
+  ctx?: ApiContext,
+): Promise<ComplianceAuditJob> {
+  return request<ComplianceAuditJob>(`/managed-repos/compliance/audit-jobs/${jobId}`, { ...ctx });
+}
+
+export function getRepoComplianceReport(
+  repoId: number,
+  ctx?: ApiContext,
+): Promise<RepoComplianceReport> {
+  return request<RepoComplianceReport>(`/managed-repos/${repoId}/compliance/report`, { ...ctx });
+}
+
+export function triggerSingleRepoComplianceAudit(
+  repoId: number,
+  ctx?: ApiContext,
+): Promise<RepoComplianceReport> {
+  return request<RepoComplianceReport>(`/managed-repos/${repoId}/compliance/audit`, {
+    method: 'POST',
+    ...ctx,
+  });
+}
+
+export function listComplianceReports(
+  params: ListComplianceReportsParams = {},
+  ctx?: ApiContext,
+): Promise<ComplianceReportsListResponse> {
+  const qs = buildQueryString(params as Record<string, string | number | boolean | null | undefined>);
+  return request<ComplianceReportsListResponse>(`/managed-repos/compliance/reports${qs}`, {
+    ...ctx,
+  });
+}
+
+export function getRepoComplianceHistory(
+  repoId: number,
+  days = 90,
+  ctx?: ApiContext,
+): Promise<RepoComplianceReport[]> {
+  const qs = buildQueryString({ days });
+  return request<RepoComplianceReport[]>(`/managed-repos/${repoId}/compliance/history${qs}`, {
     ...ctx,
   });
 }

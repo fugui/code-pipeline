@@ -10,16 +10,19 @@ import {
   type ManagedDrawerTab,
   type ManagedRepoLinkageItem,
 } from '../../../utils/managedRepoLinkage'
+import { matchesComplianceFilter } from '../../../utils/complianceHelpers'
 import {
+  getComplianceDefaultRules,
   getErrorMessage,
   getManagedLinkageSummary,
   getManagedRepoArchTree,
   getSystemOptions,
   listArchElements,
+  listComplianceReports,
   listManagedGroups,
   listManagedRepos,
 } from '../../../api'
-import type { ArchTreeNodeOption } from '../../../types'
+import type { ArchTreeNodeOption, ComplianceRule, RepoComplianceReport } from '../../../types'
 import {
   getCurrentUser,
   isAnyAncestorHidden,
@@ -54,6 +57,8 @@ export function useManagedReposData({
   const [selectedGroup, setSelectedGroup] = useState<ManagedGroup | null>(null)
   const [linkageMap, setLinkageMap] = useState<Record<string, ManagedRepoLinkageItem>>({})
   const [linkageFilter, setLinkageFilter] = useState<LinkageFilterKey>('all')
+  const [complianceMap, setComplianceMap] = useState<Record<string, RepoComplianceReport>>({})
+  const [complianceRules, setComplianceRules] = useState<ComplianceRule[]>([])
   const [archElements, setArchElements] = useState<ArchElementOption[]>([])
   const [archTree, setArchTree] = useState<ArchTreeNodeOption[]>([])
 
@@ -71,6 +76,8 @@ export function useManagedReposData({
   const [expandedGroups, setExpandedGroups] = useState<Record<number, boolean>>({})
 
   const [searchParams, setSearchParams] = useSearchParams()
+  const filterComplianceGrade = searchParams.get('compliance_grade') || ''
+  const filterFailedKey = searchParams.get('compliance_failed_key') || ''
   const [sortField, setSortField] = useState<RepoSortField>(null)
   const [sortOrder, setSortOrder] = useState<SortOrder>('asc')
   const { page: currentPage, pageSize, setPage: setCurrentPage } = usePagination({ defaultPageSize: 25 })
@@ -147,6 +154,41 @@ export function useManagedReposData({
       .catch(err => console.error('Failed to fetch linkage summary:', err))
   }, [apiBase, token])
 
+  const fetchComplianceReports = useCallback(async () => {
+    try {
+      const nextMap: Record<string, RepoComplianceReport> = {}
+      let page = 1
+      const pageSize = 100
+      while (page <= 20) {
+        const res = await listComplianceReports({ page, page_size: pageSize }, { apiBase, token })
+        const items = Array.isArray(res.items) ? res.items : []
+        for (const item of items) {
+          nextMap[String(item.managed_repository_id)] = item
+        }
+        if (items.length < pageSize || Object.keys(nextMap).length >= res.total) {
+          break
+        }
+        page += 1
+      }
+      setComplianceMap(nextMap)
+    } catch (err) {
+      console.error('Failed to fetch compliance reports:', err)
+    }
+  }, [apiBase, token])
+
+  const fetchComplianceRules = useCallback(() => {
+    getComplianceDefaultRules({ apiBase, token })
+      .then(data => setComplianceRules(Array.isArray(data) ? data : []))
+      .catch(err => console.error('Failed to fetch default compliance rules:', err))
+  }, [apiBase, token])
+
+  const updateComplianceReportInMap = useCallback((report: RepoComplianceReport) => {
+    setComplianceMap(prev => ({
+      ...prev,
+      [String(report.managed_repository_id)]: report,
+    }))
+  }, [])
+
   const fetchRepos = useCallback(
     (groupId?: number, includeArchivedOverride?: boolean) => {
       const incArchived =
@@ -159,8 +201,9 @@ export function useManagedReposData({
         .catch(err => showToast('error', `获取 Repo 失败: ${getErrorMessage(err)}`))
 
       fetchLinkageSummary()
+      void fetchComplianceReports()
     },
-    [apiBase, token, showArchived, showToast, fetchLinkageSummary],
+    [apiBase, token, showArchived, showToast, fetchLinkageSummary, fetchComplianceReports],
   )
 
   const fetchArchElementsForDrawer = useCallback(() => {
@@ -184,6 +227,7 @@ export function useManagedReposData({
     fetchGroups()
     fetchSystemOptions()
     fetchArchTree()
+    fetchComplianceRules()
   }, [])
 
   // 监听并同步 URL group_id 参数变化到组件 State
@@ -259,6 +303,25 @@ export function useManagedReposData({
       deepLinkArchiveRetryRef.current = null
     }
   }, [searchParams, setSearchParams])
+
+  const handleComplianceFilterChange = useCallback(
+    (grade: string, failedKey: string) => {
+      const next = new URLSearchParams(searchParams)
+      if (grade) {
+        next.set('compliance_grade', grade)
+      } else {
+        next.delete('compliance_grade')
+      }
+      if (failedKey) {
+        next.set('compliance_failed_key', failedKey)
+      } else {
+        next.delete('compliance_failed_key')
+      }
+      next.set('page', '1')
+      setSearchParams(next)
+    },
+    [searchParams, setSearchParams],
+  )
 
   const handleGroupSelect = useCallback(
     (group: ManagedGroup | null) => {
@@ -347,6 +410,15 @@ export function useManagedReposData({
         if (!matchesLinkageFilter(r, linkageMap[String(r.id)], linkageFilter)) {
           return false
         }
+        if (
+          !matchesComplianceFilter(
+            complianceMap[String(r.id)],
+            filterComplianceGrade,
+            filterFailedKey,
+          )
+        ) {
+          return false
+        }
         if (filterSubsystemID) {
           if (String(r.subsystem_id || '') !== filterSubsystemID) return false
         } else if (filterProductID) {
@@ -360,7 +432,18 @@ export function useManagedReposData({
         }
         return true
       }),
-    [repos, linkageMap, linkageFilter, filterSubsystemID, filterProductID, systemSubsystems, repoSearchQuery],
+    [
+      repos,
+      linkageMap,
+      linkageFilter,
+      complianceMap,
+      filterComplianceGrade,
+      filterFailedKey,
+      filterSubsystemID,
+      filterProductID,
+      systemSubsystems,
+      repoSearchQuery,
+    ],
   )
 
   const sortedRepos = useMemo(
@@ -418,6 +501,12 @@ export function useManagedReposData({
     linkageFilter,
     setLinkageFilter,
     linkageStats,
+    complianceMap,
+    complianceRules,
+    filterComplianceGrade,
+    filterFailedKey,
+    handleComplianceFilterChange,
+    updateComplianceReportInMap,
     archElements,
     archTree,
     systemUsers,

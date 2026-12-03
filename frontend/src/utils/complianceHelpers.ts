@@ -1,0 +1,252 @@
+import type {
+  ComplianceAuditJob,
+  ComplianceCheckResult,
+  ComplianceCheckStatus,
+  RepoComplianceReport,
+} from '../types.ts';
+
+export const COMPLIANCE_DIMENSION_ORDER = [
+  'global_config',
+  'mr_review_security',
+  'quality_gate',
+  'traceability',
+  'branch_protection',
+  'branch_hygiene',
+  'ownership',
+  'engineering',
+] as const;
+
+export const COMPLIANCE_DIMENSION_LABELS: Record<string, string> = {
+  global_config: '全局配置与安全边界',
+  mr_review_security: 'MR 评审防线与防绕过',
+  quality_gate: '质量红线与 CI 门禁',
+  traceability: '过程追溯与单据闭环',
+  branch_protection: '分支保护配置',
+  branch_hygiene: '分支卫生健康',
+  ownership: '架构归属治理',
+  engineering: '自动化工程接入',
+};
+
+export interface ComplianceSummaryCounts {
+  total: number;
+  passed: number;
+  failed: number;
+  unknown: number;
+  exempted: number;
+  hasCriticalFailure: boolean;
+}
+
+export interface ComplianceDimensionGroup {
+  dimension: string;
+  label: string;
+  items: ComplianceCheckResult[];
+}
+
+export interface AuditJobProgress {
+  percent: number;
+  isTerminal: boolean;
+}
+
+export type ComplianceGradeFilter = '' | 'A' | 'B' | 'C' | 'D' | 'unaudited';
+
+/**
+ * 归一化单条合规检查结果的状态，向后兼容仅含 passed 布尔值的历史快照。
+ */
+export function normalizeCheckStatus(
+  item: Pick<ComplianceCheckResult, 'passed' | 'status'>,
+): ComplianceCheckStatus {
+  if (
+    item.status === 'passed' ||
+    item.status === 'failed' ||
+    item.status === 'unknown' ||
+    item.status === 'exempted'
+  ) {
+    return item.status;
+  }
+  return item.passed ? 'passed' : 'failed';
+}
+
+/**
+ * 汇总合规报告的四态计数与是否存在 critical 红线未过。
+ */
+export function summarizeComplianceReport(
+  report: RepoComplianceReport | null | undefined,
+): ComplianceSummaryCounts {
+  if (!report) {
+    return {
+      total: 0,
+      passed: 0,
+      failed: 0,
+      unknown: 0,
+      exempted: 0,
+      hasCriticalFailure: false,
+    };
+  }
+
+  const details = Array.isArray(report.details) ? report.details : [];
+  if (details.length === 0) {
+    return {
+      total: report.total_checks || 0,
+      passed: report.passed_checks || 0,
+      failed: report.failed_checks || 0,
+      unknown: report.unknown_checks || 0,
+      exempted: report.exempted_checks || 0,
+      hasCriticalFailure: false,
+    };
+  }
+
+  let passed = 0;
+  let failed = 0;
+  let unknown = 0;
+  let exempted = 0;
+  let hasCriticalFailure = false;
+
+  for (const item of details) {
+    const st = normalizeCheckStatus(item);
+    switch (st) {
+      case 'passed':
+        passed += 1;
+        break;
+      case 'exempted':
+        exempted += 1;
+        break;
+      case 'unknown':
+        unknown += 1;
+        break;
+      default:
+        failed += 1;
+        if (item.severity === 'critical') {
+          hasCriticalFailure = true;
+        }
+        break;
+    }
+  }
+
+  return {
+    total: details.length,
+    passed,
+    failed,
+    unknown,
+    exempted,
+    hasCriticalFailure,
+  };
+}
+
+/**
+ * 按 8 大标准维度顺序分组检查明细，并过滤空维度。
+ */
+export function groupChecksByDimension(
+  details: ComplianceCheckResult[] | null | undefined,
+): ComplianceDimensionGroup[] {
+  if (!Array.isArray(details) || details.length === 0) {
+    return [];
+  }
+
+  const map = new Map<string, ComplianceCheckResult[]>();
+  for (const item of details) {
+    const dim = item.dimension || 'other';
+    const list = map.get(dim);
+    if (list) {
+      list.push(item);
+    } else {
+      map.set(dim, [item]);
+    }
+  }
+
+  const groups: ComplianceDimensionGroup[] = [];
+  const visited = new Set<string>();
+
+  for (const dim of COMPLIANCE_DIMENSION_ORDER) {
+    const items = map.get(dim);
+    if (items && items.length > 0) {
+      groups.push({
+        dimension: dim,
+        label: COMPLIANCE_DIMENSION_LABELS[dim] || dim,
+        items,
+      });
+      visited.add(dim);
+    }
+  }
+
+  for (const [dim, items] of map.entries()) {
+    if (!visited.has(dim) && items.length > 0) {
+      groups.push({
+        dimension: dim,
+        label: COMPLIANCE_DIMENSION_LABELS[dim] || dim,
+        items,
+      });
+    }
+  }
+
+  return groups;
+}
+
+/**
+ * 判断仓库合规报告是否匹配大盘合规等级与缺失规则筛选条件。
+ */
+export function matchesComplianceFilter(
+  report: RepoComplianceReport | undefined,
+  gradeFilter: string,
+  failedKeyFilter: string,
+): boolean {
+  if (gradeFilter) {
+    if (gradeFilter === 'unaudited') {
+      if (report) return false;
+    } else if (!report || report.grade !== gradeFilter) {
+      return false;
+    }
+  }
+
+  if (failedKeyFilter) {
+    if (!report || !Array.isArray(report.details)) {
+      return false;
+    }
+    const hit = report.details.some(
+      (item) => item.check_key === failedKeyFilter && normalizeCheckStatus(item) === 'failed',
+    );
+    if (!hit) return false;
+  }
+
+  return true;
+}
+
+/**
+ * 计算异步巡检任务的进度百分比与终态标记。
+ */
+export function computeAuditJobProgress(job: ComplianceAuditJob | null | undefined): AuditJobProgress {
+  if (!job) {
+    return { percent: 0, isTerminal: false };
+  }
+  const isTerminal =
+    job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled';
+
+  if (job.total_repos > 0) {
+    const raw = Math.round((job.completed_repos / job.total_repos) * 100);
+    return {
+      percent: Math.max(0, Math.min(100, raw)),
+      isTerminal,
+    };
+  }
+  return {
+    percent: job.status === 'completed' ? 100 : 0,
+    isTerminal,
+  };
+}
+
+/**
+ * 返回合规等级对应的语义修饰符。
+ */
+export function getComplianceGradeTone(grade?: string): 'a' | 'b' | 'c' | 'd' | 'unknown' {
+  switch (grade) {
+    case 'A':
+      return 'a';
+    case 'B':
+      return 'b';
+    case 'C':
+      return 'c';
+    case 'D':
+      return 'd';
+    default:
+      return 'unknown';
+  }
+}

@@ -57,7 +57,7 @@ export interface ManagedRepoLinkageCandidate {
   bench_sync_status?: string;
 }
 
-export type ManagedDrawerTab = 'branches' | 'acl' | 'links';
+export type ManagedDrawerTab = 'branches' | 'acl' | 'links' | 'compliance';
 
 export interface ManagedRepoDeepLink {
   repoId: number;
@@ -174,7 +174,7 @@ export function matchesLinkageFilter(
 }
 
 /**
- * 解析 URL 查询参数中的深链目标（?repo_id=<id>&tab=links|branches|acl）。
+ * 解析 URL 查询参数中的深链目标（?repo_id=<id>&tab=links|branches|acl|compliance）。
  */
 export function parseManagedRepoDeepLink(searchParams: URLSearchParams): ManagedRepoDeepLink | null {
   const rawId = searchParams.get('repo_id');
@@ -187,7 +187,9 @@ export function parseManagedRepoDeepLink(searchParams: URLSearchParams): Managed
 
   const rawTab = searchParams.get('tab');
   const tab: ManagedDrawerTab =
-    rawTab === 'branches' || rawTab === 'acl' || rawTab === 'links' ? rawTab : 'links';
+    rawTab === 'branches' || rawTab === 'acl' || rawTab === 'links' || rawTab === 'compliance'
+      ? rawTab
+      : 'links';
 
   return { repoId, tab };
 }

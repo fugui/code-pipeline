@@ -352,21 +352,31 @@ export interface ComplianceBaseline {
   updated_at: string
 }
 
+export type ComplianceCheckStatus = 'passed' | 'failed' | 'unknown' | 'exempted'
+export type RemediationType = 'auto' | 'guided' | 'manual'
+export type RiskLevel = 'safe' | 'blocking' | 'high_risk'
+
 // 合规检查结果详情
 export interface ComplianceCheckResult {
   check_key: string
   dimension: string
   label: string
   severity: string
+  status?: ComplianceCheckStatus
   passed: boolean
   current_value: string
   expected_value: string
+  error_reason?: string
+  remediation_type?: RemediationType
+  risk_level?: RiskLevel
+  exemption_id?: number | null
 }
 
 // 仓库合规报告
 export interface RepoComplianceReport {
   id: number
   managed_repository_id: number
+  repo?: ManagedRepository
   baseline_id: number
   baseline?: ComplianceBaseline
   score: number
@@ -374,9 +384,38 @@ export interface RepoComplianceReport {
   total_checks: number
   passed_checks: number
   failed_checks: number
+  unknown_checks?: number
+  exempted_checks?: number
+  is_latest?: boolean
+  snapshot_date?: string
   details: ComplianceCheckResult[]
   audited_at: string
   created_at: string
+}
+
+// 异步全量合规巡检任务
+export interface ComplianceAuditJob {
+  id: number
+  trigger_type: 'manual' | 'scheduled'
+  triggered_by: number
+  status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled'
+  total_repos: number
+  completed_repos: number
+  success_count: number
+  fail_count: number
+  error_message?: string
+  started_at?: string
+  finished_at?: string
+  created_at: string
+  updated_at: string
+}
+
+// 全域合规台账分页响应
+export interface ComplianceReportsListResponse {
+  items: RepoComplianceReport[]
+  total: number
+  page: number
+  page_size: number
 }
 
 // 管控 Dashboard 统计数据

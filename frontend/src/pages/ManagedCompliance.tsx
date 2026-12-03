@@ -176,7 +176,12 @@ export const ManagedCompliance: React.FC<ManagedComplianceProps> = ({ isAdmin = 
     setAuditing(true)
     try {
       const data = await triggerComplianceAudit({ apiBase, token })
-      showToast(`全量合规巡检完成：成功 ${data.success} 仓，失败 ${data.fail} 仓`, 'success')
+      showToast(
+        data.already_running
+          ? `已有全量合规巡检任务 #${data.job_id} 正在执行`
+          : `已提交全量合规巡检任务 #${data.job_id}`,
+        'success',
+      )
     } catch (err) {
       showToast(getErrorMessage(err, '巡检失败'), 'error')
     } finally {

@@ -119,22 +119,22 @@ flowchart LR
 
 ### M3：前端 — 合规诊断抽屉、大盘列筛选与异步进度反馈
 
-- [ ] **M3.1 API 与 TS 类型扩展**
+- [x] **M3.1 API 与 TS 类型扩展**
   - **目标文件**：`frontend/src/types.ts`、`frontend/src/api/compliance.ts`、`frontend/src/utils/managedRepoLinkage.ts`
   - **核心改动**：定义四态报告、历史趋势与 `AuditJob` 类型；接入单仓报告、单仓巡检、台账筛选、历史趋势与 Job 轮询 API；扩展 `ManagedDrawerTab` 为 `'branches' | 'acl' | 'links' | 'compliance'`。
 
-- [ ] **M3.2 仓库管控抽屉「合规诊断」Tab**
+- [x] **M3.2 仓库管控抽屉「合规诊断」Tab**
   - **目标文件**：`frontend/src/pages/managed-repos/components/DrawerComplianceTab.tsx`（新增）、`DrawerComplianceTab.css`（新增）、`RepoDetailDrawer.tsx`、`useManagedReposData.ts`
   - **核心改动**：
     - 展示得分/等级汇总卡、四态计数、`unknown` 采集异常警示、「立即复检」按钮（Owner + Admin 可见）；
     - 按 8 大维度列出检查项、当前值/期望值、单行引导按钮（跳转编辑元数据 / 分支清理 / 通知责任人）；
     - 打通 `?repo_id=<id>&tab=compliance` 深链解析；严格使用 Vanilla CSS + `--color-*` Token，零硬编码色值。
 
-- [ ] **M3.3 代码仓大盘合规列与筛选器**
+- [x] **M3.3 代码仓大盘合规列与筛选器**
   - **目标文件**：`frontend/src/pages/managed-repos/components/RepoTable.tsx`、`RepoFilterToolbar.tsx`、`ManagedReposPage.tsx`
   - **核心改动**：表格新增「合规状态」列（A/B/C/D 徽标 + 分数 + `unknown` 提示角标，点击直达 `compliance` Tab）；筛选工具栏新增等级与缺失 `check_key` 筛选，同步 `useSearchParams`。
 
-- [ ] **M3.4 Dashboard 联动与异步巡检进度**
+- [x] **M3.4 Dashboard 联动与异步巡检进度**
   - **目标文件**：`frontend/src/pages/ManagedDashboard.tsx`、`ManagedDashboard.css`
   - **核心改动**：Top5 跳转链接追加 `&tab=compliance`；点击「立即合规巡检」后轮询 `audit-jobs/:job_id` 展示进度并在完成后自动刷新大盘统计。
   - **Red 用例与 M3 Gate**：新增前端单测（深链解析、四态分组计算）并运行 `make test`、`make lint`（`tsc` + `eslint --max-warnings 0` + `check-overlay-guard.mjs`）、`make build` 全绿后提交推送 Phase 1。

@@ -1,7 +1,8 @@
 import React from 'react'
 import { Drawer } from '@code/common'
-import { ExternalLink, GitBranch, Link2, Users, X } from 'lucide-react'
+import { ExternalLink, GitBranch, Link2, Shield, Users, X } from 'lucide-react'
 import type { ManagedDrawerTab, ManagedRepoLinkageItem } from '../../../utils/managedRepoLinkage'
+import type { RepoComplianceReport } from '../../../types'
 import type {
   AclRecord,
   ArchElementOption,
@@ -11,6 +12,7 @@ import type {
 import { DrawerBranchesTab } from './DrawerBranchesTab'
 import { DrawerAclTab } from './DrawerAclTab'
 import { DrawerLinksTab } from './DrawerLinksTab'
+import { DrawerComplianceTab } from './DrawerComplianceTab'
 
 export interface RepoDetailDrawerProps {
   activeRepo: ManagedRepository | null
@@ -23,8 +25,13 @@ export interface RepoDetailDrawerProps {
   acls: AclRecord[]
   linkageMap: Record<string, ManagedRepoLinkageItem>
   isAdmin: boolean
+  currentUserId?: number
   isEmbedded: boolean
   canManageArch: boolean
+  complianceReport: RepoComplianceReport | null
+  complianceHistory: RepoComplianceReport[]
+  isLoadingCompliance: boolean
+  isAuditingCompliance: boolean
   busyActionRepoId: number | null
   archElements: ArchElementOption[]
   archBindMode: 'existing' | 'create'
@@ -43,6 +50,7 @@ export interface RepoDetailDrawerProps {
   onCleanupBranches: (branchNames: string[]) => void
   onOpenCreateBranch: () => void
   onTriggerAudit: (repoId: number) => void
+  onTriggerComplianceAudit: (repoId: number) => void
   onNotifyOwner: (repoId: number, branchName: string, author: string) => void
   onOpenAddAcl: () => void
   onNavigateBenchRepo: (benchRepoId: number) => void
@@ -73,8 +81,13 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
   acls,
   linkageMap,
   isAdmin,
+  currentUserId,
   isEmbedded,
   canManageArch,
+  complianceReport,
+  complianceHistory,
+  isLoadingCompliance,
+  isAuditingCompliance,
   busyActionRepoId,
   archElements,
   archBindMode,
@@ -93,6 +106,7 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
   onCleanupBranches,
   onOpenCreateBranch,
   onTriggerAudit,
+  onTriggerComplianceAudit,
   onNotifyOwner,
   onOpenAddAcl,
   onNavigateBenchRepo,
@@ -197,6 +211,14 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
             >
               <Link2 size={14} /> 台账与架构 ({linkageMap[String(activeRepo.id)]?.arch_modules?.length || 0})
             </button>
+            <button
+              type="button"
+              onClick={() => onTabChange('compliance')}
+              className={`code-mrepo-tab ${activeTab === 'compliance' ? 'code-mrepo-tab--active' : ''}`.trim()}
+            >
+              <Shield size={14} /> 合规诊断
+              {complianceReport ? ` (${complianceReport.grade} · ${complianceReport.score})` : ''}
+            </button>
           </div>
 
           {activeTab === 'branches' && (
@@ -253,6 +275,22 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
               onArchNewNameEnChange={onArchNewNameEnChange}
               onArchNewFdCodeChange={onArchNewFdCodeChange}
               onQuickBindArchModule={onQuickBindArchModule}
+            />
+          )}
+
+          {activeTab === 'compliance' && (
+            <DrawerComplianceTab
+              activeRepo={activeRepo}
+              report={complianceReport}
+              history={complianceHistory}
+              isLoading={isLoadingCompliance}
+              isAuditing={isAuditingCompliance}
+              canOperate={
+                isAdmin || (!!currentUserId && activeRepo.owner_id > 0 && activeRepo.owner_id === currentUserId)
+              }
+              onTriggerComplianceAudit={onTriggerComplianceAudit}
+              onOpenEditDrawer={onOpenEditDrawer}
+              onSwitchTab={onTabChange}
             />
           )}
         </>

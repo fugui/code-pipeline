@@ -1,0 +1,300 @@
+import React from 'react'
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Edit3,
+  GitBranch,
+  History,
+  HelpCircle,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  XCircle,
+} from 'lucide-react'
+import type { ComplianceCheckStatus, RepoComplianceReport } from '../../../types'
+import {
+  getComplianceGradeTone,
+  groupChecksByDimension,
+  normalizeCheckStatus,
+  summarizeComplianceReport,
+} from '../../../utils/complianceHelpers'
+import type { ManagedDrawerTab } from '../../../utils/managedRepoLinkage'
+import type { ManagedRepository } from '../types'
+import './DrawerComplianceTab.css'
+
+export interface DrawerComplianceTabProps {
+  activeRepo: ManagedRepository
+  report: RepoComplianceReport | null
+  history: RepoComplianceReport[]
+  isLoading: boolean
+  isAuditing: boolean
+  canOperate: boolean
+  onTriggerComplianceAudit: (repoId: number) => void
+  onOpenEditDrawer: (repo: ManagedRepository) => void
+  onSwitchTab: (tab: ManagedDrawerTab) => void
+}
+
+const METADATA_GUIDED_KEYS = new Set([
+  'has_description',
+  'has_language',
+  'has_owner',
+  'has_department',
+  'has_subsystem',
+])
+
+const BRANCH_HYGIENE_GUIDED_KEYS = new Set([
+  'stale_unmerged_limit',
+  'stale_merged_limit',
+])
+
+const STATUS_META: Record<
+  ComplianceCheckStatus,
+  { text: string; badgeClass: string; icon: React.ReactNode }
+> = {
+  passed: {
+    text: '通过',
+    badgeClass: 'code-badge code-badge--success',
+    icon: <CheckCircle2 size={12} />,
+  },
+  failed: {
+    text: '未通过',
+    badgeClass: 'code-badge code-badge--danger',
+    icon: <XCircle size={12} />,
+  },
+  unknown: {
+    text: '采集异常',
+    badgeClass: 'code-badge code-badge--warning',
+    icon: <HelpCircle size={12} />,
+  },
+  exempted: {
+    text: '已豁免',
+    badgeClass: 'code-badge code-badge--info',
+    icon: <ShieldCheck size={12} />,
+  },
+}
+
+const SEVERITY_LABEL: Record<string, { text: string; cls: string }> = {
+  critical: { text: '红线', cls: 'code-badge code-badge--danger' },
+  important: { text: '重要', cls: 'code-badge code-badge--warning' },
+  suggestion: { text: '建议', cls: 'code-badge code-badge--muted' },
+}
+
+export const DrawerComplianceTab: React.FC<DrawerComplianceTabProps> = ({
+  activeRepo,
+  report,
+  history,
+  isLoading,
+  isAuditing,
+  canOperate,
+  onTriggerComplianceAudit,
+  onOpenEditDrawer,
+  onSwitchTab,
+}) => {
+  if (isLoading && !report) {
+    return (
+      <div className="code-mrepo-comp-loading">
+        <RefreshCw size={16} className="animate-spin" />
+        正在加载仓库合规诊断报告...
+      </div>
+    )
+  }
+
+  if (!report) {
+    return (
+      <div className="code-mrepo-comp-empty">
+        <ShieldAlert size={28} />
+        <div>该仓库尚无合规巡检报告</div>
+        {canOperate && (
+          <button
+            type="button"
+            disabled={isAuditing}
+            onClick={() => onTriggerComplianceAudit(activeRepo.id)}
+            className="btn btn-primary btn-small"
+          >
+            <RefreshCw size={13} className={isAuditing ? 'animate-spin' : ''} />
+            {isAuditing ? '巡检中...' : '立即复检'}
+          </button>
+        )}
+      </div>
+    )
+  }
+
+  const summary = summarizeComplianceReport(report)
+  const groups = groupChecksByDimension(report.details)
+  const gradeTone = getComplianceGradeTone(report.grade)
+  const recentHistory = history.slice(-7)
+
+  return (
+    <div className="code-mrepo-comp-wrap">
+      <div className="code-mrepo-comp-summary">
+        <div className="code-mrepo-comp-score-block">
+          <div className={`code-mrepo-comp-grade-circle code-mrepo-comp-grade-circle--${gradeTone}`}>
+            {report.grade}
+          </div>
+          <div className="code-mrepo-comp-score-meta">
+            <div className="code-mrepo-comp-score-title">
+              <span>合规评分：{report.score} 分</span>
+              {summary.hasCriticalFailure && (
+                <span className="code-badge code-badge--danger">红线未过</span>
+              )}
+            </div>
+            <div className="code-mrepo-comp-score-sub">
+              最近巡检时间：
+              {report.audited_at
+                ? new Date(report.audited_at).toLocaleString('zh-CN', { hour12: false })
+                : '未知'}
+              {report.baseline?.name ? ` · 基线: ${report.baseline.name}` : ''}
+            </div>
+          </div>
+        </div>
+
+        <div className="code-mrepo-comp-counts">
+          <span className="code-mrepo-comp-pill code-mrepo-comp-pill--passed">
+            通过 {summary.passed}
+          </span>
+          <span className="code-mrepo-comp-pill code-mrepo-comp-pill--failed">
+            未通过 {summary.failed}
+          </span>
+          {summary.unknown > 0 && (
+            <span className="code-mrepo-comp-pill code-mrepo-comp-pill--unknown">
+              未知 {summary.unknown}
+            </span>
+          )}
+          {summary.exempted > 0 && (
+            <span className="code-mrepo-comp-pill code-mrepo-comp-pill--exempted">
+              豁免 {summary.exempted}
+            </span>
+          )}
+          {canOperate && (
+            <button
+              type="button"
+              disabled={isAuditing}
+              onClick={() => onTriggerComplianceAudit(activeRepo.id)}
+              className="btn btn-primary btn-small"
+            >
+              <RefreshCw size={13} className={isAuditing ? 'animate-spin' : ''} />
+              {isAuditing ? '复检中...' : '立即复检'}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {summary.unknown > 0 && (
+        <div className="code-mrepo-comp-alert code-mrepo-comp-alert--warning">
+          <AlertTriangle size={15} className="code-mrepo-comp-alert-icon--warning" />
+          <div>
+            <strong>部分检查项远端采集异常（共 {summary.unknown} 项），当前得分仅供参考。</strong>
+            若错误提示包含 <code>CH.00401008</code>，请联系平台管理员为服务账号授予该代码仓访问或写权限。
+          </div>
+        </div>
+      )}
+
+      {summary.hasCriticalFailure && (
+        <div className="code-mrepo-comp-alert code-mrepo-comp-alert--danger">
+          <ShieldAlert size={15} className="code-mrepo-comp-alert-icon--danger" />
+          <div>
+            <strong>存在关键红线（critical）规则未达标</strong>，建议优先整改以保障代码安全与评审防线。
+          </div>
+        </div>
+      )}
+
+      {recentHistory.length > 0 && (
+        <div className="code-mrepo-comp-history">
+          <div className="code-mrepo-comp-history-title">
+            <History size={13} /> 近 90 天按日快照趋势（最近 {recentHistory.length} 次）
+          </div>
+          <div className="code-mrepo-comp-history-list">
+            {recentHistory.map((item) => (
+              <span key={item.id} className="code-mrepo-comp-history-chip">
+                <span className="code-mrepo-comp-history-date">
+                  {item.snapshot_date || item.audited_at.slice(0, 10)}
+                </span>
+                <strong>{item.grade}</strong>
+                <span>{item.score}分</span>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {groups.map((group) => {
+        const passedInDim = group.items.filter((i) => {
+          const st = normalizeCheckStatus(i)
+          return st === 'passed' || st === 'exempted'
+        }).length
+
+        return (
+          <div key={group.dimension} className="code-mrepo-comp-dim-card">
+            <div className="code-mrepo-comp-dim-header">
+              <span>{group.label}</span>
+              <span className="code-mrepo-comp-dim-count">
+                通过 {passedInDim} / {group.items.length}
+              </span>
+            </div>
+
+            <div className="code-mrepo-comp-item-list">
+              {group.items.map((item) => {
+                const st = normalizeCheckStatus(item)
+                const meta = STATUS_META[st]
+                const sev = SEVERITY_LABEL[item.severity] || {
+                  text: item.severity || '一般',
+                  cls: 'code-badge code-badge--muted',
+                }
+                const showEditGuide = st === 'failed' && METADATA_GUIDED_KEYS.has(item.check_key)
+                const showBranchGuide =
+                  st === 'failed' && BRANCH_HYGIENE_GUIDED_KEYS.has(item.check_key)
+
+                return (
+                  <div key={item.check_key} className="code-mrepo-comp-item">
+                    <div className="code-mrepo-comp-item-main">
+                      <div className="code-mrepo-comp-item-top">
+                        <span className={meta.badgeClass}>
+                          {meta.icon} {meta.text}
+                        </span>
+                        <span className={sev.cls}>{sev.text}</span>
+                        <span className="code-mrepo-comp-item-label">{item.label}</span>
+                        <span className="code-mrepo-comp-item-key">{item.check_key}</span>
+                      </div>
+                      <div className="code-mrepo-comp-item-values">
+                        <span>当前值：{item.current_value || '-'}</span>
+                        <span>期望值：{item.expected_value || '-'}</span>
+                      </div>
+                      {st === 'unknown' && item.error_reason && (
+                        <div className="code-mrepo-comp-item-error">
+                          异常原因：{item.error_reason}
+                        </div>
+                      )}
+                    </div>
+
+                    {(showEditGuide || showBranchGuide) && (
+                      <div className="code-mrepo-comp-item-actions">
+                        {showEditGuide && canOperate && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenEditDrawer(activeRepo)}
+                            className="btn btn-secondary btn-small"
+                          >
+                            <Edit3 size={12} /> 编辑元数据
+                          </button>
+                        )}
+                        {showBranchGuide && (
+                          <button
+                            type="button"
+                            onClick={() => onSwitchTab('branches')}
+                            className="btn btn-secondary btn-small"
+                          >
+                            <GitBranch size={12} /> 分支清理
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        )
+      })}
+    </div>
+  )
+}

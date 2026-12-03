@@ -1,5 +1,6 @@
 import React from 'react'
 import { AlertTriangle, CheckCircle2, Edit3, Search, X } from 'lucide-react'
+import type { ComplianceRule } from '../../../types'
 import type { SystemProductOption, SystemSubsystemOption } from '../types'
 
 export interface RepoFilterToolbarProps {
@@ -7,6 +8,9 @@ export interface RepoFilterToolbarProps {
   totalItems: number
   filterProductID: string
   filterSubsystemID: string
+  filterComplianceGrade: string
+  filterFailedKey: string
+  complianceRules: ComplianceRule[]
   showArchived: boolean
   repoSearchQuery: string
   systemProducts: SystemProductOption[]
@@ -16,6 +20,8 @@ export interface RepoFilterToolbarProps {
   summaryBar?: React.ReactNode
   onProductFilterChange: (value: string) => void
   onSubsystemFilterChange: (value: string) => void
+  onComplianceGradeChange: (value: string) => void
+  onFailedKeyChange: (value: string) => void
   onShowArchivedChange: (checked: boolean) => void
   onRepoSearchChange: (value: string) => void
   onBatchOnboard: () => void
@@ -29,6 +35,9 @@ export const RepoFilterToolbar: React.FC<RepoFilterToolbarProps> = ({
   totalItems,
   filterProductID,
   filterSubsystemID,
+  filterComplianceGrade,
+  filterFailedKey,
+  complianceRules,
   showArchived,
   repoSearchQuery,
   systemProducts,
@@ -38,6 +47,8 @@ export const RepoFilterToolbar: React.FC<RepoFilterToolbarProps> = ({
   summaryBar,
   onProductFilterChange,
   onSubsystemFilterChange,
+  onComplianceGradeChange,
+  onFailedKeyChange,
   onShowArchivedChange,
   onRepoSearchChange,
   onBatchOnboard,
@@ -111,6 +122,34 @@ export const RepoFilterToolbar: React.FC<RepoFilterToolbarProps> = ({
                   </option>
                 )
               })}
+          </select>
+
+          <select
+            value={filterComplianceGrade}
+            onChange={(e) => onComplianceGradeChange(e.target.value)}
+            className="code-select code-mrepo-filter-select"
+            aria-label="按合规等级筛选"
+          >
+            <option value="">全部合规等级</option>
+            <option value="A">A 级 (≥90分)</option>
+            <option value="B">B 级 (70-89分)</option>
+            <option value="C">C 级 (50-69分)</option>
+            <option value="D">D 级 (&lt;50分)</option>
+            <option value="unaudited">未巡检</option>
+          </select>
+
+          <select
+            value={filterFailedKey}
+            onChange={(e) => onFailedKeyChange(e.target.value)}
+            className="code-select code-mrepo-filter-select--wide"
+            aria-label="按缺失合规规则筛选"
+          >
+            <option value="">全部缺失规则</option>
+            {complianceRules.map(rule => (
+              <option key={rule.check_key} value={rule.check_key}>
+                缺失：{rule.label}
+              </option>
+            ))}
           </select>
 
           <label

@@ -1,0 +1,317 @@
+/* ==========================================================================
+   DrawerComplianceTab 合规诊断标签页样式 (BEM: .code-mrepo-comp-*)
+   严格使用 @code/common theme.css 语义 Token，兼顾亮暗双模主题
+   ========================================================================== */
+
+.code-mrepo-comp-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.code-mrepo-comp-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 160px;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+
+.code-mrepo-comp-summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 16px;
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--radius-md);
+}
+
+.code-mrepo-comp-score-block {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.code-mrepo-comp-grade-circle {
+  width: 52px;
+  height: 52px;
+  border-radius: var(--radius-md);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 22px;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+.code-mrepo-comp-grade-circle--a {
+  background: var(--color-success-subtle);
+  color: var(--color-success);
+  border: 1px solid var(--color-success-border);
+}
+
+.code-mrepo-comp-grade-circle--b {
+  background: var(--color-info-subtle);
+  color: var(--color-info);
+  border: 1px solid var(--color-info-border);
+}
+
+.code-mrepo-comp-grade-circle--c {
+  background: var(--color-warning-subtle);
+  color: var(--color-warning);
+  border: 1px solid var(--color-warning-border);
+}
+
+.code-mrepo-comp-grade-circle--d {
+  background: var(--color-danger-subtle);
+  color: var(--color-danger);
+  border: 1px solid var(--color-danger-border);
+}
+
+.code-mrepo-comp-grade-circle--unknown {
+  background: var(--color-bg-muted);
+  color: var(--color-text-secondary);
+  border: 1px solid var(--color-border-primary);
+}
+
+.code-mrepo-comp-score-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.code-mrepo-comp-score-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--color-text-primary);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.code-mrepo-comp-score-sub {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.code-mrepo-comp-counts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.code-mrepo-comp-pill {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: var(--radius-full);
+  border: 1px solid transparent;
+}
+
+.code-mrepo-comp-pill--passed {
+  background: var(--color-success-subtle);
+  color: var(--color-success);
+  border-color: var(--color-success-border);
+}
+
+.code-mrepo-comp-pill--failed {
+  background: var(--color-danger-subtle);
+  color: var(--color-danger);
+  border-color: var(--color-danger-border);
+}
+
+.code-mrepo-comp-pill--unknown {
+  background: var(--color-warning-subtle);
+  color: var(--color-warning);
+  border-color: var(--color-warning-border);
+}
+
+.code-mrepo-comp-pill--exempted {
+  background: var(--color-info-subtle);
+  color: var(--color-info);
+  border-color: var(--color-info-border);
+}
+
+.code-mrepo-comp-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.code-mrepo-comp-alert--warning {
+  background: var(--color-warning-subtle);
+  border: 1px solid var(--color-warning-border);
+  color: var(--color-text-primary);
+}
+
+.code-mrepo-comp-alert--danger {
+  background: var(--color-danger-subtle);
+  border: 1px solid var(--color-danger-border);
+  color: var(--color-text-primary);
+}
+
+.code-mrepo-comp-alert-icon--warning {
+  color: var(--color-warning);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.code-mrepo-comp-alert-icon--danger {
+  color: var(--color-danger);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.code-mrepo-comp-history {
+  padding: 12px 14px;
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--radius-md);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.code-mrepo-comp-history-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.code-mrepo-comp-history-list {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.code-mrepo-comp-history-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--color-bg-muted);
+  border: 1px solid var(--color-border-subtle);
+  font-size: 11px;
+  color: var(--color-text-primary);
+}
+
+.code-mrepo-comp-history-date {
+  color: var(--color-text-secondary);
+}
+
+.code-mrepo-comp-dim-card {
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.code-mrepo-comp-dim-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 14px;
+  background: var(--color-bg-muted);
+  border-bottom: 1px solid var(--color-border-subtle);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+.code-mrepo-comp-dim-count {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+}
+
+.code-mrepo-comp-item-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.code-mrepo-comp-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.code-mrepo-comp-item:last-child {
+  border-bottom: none;
+}
+
+.code-mrepo-comp-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.code-mrepo-comp-item-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.code-mrepo-comp-item-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.code-mrepo-comp-item-key {
+  font-size: 11px;
+  font-family: var(--font-family-mono);
+  color: var(--color-text-muted);
+}
+
+.code-mrepo-comp-item-values {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.code-mrepo-comp-item-error {
+  font-size: 12px;
+  color: var(--color-warning);
+}
+
+.code-mrepo-comp-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.code-mrepo-comp-empty {
+  padding: 36px 20px;
+  text-align: center;
+  background: var(--color-bg-surface);
+  border: 1px dashed var(--color-border-primary);
+  border-radius: var(--radius-md);
+  color: var(--color-text-secondary);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}

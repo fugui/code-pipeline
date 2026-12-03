@@ -69,6 +69,7 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
     archTree: data.archTree,
     fetchArchTree: data.fetchArchTree,
     clearDeepLinkParams: data.clearDeepLinkParams,
+    onComplianceReportUpdated: data.updateComplianceReportInMap,
     showToast,
   })
 
@@ -106,6 +107,8 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
     data.repoSearchQuery ||
       data.filterProductID ||
       data.filterSubsystemID ||
+      data.filterComplianceGrade ||
+      data.filterFailedKey ||
       data.linkageFilter !== 'all' ||
       data.selectedGroup,
   )
@@ -114,6 +117,7 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
     data.setRepoSearchQuery('')
     data.setFilterProductID('')
     data.setFilterSubsystemID('')
+    data.handleComplianceFilterChange('', '')
     data.setLinkageFilter('all')
     if (data.selectedGroup) {
       data.handleGroupSelect(null)
@@ -248,6 +252,9 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
             totalItems={data.totalItems}
             filterProductID={data.filterProductID}
             filterSubsystemID={data.filterSubsystemID}
+            filterComplianceGrade={data.filterComplianceGrade}
+            filterFailedKey={data.filterFailedKey}
+            complianceRules={data.complianceRules}
             showArchived={data.showArchived}
             repoSearchQuery={data.repoSearchQuery}
             systemProducts={data.systemProducts}
@@ -273,6 +280,12 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
               data.setFilterSubsystemID(val)
               data.setCurrentPage(1)
             }}
+            onComplianceGradeChange={(val) => {
+              data.handleComplianceFilterChange(val, data.filterFailedKey)
+            }}
+            onFailedKeyChange={(val) => {
+              data.handleComplianceFilterChange(data.filterComplianceGrade, val)
+            }}
             onShowArchivedChange={(checked) => {
               data.setShowArchived(checked)
               data.fetchRepos(data.selectedGroup?.id, checked)
@@ -292,6 +305,7 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
             hasActiveFilters={hasActiveFilters}
             hasAnyGroups={data.groups.length > 0}
             linkageMap={data.linkageMap}
+            complianceMap={data.complianceMap}
             selectedRepoIds={actions.selectedRepoIds}
             busyActionRepoId={actions.busyActionRepoId}
             isAuditing={actions.isAuditing}
@@ -342,8 +356,13 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         acls={actions.acls}
         linkageMap={data.linkageMap}
         isAdmin={isAdmin}
+        currentUserId={data.currentUser?.id}
         isEmbedded={isEmbedded}
         canManageArch={canManageArch}
+        complianceReport={actions.complianceReport}
+        complianceHistory={actions.complianceHistory}
+        isLoadingCompliance={actions.isLoadingCompliance}
+        isAuditingCompliance={actions.isAuditingCompliance}
         busyActionRepoId={actions.busyActionRepoId}
         archElements={data.archElements}
         archBindMode={actions.archBindMode}
@@ -356,7 +375,7 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         archNewFdCode={actions.archNewFdCode}
         isBindingArch={actions.isBindingArch}
         onClose={actions.handleCloseControlDrawer}
-        onTabChange={actions.setActiveTab}
+        onTabChange={actions.handleDrawerTabChange}
         onBranchStatusFilterChange={(status) => {
           actions.setBranchStatusFilter(status)
           if (actions.activeRepo) {
@@ -367,6 +386,7 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         onCleanupBranches={actions.handleCleanupBranches}
         onOpenCreateBranch={() => actions.setShowBranchModal(true)}
         onTriggerAudit={actions.handleTriggerAudit}
+        onTriggerComplianceAudit={actions.handleTriggerComplianceAudit}
         onNotifyOwner={actions.handleNotifyOwner}
         onOpenAddAcl={() => actions.setShowAddAclModal(true)}
         onNavigateBenchRepo={handleNavigateBenchRepo}
