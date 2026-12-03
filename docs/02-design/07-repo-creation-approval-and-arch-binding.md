@@ -58,7 +58,7 @@ CREATE UNIQUE INDEX idx_reviewer_scope ON pipeline_approval_reviewers (user_id, 
 | 字段 | 类型 | 说明 |
 | :--- | :--- | :--- |
 | `arch_bind_mode` | `varchar(20)` | 固定 `"existing"`（历史老数据为空；已下线 `"create"`） |
-| `arch_bindings` | `jsonb` | `existing` 模式明细：`[{element_id, subdirectory, build_dir, path_snapshot, identifier, name_cn, type, fd_code}]` |
+| `arch_bindings` | `jsonb` | `existing` 模式明细：`[{element_id, subdirectory, path_snapshot, identifier, name_cn, type, fd_code}]` |
 | `arch_create_spec` | `jsonb` | 历史兼容列（保留列定义，不再写入或消费） |
 | `bench_repo_id` | `bigint` (nullable) | `code-bench` `repositories.id` 落地回写值 |
 | `bound_arch_element_ids` | `jsonb` | 实际绑定/创建的 `architecture_elements.id` 数组 |

@@ -227,7 +227,6 @@ export interface ManagedRepository {
 export interface ApprovalArchBindingItem {
   element_id: number
   subdirectory?: string
-  build_dir?: string
   path_snapshot?: string
   identifier?: string
   name_cn?: string
@@ -246,7 +245,6 @@ export interface ArchTreeNodeOption {
   repo_name?: string
   fd_code?: string
   subdirectory?: string
-  build_dir?: string
   full_path: string
   product_id?: number
   subsystem_id?: number

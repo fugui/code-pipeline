@@ -201,8 +201,8 @@ describe('approvalHelpers', () => {
       tags: 'core,auth',
       description: '统一认证服务',
       arch_bindings: [
-        { element_id: 101, subdirectory: 'cmd/a', build_dir: 'build/a' },
-        { element_id: 102, subdirectory: 'cmd/b', build_dir: 'build/b' },
+        { element_id: 101, subdirectory: 'cmd/a' },
+        { element_id: 102, subdirectory: 'cmd/b' },
       ],
     };
 
@@ -244,7 +244,7 @@ describe('approvalHelpers', () => {
       default_branch: 'main',
       sync_to_bench: true,
       arch_bind_mode: 'existing',
-      arch_bindings: [{ element_id: 101, subdirectory: 'src', build_dir: 'build' }],
+      arch_bindings: [{ element_id: 101, subdirectory: 'src' }],
       status: 'rejected',
       created_at: '2026-12-02T10:00:00Z',
       updated_at: '2026-12-02T11:00:00Z',

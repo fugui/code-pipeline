@@ -246,7 +246,6 @@ export const CreateRepoModal: React.FC<CreateRepoModalProps> = ({
         {
           element_id: node.id,
           subdirectory: node.subdirectory || '',
-          build_dir: node.build_dir || '',
           path_snapshot: node.full_path,
           identifier: node.identifier,
           name_cn: node.name_cn,
@@ -779,7 +778,7 @@ export const CreateRepoModal: React.FC<CreateRepoModalProps> = ({
                             Monorepo 多节点绑定
                           </span>
                           <span className="code-mrepo-arch-panel-hint">
-                            建议为各节点分别填写代码子目录与构建目录
+                            建议为各节点分别填写代码子目录
                           </span>
                         </>
                       )}
@@ -800,7 +799,6 @@ export const CreateRepoModal: React.FC<CreateRepoModalProps> = ({
                           <th>架构元素</th>
                           <th className="code-mrepo-arch-col-type">类型</th>
                           <th>代码子目录（可选）</th>
-                          <th>构建目录（可选）</th>
                           <th className="code-mrepo-arch-col-op">操作</th>
                         </tr>
                       </thead>
@@ -844,22 +842,6 @@ export const CreateRepoModal: React.FC<CreateRepoModalProps> = ({
                                     onArchBindingsChange(prev =>
                                       prev.map((row, i) =>
                                         i === idx ? { ...row, subdirectory: val } : row,
-                                      ),
-                                    )
-                                  }}
-                                  className="code-mrepo-input code-mrepo-arch-cell-input"
-                                />
-                              </td>
-                              <td>
-                                <input
-                                  type="text"
-                                  placeholder="如 build/auth"
-                                  value={item.build_dir || ''}
-                                  onChange={(e) => {
-                                    const val = e.target.value
-                                    onArchBindingsChange(prev =>
-                                      prev.map((row, i) =>
-                                        i === idx ? { ...row, build_dir: val } : row,
                                       ),
                                     )
                                   }}

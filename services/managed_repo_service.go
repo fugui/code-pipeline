@@ -143,7 +143,6 @@ type ManagedRepoArchModuleVO struct {
 	Type         string `json:"type"`
 	FDCode       string `json:"fd_code,omitempty"`
 	Subdirectory string `json:"subdirectory,omitempty"`
-	BuildDir     string `json:"build_dir,omitempty"`
 	FullPath     string `json:"full_path"`
 }
 
@@ -790,7 +789,6 @@ func (s *ManagedRepoService) GetLinkageSummary(ctx context.Context, filter repos
 					Type:         n.Type,
 					FDCode:       n.FDCode,
 					Subdirectory: n.Subdirectory,
-					BuildDir:     n.BuildDir,
 					FullPath:     buildFullPath(n.ID),
 				})
 			}

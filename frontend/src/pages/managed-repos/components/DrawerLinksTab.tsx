@@ -18,7 +18,6 @@ export interface DrawerLinksTabProps {
   archBindMode: 'existing' | 'create'
   archBindTargetId: number | ''
   archBindSubdir: string
-  archBindBuildDir: string
   archNewParentId: number | ''
   archNewIdentifier: string
   archNewNameCn: string
@@ -34,7 +33,6 @@ export interface DrawerLinksTabProps {
   onArchBindModeChange: (mode: 'existing' | 'create') => void
   onArchBindTargetIdChange: (id: number | '') => void
   onArchBindSubdirChange: (val: string) => void
-  onArchBindBuildDirChange: (val: string) => void
   onArchNewParentIdChange: (id: number | '') => void
   onArchNewIdentifierChange: (val: string) => void
   onArchNewNameCnChange: (val: string) => void
@@ -54,7 +52,6 @@ export const DrawerLinksTab: React.FC<DrawerLinksTabProps> = ({
   archBindMode,
   archBindTargetId,
   archBindSubdir,
-  archBindBuildDir,
   archNewParentId,
   archNewIdentifier,
   archNewNameCn,
@@ -70,7 +67,6 @@ export const DrawerLinksTab: React.FC<DrawerLinksTabProps> = ({
   onArchBindModeChange,
   onArchBindTargetIdChange,
   onArchBindSubdirChange,
-  onArchBindBuildDirChange,
   onArchNewParentIdChange,
   onArchNewIdentifierChange,
   onArchNewNameCnChange,
@@ -220,7 +216,6 @@ export const DrawerLinksTab: React.FC<DrawerLinksTabProps> = ({
                   <div className="code-mrepo-module-meta">
                     <span>标识: {m.identifier}</span>
                     {m.subdirectory && <span>子目录: {m.subdirectory}</span>}
-                    {m.build_dir && <span>构建目录: {m.build_dir}</span>}
                   </div>
                 </div>
                 {isEmbedded && (
@@ -296,7 +291,6 @@ export const DrawerLinksTab: React.FC<DrawerLinksTabProps> = ({
                     const found = bindableArchNodes.find(n => n.id === val)
                     if (found) {
                       onArchBindSubdirChange(found.subdirectory || '')
-                      onArchBindBuildDirChange(found.build_dir || '')
                     }
                   }}
                   className="code-select w-full"
@@ -380,27 +374,15 @@ export const DrawerLinksTab: React.FC<DrawerLinksTabProps> = ({
               </div>
             )}
 
-            <div className="code-mrepo-form-grid-2--tight">
-              <div className="code-mrepo-field-group">
-                <label className="code-mrepo-field-label">代码子目录（可选）</label>
-                <input
-                  type="text"
-                  placeholder="如 src/auth"
-                  value={archBindSubdir}
-                  onChange={(e) => onArchBindSubdirChange(e.target.value)}
-                  className="code-input w-full"
-                />
-              </div>
-              <div className="code-mrepo-field-group">
-                <label className="code-mrepo-field-label">构建目录（可选）</label>
-                <input
-                  type="text"
-                  placeholder="如 build/auth"
-                  value={archBindBuildDir}
-                  onChange={(e) => onArchBindBuildDirChange(e.target.value)}
-                  className="code-input w-full"
-                />
-              </div>
+            <div className="code-mrepo-field-group">
+              <label className="code-mrepo-field-label">代码子目录（可选）</label>
+              <input
+                type="text"
+                placeholder="如 src/auth"
+                value={archBindSubdir}
+                onChange={(e) => onArchBindSubdirChange(e.target.value)}
+                className="code-input w-full"
+              />
             </div>
 
             <div className="code-mrepo-form-actions--end">

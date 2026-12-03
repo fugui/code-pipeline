@@ -82,7 +82,6 @@ export interface ArchElementOption {
   repo_id: number | null
   fd_code?: string
   subdirectory?: string
-  build_dir?: string
 }
 
 export interface SystemUserOption {

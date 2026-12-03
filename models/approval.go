@@ -10,7 +10,6 @@ import (
 type ApprovalArchBindingItem struct {
 	ElementID    uint   `json:"element_id"`
 	Subdirectory string `json:"subdirectory,omitempty"`
-	BuildDir     string `json:"build_dir,omitempty"`
 	PathSnapshot string `json:"path_snapshot,omitempty"`
 	Identifier   string `json:"identifier,omitempty"`
 	NameCn       string `json:"name_cn,omitempty"`

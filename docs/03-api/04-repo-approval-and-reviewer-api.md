@@ -33,8 +33,7 @@
         "bindings": [
           {
             "element_id": 105,
-            "subdirectory": "services/auth",
-            "build_dir": "build/auth"
+            "subdirectory": "services/auth"
           }
         ]
       }

@@ -158,7 +158,6 @@ export function useManagedRepoActions({
   const [archBindMode, setArchBindMode] = useState<'existing' | 'create'>('existing')
   const [archBindTargetId, setArchBindTargetId] = useState<number | ''>('')
   const [archBindSubdir, setArchBindSubdir] = useState('')
-  const [archBindBuildDir, setArchBindBuildDir] = useState('')
   const [archNewParentId, setArchNewParentId] = useState<number | ''>('')
   const [archNewIdentifier, setArchNewIdentifier] = useState('')
   const [archNewNameCn, setArchNewNameCn] = useState('')
@@ -605,14 +604,12 @@ export function useManagedRepoActions({
             {
               repo_id: benchRepoId,
               subdirectory: archBindSubdir.trim(),
-              build_dir: archBindBuildDir.trim(),
             },
             { token },
           )
           showToast('success', '已成功将架构元素绑定至当前代码仓')
           setArchBindTargetId('')
           setArchBindSubdir('')
-          setArchBindBuildDir('')
         } else {
           const cleanIdentifier = archNewIdentifier.trim().toUpperCase()
           if (!/^[A-Z0-9_-]+$/.test(cleanIdentifier)) {
@@ -631,7 +628,6 @@ export function useManagedRepoActions({
               repo_id: benchRepoId,
               fd_code: archNewFdCode.trim().toUpperCase(),
               subdirectory: archBindSubdir.trim(),
-              build_dir: archBindBuildDir.trim(),
             },
             { token },
           )
@@ -641,7 +637,6 @@ export function useManagedRepoActions({
           setArchNewNameEn('')
           setArchNewFdCode('')
           setArchBindSubdir('')
-          setArchBindBuildDir('')
         }
         fetchLinkageSummary()
         fetchArchElementsForDrawer()
@@ -655,7 +650,6 @@ export function useManagedRepoActions({
       archBindMode,
       archBindTargetId,
       archBindSubdir,
-      archBindBuildDir,
       archNewIdentifier,
       archNewParentId,
       archNewNameCn,
@@ -982,8 +976,6 @@ export function useManagedRepoActions({
     setArchBindTargetId,
     archBindSubdir,
     setArchBindSubdir,
-    archBindBuildDir,
-    setArchBindBuildDir,
     archNewParentId,
     setArchNewParentId,
     archNewIdentifier,

@@ -29,7 +29,6 @@ export interface ManagedRepoArchModule {
   type: string;
   fd_code?: string;
   subdirectory?: string;
-  build_dir?: string;
   full_path: string;
 }
 

@@ -626,7 +626,6 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
                           <th>类型</th>
                           <th>所属路径</th>
                           <th>代码子目录</th>
-                          <th>构建目录</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -656,9 +655,6 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
                             </td>
                             <td>
                               <span className="code-approvals-arch-code">{b.subdirectory || '—'}</span>
-                            </td>
-                            <td>
-                              <span className="code-approvals-arch-code">{b.build_dir || '—'}</span>
                             </td>
                           </tr>
                         ))}

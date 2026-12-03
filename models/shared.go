@@ -30,7 +30,6 @@ type Subsystem struct {
 	Parent       *Subsystem `gorm:"foreignKey:ParentID" json:"parent,omitempty"`
 	RepoID       *uint      `gorm:"index" json:"repo_id,omitempty"`
 	Subdirectory string     `gorm:"default:''" json:"subdirectory"`
-	BuildDir     string     `gorm:"size:255;default:''" json:"build_dir"`
 	Artifacts    string     `gorm:"type:text;default:''" json:"artifacts"`
 	FDCode       string     `gorm:"column:fd_code;size:10;default:''" json:"fd_code"`
 	Description  string     `gorm:"default:''" json:"description"`

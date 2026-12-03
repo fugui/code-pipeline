@@ -25,7 +25,6 @@ const benchSyncBatchLimit = 200
 type BenchExistingArchBind struct {
 	ElementID    uint   `json:"element_id"`
 	Subdirectory string `json:"subdirectory,omitempty"`
-	BuildDir     string `json:"build_dir,omitempty"`
 }
 
 // BenchArchBindingInput 表示推送至 code-bench 时附带的架构绑定指令（仅支持已有节点）。

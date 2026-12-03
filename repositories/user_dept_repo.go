@@ -235,7 +235,7 @@ func (r *GormUserDeptRepository) ListSubsystemIDsByProductID(ctx context.Context
 func (r *GormUserDeptRepository) ListAllArchNodes(ctx context.Context) ([]models.Subsystem, error) {
 	var nodes []models.Subsystem
 	if err := r.db.WithContext(ctx).
-		Select("id, identifier, name_cn, name_en, type, parent_id, repo_id, fd_code, subdirectory, build_dir").
+		Select("id, identifier, name_cn, name_en, type, parent_id, repo_id, fd_code, subdirectory").
 		Find(&nodes).Error; err != nil {
 		return nil, err
 	}

@@ -480,7 +480,7 @@ func TestRepoApproval_ExistingArchBinding_PartialFailure_And_RetryProvision(t *t
 
 	// 1. 绑定已有组内模块提单（自动反推 sub1）
 	wCreate := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals", appTok,
-		[]byte(`{"type":"repo_create","managed_group_id":`+strconv.Itoa(int(env.group1.ID))+`,"repo_name":"svc-existing-arch","department_id":`+strconv.Itoa(int(env.dept.ID))+`,"arch_bind_mode":"existing","arch_bindings":[{"element_id":`+strconv.Itoa(int(env.modInGrp1.ID))+`,"subdirectory":"src/mod1","build_dir":"build/mod1"}]}`))
+		[]byte(`{"type":"repo_create","managed_group_id":`+strconv.Itoa(int(env.group1.ID))+`,"repo_name":"svc-existing-arch","department_id":`+strconv.Itoa(int(env.dept.ID))+`,"arch_bind_mode":"existing","arch_bindings":[{"element_id":`+strconv.Itoa(int(env.modInGrp1.ID))+`,"subdirectory":"src/mod1"}]}`))
 	if wCreate.Code != http.StatusCreated {
 		t.Fatalf("create approval with existing arch_bindings failed: %d %s", wCreate.Code, wCreate.Body.String())
 	}

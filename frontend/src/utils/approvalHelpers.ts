@@ -280,7 +280,6 @@ export function buildRepoCreateApprovalPayload(
   const normalizedBindings: ApprovalArchBindingItem[] = input.arch_bindings.map((b) => ({
     element_id: b.element_id,
     subdirectory: (b.subdirectory || '').trim(),
-    build_dir: (b.build_dir || '').trim(),
   }));
 
   return {
@@ -321,7 +320,6 @@ export function extractRepoCreateDraftFromApproval(
       ? approval.arch_bindings.map((b) => ({
           element_id: b.element_id,
           subdirectory: b.subdirectory || '',
-          build_dir: b.build_dir || '',
         }))
       : [];
 

@@ -30,7 +30,6 @@ export interface RepoDetailDrawerProps {
   archBindMode: 'existing' | 'create'
   archBindTargetId: number | ''
   archBindSubdir: string
-  archBindBuildDir: string
   archNewParentId: number | ''
   archNewIdentifier: string
   archNewNameCn: string
@@ -55,7 +54,6 @@ export interface RepoDetailDrawerProps {
   onArchBindModeChange: (mode: 'existing' | 'create') => void
   onArchBindTargetIdChange: (id: number | '') => void
   onArchBindSubdirChange: (val: string) => void
-  onArchBindBuildDirChange: (val: string) => void
   onArchNewParentIdChange: (id: number | '') => void
   onArchNewIdentifierChange: (val: string) => void
   onArchNewNameCnChange: (val: string) => void
@@ -82,7 +80,6 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
   archBindMode,
   archBindTargetId,
   archBindSubdir,
-  archBindBuildDir,
   archNewParentId,
   archNewIdentifier,
   archNewNameCn,
@@ -107,7 +104,6 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
   onArchBindModeChange,
   onArchBindTargetIdChange,
   onArchBindSubdirChange,
-  onArchBindBuildDirChange,
   onArchNewParentIdChange,
   onArchNewIdentifierChange,
   onArchNewNameCnChange,
@@ -236,7 +232,6 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
               archBindMode={archBindMode}
               archBindTargetId={archBindTargetId}
               archBindSubdir={archBindSubdir}
-              archBindBuildDir={archBindBuildDir}
               archNewParentId={archNewParentId}
               archNewIdentifier={archNewIdentifier}
               archNewNameCn={archNewNameCn}
@@ -252,7 +247,6 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
               onArchBindModeChange={onArchBindModeChange}
               onArchBindTargetIdChange={onArchBindTargetIdChange}
               onArchBindSubdirChange={onArchBindSubdirChange}
-              onArchBindBuildDirChange={onArchBindBuildDirChange}
               onArchNewParentIdChange={onArchNewParentIdChange}
               onArchNewIdentifierChange={onArchNewIdentifierChange}
               onArchNewNameCnChange={onArchNewNameCnChange}

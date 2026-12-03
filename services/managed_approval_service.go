@@ -36,7 +36,6 @@ type ArchTreeNodeVO struct {
 	RepoName          string `json:"repo_name,omitempty"`
 	FDCode            string `json:"fd_code,omitempty"`
 	Subdirectory      string `json:"subdirectory,omitempty"`
-	BuildDir          string `json:"build_dir,omitempty"`
 	FullPath          string `json:"full_path"`
 	ProductID         *uint  `json:"product_id,omitempty"`
 	SubsystemID       *uint  `json:"subsystem_id,omitempty"`
@@ -117,29 +116,6 @@ func cleanApprovalRelPath(raw string) (string, error) {
 		}
 	}
 	return strings.TrimSuffix(s, "/"), nil
-}
-
-func cleanApprovalBuildDir(raw string) (string, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return "", nil
-	}
-	parts := strings.Split(raw, ";")
-	cleaned := make([]string, 0, len(parts))
-	for _, p := range parts {
-		seg, err := cleanApprovalRelPath(p)
-		if err != nil {
-			return "", fmt.Errorf("构建目录不允许包含 '..' 上级跳转")
-		}
-		if seg != "" {
-			cleaned = append(cleaned, seg)
-		}
-	}
-	out := strings.Join(cleaned, ";")
-	if len(out) > 255 {
-		return "", fmt.Errorf("构建目录总长度不能超过 255 个字符")
-	}
-	return out, nil
 }
 
 func (s *ManagedApprovalService) loadArchNodeMap(ctx context.Context) (map[uint]models.Subsystem, []models.Subsystem, error) {
@@ -274,7 +250,6 @@ func (s *ManagedApprovalService) ListArchTreeForApproval(ctx context.Context) ([
 			RepoName:          repoName,
 			FDCode:            n.FDCode,
 			Subdirectory:      n.Subdirectory,
-			BuildDir:          n.BuildDir,
 			FullPath:          buildArchNodeFullPath(n.ID, nodeMap),
 			ProductID:         prodPtr,
 			SubsystemID:       subPtr,
@@ -643,16 +618,11 @@ func validateAndBuildRepoArchBinding(
 		if err != nil {
 			return "", nil, 0, NewServiceError(http.StatusBadRequest, err.Error())
 		}
-		buildDir, err := cleanApprovalBuildDir(item.BuildDir)
-		if err != nil {
-			return "", nil, 0, NewServiceError(http.StatusBadRequest, err.Error())
-		}
 
 		selectedNodes[node.ID] = node
 		normalized = append(normalized, models.ApprovalArchBindingItem{
 			ElementID:    node.ID,
 			Subdirectory: subdir,
-			BuildDir:     buildDir,
 			PathSnapshot: buildArchNodeFullPath(node.ID, nodeMap),
 			Identifier:   node.Identifier,
 			NameCn:       archNodeLabel(node),
@@ -740,7 +710,6 @@ func buildBenchArchBindingFromApproval(approval *models.ManagedRepoApproval) (*B
 			bindings = append(bindings, BenchExistingArchBind{
 				ElementID:    item.ElementID,
 				Subdirectory: item.Subdirectory,
-				BuildDir:     item.BuildDir,
 			})
 		}
 		return &BenchArchBindingInput{
