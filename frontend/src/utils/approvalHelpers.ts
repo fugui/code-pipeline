@@ -51,6 +51,116 @@ export interface ArchCandidateState {
 
 export const MAX_ARCH_BINDINGS_PER_REPO = 20;
 
+export interface ArchParentTreeOption {
+  node: ArchTreeNodeOption;
+  depth: number;
+  selectable: boolean;
+  directChildCount: number;
+  directAvailableCount: number;
+}
+
+export function buildSelectableArchParentTree(
+  archTree: ArchTreeNodeOption[],
+): ArchParentTreeOption[] {
+  const parentNodes = archTree.filter(
+    (n) => n.type === 'product' || n.type === 'subsystem' || n.type === 'group',
+  );
+  const parentIdSet = new Set(parentNodes.map((n) => n.id));
+
+  const directChildrenStats = new Map<number, { total: number; available: number }>();
+  for (const n of archTree) {
+    if (!n.parent_id || (n.type !== 'group' && n.type !== 'module')) continue;
+    const prev = directChildrenStats.get(n.parent_id) ?? { total: 0, available: 0 };
+    prev.total += 1;
+    if (!getArchNodeDisableReason(n)) {
+      prev.available += 1;
+    }
+    directChildrenStats.set(n.parent_id, prev);
+  }
+
+  const childrenMap = new Map<number | null, ArchTreeNodeOption[]>();
+  for (const n of parentNodes) {
+    const pid = n.parent_id && parentIdSet.has(n.parent_id) ? n.parent_id : null;
+    const list = childrenMap.get(pid);
+    if (list) {
+      list.push(n);
+    } else {
+      childrenMap.set(pid, [n]);
+    }
+  }
+
+  const result: ArchParentTreeOption[] = [];
+  const visited = new Set<number>();
+
+  const walk = (parentId: number | null, depth: number) => {
+    const list = childrenMap.get(parentId);
+    if (!list) return;
+    for (const node of list) {
+      if (visited.has(node.id)) continue;
+      visited.add(node.id);
+      const stats = directChildrenStats.get(node.id) ?? { total: 0, available: 0 };
+      result.push({
+        node,
+        depth,
+        selectable: node.type === 'subsystem' || node.type === 'group',
+        directChildCount: stats.total,
+        directAvailableCount: stats.available,
+      });
+      walk(node.id, depth + 1);
+    }
+  };
+
+  walk(null, 0);
+  return result;
+}
+
+export function filterArchParentTreeByKeyword(
+  flatItems: ArchParentTreeOption[],
+  keyword: string,
+): ArchParentTreeOption[] {
+  const q = keyword.trim().toLowerCase();
+  if (!q) return flatItems;
+
+  const itemMap = new Map<number, ArchParentTreeOption>();
+  for (const item of flatItems) {
+    itemMap.set(item.node.id, item);
+  }
+
+  const keepIds = new Set<number>();
+  for (const item of flatItems) {
+    const { node } = item;
+    const hit = [node.name_cn, node.name_en, node.identifier, node.full_path].some(
+      (v) => v && v.toLowerCase().includes(q),
+    );
+    if (!hit) continue;
+
+    keepIds.add(node.id);
+    const visited = new Set<number>([node.id]);
+    let pid = node.parent_id;
+    while (pid !== null && pid > 0 && !visited.has(pid)) {
+      visited.add(pid);
+      const parentItem = itemMap.get(pid);
+      if (!parentItem) break;
+      keepIds.add(parentItem.node.id);
+      pid = parentItem.node.parent_id;
+    }
+  }
+
+  return flatItems.filter((item) => keepIds.has(item.node.id));
+}
+
+export function getDirectBindableChildren(
+  parentId: number | null,
+  archTree: ArchTreeNodeOption[],
+): ArchTreeNodeOption[] {
+  if (parentId === null || parentId <= 0) {
+    return [];
+  }
+  return archTree.filter(
+    (node) => node.parent_id === parentId && (node.type === 'group' || node.type === 'module'),
+  );
+}
+
 export function getArchNodeDisableReason(node: ArchTreeNodeOption): string {
   if (node.repo_id && node.repo_id > 0) {
     return node.repo_name ? `已绑仓 (${node.repo_name})` : '已绑仓';

@@ -3,10 +3,13 @@ import assert from 'node:assert/strict';
 import type { ArchTreeNodeOption, ManagedRepoApproval } from '../types.ts';
 import {
   buildRepoCreateApprovalPayload,
+  buildSelectableArchParentTree,
   extractRepoCreateDraftFromApproval,
+  filterArchParentTreeByKeyword,
   findArchParentChildConflict,
   getArchCandidateState,
   getArchNodeDisableReason,
+  getDirectBindableChildren,
   resolveSubsystemForSelection,
   type RepoCreateArchFormInput,
 } from './approvalHelpers.ts';
@@ -257,5 +260,48 @@ describe('approvalHelpers', () => {
     assert.equal(draft.subsystem_id, 10);
     assert.deepEqual(draft.machine_types, ['SCH', 'LCH']);
     assert.equal(draft.arch_bindings.length, 1);
+  });
+
+  it('builds parent arch tree with depth, counts, keyword filtering and direct-only children', () => {
+    const parentTree = buildSelectableArchParentTree(sampleTree);
+    // 含 PROD_A(0), SUB_1(1), GRP_CORE(2), SUB_2(1)，不含任何 module
+    assert.deepEqual(
+      parentTree.map((p) => ({
+        id: p.node.id,
+        depth: p.depth,
+        selectable: p.selectable,
+        total: p.directChildCount,
+        avail: p.directAvailableCount,
+      })),
+      [
+        { id: 1, depth: 0, selectable: false, total: 0, avail: 0 },
+        { id: 10, depth: 1, selectable: true, total: 5, avail: 3 },
+        { id: 50, depth: 2, selectable: true, total: 1, avail: 1 },
+        { id: 20, depth: 1, selectable: true, total: 1, avail: 1 },
+      ],
+    );
+
+    // 关键词过滤命中 GRP_CORE 时应保留祖先 PROD_A 与 SUB_1，排除 SUB_2
+    const filtered = filterArchParentTreeByKeyword(parentTree, '核心功能组');
+    assert.deepEqual(
+      filtered.map((p) => p.node.id),
+      [1, 10, 50],
+    );
+
+    // 直接下级仅返回一级：选 SUB_1(10) 不包含 GRP_CORE 下的 MOD_IN_GRP(51)
+    const sub1Children = getDirectBindableChildren(10, sampleTree);
+    assert.deepEqual(
+      sub1Children.map((n) => n.id),
+      [50, 101, 102, 103, 104],
+    );
+
+    // 选 GRP_CORE(50) 仅返回其直接下级 MOD_IN_GRP(51)
+    const grpChildren = getDirectBindableChildren(50, sampleTree);
+    assert.deepEqual(
+      grpChildren.map((n) => n.id),
+      [51],
+    );
+
+    assert.deepEqual(getDirectBindableChildren(null, sampleTree), []);
   });
 });
