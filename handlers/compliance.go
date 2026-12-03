@@ -225,6 +225,41 @@ func (h *Handlers) GetComplianceAuditJob(c *gin.Context) {
 	c.JSON(http.StatusOK, job)
 }
 
+// GetActiveComplianceAuditJob 查询当前是否有运行中或排队中的全量合规巡检任务
+func (h *Handlers) GetActiveComplianceAuditJob(c *gin.Context) {
+	job, err := h.svc.ComplianceScheduler.GetActiveAuditJob(c.Request.Context())
+	if err != nil {
+		respondServiceError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"job": job})
+}
+
+// CancelComplianceAuditJob 手动取消正在排队或执行中的全量合规巡检任务
+func (h *Handlers) CancelComplianceAuditJob(c *gin.Context) {
+	jobID, err := strconv.Atoi(c.Param("job_id"))
+	if err != nil || jobID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的任务 ID"})
+		return
+	}
+
+	job, err := h.svc.ComplianceScheduler.CancelAuditJob(c.Request.Context(), uint(jobID), "")
+	if err != nil {
+		respondServiceError(c, err)
+		return
+	}
+
+	commonAudit.SetAuditContext(c, "compliance", "cancel_audit_job", models.AuditLevelP2,
+		fmt.Sprintf("手动取消全量合规巡检任务 (Job ID: %d)", job.ID),
+		"compliance_audit", strconv.FormatUint(uint64(job.ID), 10), "全量合规巡检",
+		nil, map[string]interface{}{"job_id": job.ID, "status": job.Status})
+
+	c.JSON(http.StatusOK, gin.H{
+		"message": "已取消全量合规巡检任务",
+		"job":     job,
+	})
+}
+
 // TriggerSingleRepoComplianceAudit 触发单仓合规巡检（仓库 Owner 或管理员放行）
 func (h *Handlers) TriggerSingleRepoComplianceAudit(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))

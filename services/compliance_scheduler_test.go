@@ -538,3 +538,205 @@ func TestComplianceScheduler_EffectiveRepoTimeoutWithRateLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestComplianceScheduler_StartRecoversInterruptedJobs(t *testing.T) {
+	db := setupIsolatedTestDB(t, "comp_sched_recover")
+	store := repositories.NewStore(db)
+	ctx := context.Background()
+
+	pendingJob := &models.ComplianceAuditJob{
+		TriggerType: models.AuditJobTriggerManual,
+		TriggeredBy: 1,
+		Status:      models.AuditJobStatusPending,
+		TotalRepos:  2,
+	}
+	runningJob := &models.ComplianceAuditJob{
+		TriggerType: models.AuditJobTriggerManual,
+		TriggeredBy: 1,
+		Status:      models.AuditJobStatusRunning,
+		TotalRepos:  5,
+	}
+	completedJob := &models.ComplianceAuditJob{
+		TriggerType: models.AuditJobTriggerScheduled,
+		TriggeredBy: 0,
+		Status:      models.AuditJobStatusCompleted,
+		TotalRepos:  3,
+	}
+	for _, job := range []*models.ComplianceAuditJob{pendingJob, runningJob, completedJob} {
+		if err := store.Compliance.CreateAuditJob(ctx, job); err != nil {
+			t.Fatalf("seed audit job failed: %v", err)
+		}
+	}
+
+	cfg := &models.Config{}
+	cfg.Compliance.SchedulerEnabled = false
+	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, nil, nil, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	sched := NewComplianceScheduler(store.Compliance, store.ManagedRepos, compSvc, &spyBranchAuditor{}, cfg).
+		WithTiming(5*time.Second, 5*time.Millisecond, 0)
+	t.Cleanup(func() {
+		sched.Stop()
+		sched.Wait()
+	})
+
+	sched.Start(ctx)
+
+	for _, id := range []uint{pendingJob.ID, runningJob.ID} {
+		loaded, err := sched.GetAuditJob(ctx, id)
+		if err != nil {
+			t.Fatalf("GetAuditJob(%d) failed: %v", id, err)
+		}
+		if loaded.Status != models.AuditJobStatusCancelled {
+			t.Fatalf("job %d expected status cancelled after Start(), got %q", id, loaded.Status)
+		}
+		if loaded.FinishedAt == nil {
+			t.Fatalf("job %d expected FinishedAt after Start()", id)
+		}
+		if loaded.ErrorMessage != interruptedAuditJobReason {
+			t.Fatalf("job %d expected error_message %q, got %q", id, interruptedAuditJobReason, loaded.ErrorMessage)
+		}
+	}
+
+	loadedCompleted, err := sched.GetAuditJob(ctx, completedJob.ID)
+	if err != nil {
+		t.Fatalf("GetAuditJob completed failed: %v", err)
+	}
+	if loadedCompleted.Status != models.AuditJobStatusCompleted {
+		t.Fatalf("completed job expected to remain completed, got %q", loadedCompleted.Status)
+	}
+
+	active, err := sched.GetActiveAuditJob(ctx)
+	if err != nil {
+		t.Fatalf("GetActiveAuditJob failed: %v", err)
+	}
+	if active != nil {
+		t.Fatalf("expected no active job after Start() recovery, got %+v", active)
+	}
+
+	newJob, alreadyRunning, err := sched.EnqueueAllReposAudit(ctx, models.AuditJobTriggerManual, 9)
+	if err != nil {
+		t.Fatalf("EnqueueAllReposAudit after recovery failed: %v", err)
+	}
+	if alreadyRunning {
+		t.Fatalf("expected alreadyRunning=false after startup recovery, got true (job=%d)", newJob.ID)
+	}
+	if newJob.ID == runningJob.ID || newJob.ID == pendingJob.ID {
+		t.Fatalf("expected brand new job ID, got %d", newJob.ID)
+	}
+
+	waitForJobStatus(t, sched, newJob.ID, 5*time.Second, func(j *models.ComplianceAuditJob) bool {
+		return j.Status == models.AuditJobStatusCompleted
+	})
+}
+
+func TestComplianceScheduler_CancelRunningAuditJobAndReEnqueue(t *testing.T) {
+	db := setupIsolatedTestDB(t, "comp_sched_manual_cancel")
+	store := repositories.NewStore(db)
+	ctx := context.Background()
+
+	startedCh := make(chan struct{}, 1)
+	releaseCh := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case startedCh <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+			w.WriteHeader(http.StatusRequestTimeout)
+		case <-releaseCh:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer func() {
+		close(releaseCh)
+		server.Close()
+	}()
+
+	mg := models.ManagedGroup{ID: 1, Name: "grp", Path: "grp", FullPath: "grp"}
+	db.Create(&mg)
+	db.Create(&models.ManagedRepository{ID: 201, ManagedGroupID: 1, Name: "cancel-repo", SSHURL: "s", IsActive: true})
+
+	cfg := &models.Config{}
+	cfg.CodeHub.BaseURL = server.URL
+	cfg.Compliance.AuditConcurrency = 1
+	chClient := codehub.NewHTTPClient(cfg.CodeHub, server.Client())
+	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, nil, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	sched := NewComplianceScheduler(store.Compliance, store.ManagedRepos, compSvc, &spyBranchAuditor{}, cfg).
+		WithTiming(5*time.Second, 5*time.Millisecond, 0)
+	t.Cleanup(func() {
+		sched.Stop()
+		sched.Wait()
+	})
+
+	job, alreadyRunning, err := sched.EnqueueAllReposAudit(ctx, models.AuditJobTriggerManual, 1)
+	if err != nil || alreadyRunning {
+		t.Fatalf("EnqueueAllReposAudit failed: already=%v err=%v", alreadyRunning, err)
+	}
+
+	select {
+	case <-startedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for worker to start")
+	}
+
+	cancelled, err := sched.CancelAuditJob(ctx, job.ID, "")
+	if err != nil {
+		t.Fatalf("CancelAuditJob failed: %v", err)
+	}
+	if cancelled.Status != models.AuditJobStatusCancelled {
+		t.Fatalf("expected status cancelled, got %q", cancelled.Status)
+	}
+	if cancelled.ErrorMessage != manualCancelAuditReason {
+		t.Fatalf("expected error_message %q, got %q", manualCancelAuditReason, cancelled.ErrorMessage)
+	}
+
+	// 幂等重复取消应直接成功返回
+	cancelledAgain, err := sched.CancelAuditJob(ctx, job.ID, "")
+	if err != nil {
+		t.Fatalf("idempotent CancelAuditJob failed: %v", err)
+	}
+	if cancelledAgain.Status != models.AuditJobStatusCancelled {
+		t.Fatalf("expected idempotent status cancelled, got %q", cancelledAgain.Status)
+	}
+
+	active, err := sched.GetActiveAuditJob(ctx)
+	if err != nil {
+		t.Fatalf("GetActiveAuditJob failed: %v", err)
+	}
+	if active != nil {
+		t.Fatalf("expected nil active job after cancel, got %+v", active)
+	}
+
+	// 已完成任务不可取消 -> 409
+	completedJob := &models.ComplianceAuditJob{
+		TriggerType: models.AuditJobTriggerManual,
+		TriggeredBy: 1,
+		Status:      models.AuditJobStatusCompleted,
+	}
+	if err := store.Compliance.CreateAuditJob(ctx, completedJob); err != nil {
+		t.Fatalf("seed completed job failed: %v", err)
+	}
+	_, err = sched.CancelAuditJob(ctx, completedJob.ID, "")
+	if se, ok := AsServiceError(err); !ok || se.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 ServiceError for completed job, got %v", err)
+	}
+
+	// 允许再次触发新任务（等待旧任务协程彻底退出后验证最终状态和错误原因也保持一致）
+	newJob, alreadyRunning, err := sched.EnqueueAllReposAudit(ctx, models.AuditJobTriggerManual, 2)
+	if err != nil || alreadyRunning {
+		t.Fatalf("re-enqueue after cancel failed: already=%v err=%v", alreadyRunning, err)
+	}
+	if newJob.ID == job.ID {
+		t.Fatalf("expected new job ID after cancel, got same %d", newJob.ID)
+	}
+
+	// 验证原任务最终持久化状态依然是 cancelled 且保留手动取消原因
+	finalOld, err := sched.GetAuditJob(ctx, job.ID)
+	if err != nil {
+		t.Fatalf("GetAuditJob old failed: %v", err)
+	}
+	if finalOld.Status != models.AuditJobStatusCancelled || finalOld.ErrorMessage != manualCancelAuditReason {
+		t.Fatalf("unexpected persisted state for cancelled job: %+v", finalOld)
+	}
+}

@@ -2,10 +2,16 @@ import React, { useState, useEffect, useRef, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   BarChart3, GitBranch, Shield, AlertTriangle, CheckCircle2, RefreshCw,
-  ArrowRight, Package, Webhook, FileText, TrendingDown, X
+  ArrowRight, Package, Webhook, FileText, TrendingDown, X, XCircle
 } from 'lucide-react'
 import { ComplianceAuditJob, ManagedDashboardStats } from '../types'
-import { getComplianceAuditJob, getManagedDashboardStats, triggerComplianceAudit } from '../api'
+import {
+  cancelComplianceAuditJob,
+  getActiveComplianceAuditJob,
+  getComplianceAuditJob,
+  getManagedDashboardStats,
+  triggerComplianceAudit,
+} from '../api'
 import { computeAuditJobProgress } from '../utils/complianceHelpers'
 import './ManagedDashboard.css'
 
@@ -37,6 +43,7 @@ export const ManagedDashboard: React.FC<ManagedDashboardProps> = ({ apiBase, tok
   const [stats, setStats] = useState<ManagedDashboardStats | null>(null)
   const [loading, setLoading] = useState(false)
   const [auditing, setAuditing] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
   const [auditJob, setAuditJob] = useState<ComplianceAuditJob | null>(null)
   const pollTimerRef = useRef<number | null>(null)
 
@@ -114,10 +121,56 @@ export const ManagedDashboard: React.FC<ManagedDashboardProps> = ({ apiBase, tok
     }
   }
 
+  const handleCancelAudit = async () => {
+    if (!auditJob || cancelling) return
+    setCancelling(true)
+    try {
+      const res = await cancelComplianceAuditJob(auditJob.id, { apiBase, token })
+      stopPolling()
+      setAuditJob(res.job)
+      setAuditing(false)
+      await fetchStats()
+    } catch (err) {
+      console.error('取消合规巡检任务失败:', err)
+      try {
+        const latest = await getComplianceAuditJob(auditJob.id, { apiBase, token })
+        setAuditJob(latest)
+        if (computeAuditJobProgress(latest).isTerminal) {
+          stopPolling()
+          setAuditing(false)
+          await fetchStats()
+        }
+      } catch {
+        // ignore secondary sync failure
+      }
+    } finally {
+      setCancelling(false)
+    }
+  }
+
   useEffect(() => {
     void fetchStats()
-    return () => stopPolling()
-  }, [fetchStats, stopPolling])
+    let cancelled = false
+    if (isAdmin) {
+      void (async () => {
+        try {
+          const res = await getActiveComplianceAuditJob({ apiBase, token })
+          if (cancelled || !res.job) return
+          setAuditJob(res.job)
+          if (!computeAuditJobProgress(res.job).isTerminal) {
+            setAuditing(true)
+            startJobPolling(res.job.id)
+          }
+        } catch (err) {
+          console.error('查询进行中合规巡检任务失败:', err)
+        }
+      })()
+    }
+    return () => {
+      cancelled = true
+      stopPolling()
+    }
+  }, [apiBase, token, isAdmin, fetchStats, startJobPolling, stopPolling])
 
   if (loading && !stats) {
     return (
@@ -198,6 +251,18 @@ export const ManagedDashboard: React.FC<ManagedDashboardProps> = ({ apiBase, tok
                 {auditJob.fail_count > 0 && (
                   <span className="code-mdash-job-fail">失败 {auditJob.fail_count}</span>
                 )}
+                {!progress.isTerminal && isAdmin && (
+                  <button
+                    type="button"
+                    onClick={handleCancelAudit}
+                    disabled={cancelling}
+                    className="btn btn-danger btn-small"
+                    title="取消当前全量合规巡检任务"
+                  >
+                    <XCircle size={12} />
+                    {cancelling ? '取消中...' : '取消巡检'}
+                  </button>
+                )}
                 {progress.isTerminal && (
                   <button
                     type="button"
@@ -212,10 +277,13 @@ export const ManagedDashboard: React.FC<ManagedDashboardProps> = ({ apiBase, tok
             </div>
             <div className="code-mdash-job-bar">
               <div
-                className={`code-mdash-job-fill code-mdash-job-fill--${auditJob.status === 'failed' ? 'danger' : auditJob.status === 'completed' ? 'success' : 'primary'}`}
+                className={`code-mdash-job-fill code-mdash-job-fill--${auditJob.status === 'failed' ? 'danger' : auditJob.status === 'completed' ? 'success' : auditJob.status === 'cancelled' ? 'muted' : 'primary'}`}
                 style={{ width: `${progress.percent}%` }}
               />
             </div>
+            {auditJob.error_message && (auditJob.status === 'cancelled' || auditJob.status === 'failed') && (
+              <div className="code-mdash-job-reason">{auditJob.error_message}</div>
+            )}
           </div>
         )
       })()}

@@ -95,3 +95,110 @@ func TestTriggerComplianceAudit_Async202AndPollJob(t *testing.T) {
 		t.Fatalf("expected 404 for missing job_id, got %d", wMissing.Code)
 	}
 }
+
+func TestComplianceAuditJob_ActiveAndManualCancel(t *testing.T) {
+	env := setupComplianceTestEnv(t)
+	t.Cleanup(func() {
+		env.h.svc.ComplianceScheduler.Stop()
+		env.h.svc.ComplianceScheduler.Wait()
+	})
+
+	// 1. 非管理员权限校验 -> 403
+	wForbiddenActive := performBaselineRequest(env.r, http.MethodGet, "/api/managed-repos/compliance/audit-jobs/active", env.ownerToken, nil)
+	if wForbiddenActive.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-admin active job query, got %d", wForbiddenActive.Code)
+	}
+	wForbiddenCancel := performBaselineRequest(env.r, http.MethodPost, "/api/managed-repos/compliance/audit-jobs/1/cancel", env.otherToken, nil)
+	if wForbiddenCancel.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-admin cancel job, got %d", wForbiddenCancel.Code)
+	}
+
+	// 2. 无活跃任务时 -> 200 {"job": null}
+	wEmpty := performBaselineRequest(env.r, http.MethodGet, "/api/managed-repos/compliance/audit-jobs/active", env.adminToken, nil)
+	if wEmpty.Code != http.StatusOK {
+		t.Fatalf("expected 200 for empty active job, got %d (%s)", wEmpty.Code, wEmpty.Body.String())
+	}
+	var emptyResp struct {
+		Job *models.ComplianceAuditJob `json:"job"`
+	}
+	if err := json.Unmarshal(wEmpty.Body.Bytes(), &emptyResp); err != nil {
+		t.Fatalf("invalid active job JSON: %v", err)
+	}
+	if emptyResp.Job != nil {
+		t.Fatalf("expected nil active job initially, got %+v", emptyResp.Job)
+	}
+
+	// 3. 预置运行中任务 -> active 接口命中 -> cancel 取消 -> active 归零 -> 可提交新任务
+	seeded := models.ComplianceAuditJob{
+		TriggerType: models.AuditJobTriggerManual,
+		TriggeredBy: 1,
+		Status:      models.AuditJobStatusRunning,
+		TotalRepos:  5,
+	}
+	if err := env.db.Create(&seeded).Error; err != nil {
+		t.Fatalf("seed running job failed: %v", err)
+	}
+
+	wActive := performBaselineRequest(env.r, http.MethodGet, "/api/managed-repos/compliance/audit-jobs/active", env.adminToken, nil)
+	if wActive.Code != http.StatusOK {
+		t.Fatalf("expected 200 for active job query, got %d", wActive.Code)
+	}
+	var activeResp struct {
+		Job *models.ComplianceAuditJob `json:"job"`
+	}
+	if err := json.Unmarshal(wActive.Body.Bytes(), &activeResp); err != nil {
+		t.Fatalf("invalid active job JSON: %v", err)
+	}
+	if activeResp.Job == nil || activeResp.Job.ID != seeded.ID {
+		t.Fatalf("expected seeded active job %d, got %+v", seeded.ID, activeResp.Job)
+	}
+
+	cancelPath := fmt.Sprintf("/api/managed-repos/compliance/audit-jobs/%d/cancel", seeded.ID)
+	wCancel := performBaselineRequest(env.r, http.MethodPost, cancelPath, env.adminToken, nil)
+	if wCancel.Code != http.StatusOK {
+		t.Fatalf("expected 200 on cancel job, got %d (%s)", wCancel.Code, wCancel.Body.String())
+	}
+	var cancelResp struct {
+		Message string                    `json:"message"`
+		Job     models.ComplianceAuditJob `json:"job"`
+	}
+	if err := json.Unmarshal(wCancel.Body.Bytes(), &cancelResp); err != nil {
+		t.Fatalf("invalid cancel response JSON: %v", err)
+	}
+	if cancelResp.Job.Status != models.AuditJobStatusCancelled {
+		t.Fatalf("expected cancelled job status, got %q", cancelResp.Job.Status)
+	}
+
+	wActiveAfter := performBaselineRequest(env.r, http.MethodGet, "/api/managed-repos/compliance/audit-jobs/active", env.adminToken, nil)
+	if err := json.Unmarshal(wActiveAfter.Body.Bytes(), &emptyResp); err != nil {
+		t.Fatalf("invalid active after JSON: %v", err)
+	}
+	if emptyResp.Job != nil {
+		t.Fatalf("expected nil active job after cancel, got %+v", emptyResp.Job)
+	}
+
+	wReEnqueue := performBaselineRequest(env.r, http.MethodPost, "/api/managed-repos/compliance/audit", env.adminToken, nil)
+	if wReEnqueue.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 on re-enqueue after cancel, got %d (%s)", wReEnqueue.Code, wReEnqueue.Body.String())
+	}
+	var enqueueResp struct {
+		JobID          uint `json:"job_id"`
+		AlreadyRunning bool `json:"already_running"`
+	}
+	if err := json.Unmarshal(wReEnqueue.Body.Bytes(), &enqueueResp); err != nil {
+		t.Fatalf("invalid enqueue response JSON: %v", err)
+	}
+	if enqueueResp.AlreadyRunning || enqueueResp.JobID == 0 || enqueueResp.JobID == seeded.ID {
+		t.Fatalf("expected fresh audit job after cancel, got %+v", enqueueResp)
+	}
+
+	// 4. 非法 ID -> 400；不存在 ID -> 404
+	wBadID := performBaselineRequest(env.r, http.MethodPost, "/api/managed-repos/compliance/audit-jobs/abc/cancel", env.adminToken, nil)
+	if wBadID.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid job_id, got %d", wBadID.Code)
+	}
+	wMissing := performBaselineRequest(env.r, http.MethodPost, "/api/managed-repos/compliance/audit-jobs/99999/cancel", env.adminToken, nil)
+	if wMissing.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing job_id, got %d", wMissing.Code)
+	}
+}

@@ -17,7 +17,9 @@
 | 方法 | 路径 | 权限守卫 | 审计级别 | 阶段 | 说明 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `POST` | `/api/managed-repos/compliance/audit` | `pipeline_admin` / `super_admin` | P2 | Phase 1 | 提交全量异步合规巡检任务（默认异步返回 `202` + `job_id`） |
+| `GET` | `/api/managed-repos/compliance/audit-jobs/active` | `pipeline_admin` / `super_admin` | 只读 | Phase 1 | 查询当前运行中/排队中的全量异步巡检任务（无活跃任务返回 `{"job": null}`） |
 | `GET` | `/api/managed-repos/compliance/audit-jobs/:job_id` | `pipeline_admin` / `super_admin` | 只读 | Phase 1 | 查询异步巡检任务状态与实时进度 |
+| `POST` | `/api/managed-repos/compliance/audit-jobs/:job_id/cancel` | `pipeline_admin` / `super_admin` | P2 | Phase 1 | 手动取消排队中或执行中的全量异步巡检任务（幂等，已结束任务返回 `409`） |
 | `POST` | `/api/managed-repos/:id/compliance/audit` | 仓库 Owner / `pipeline_admin` / `super_admin` | P2 | Phase 1 | 触发单仓实时合规巡检（权限由 `RequireAdmin` 扩展放行 Owner） |
 | `GET` | `/api/managed-repos/:id/compliance/report` | 登录全员 | 只读 | Phase 1 | 获取单仓最新合规报告（含四态 `status`、`error_reason`、`remediation_type`） |
 | `GET` | `/api/managed-repos/compliance/reports` | 登录全员 | 只读 | Phase 1 | 全域合规台账列表（支持 `?grade=&failed_key=&department_id=&subsystem_id=&page=&page_size=`） |

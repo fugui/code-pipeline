@@ -22,6 +22,10 @@ const (
 	defaultAuditRetryCount   = 2
 	defaultAuditConcurrency  = 10
 	defaultSnapshotRetention = 90
+
+	interruptedAuditJobReason = "服务重启，上次巡检任务已异常中断"
+	manualCancelAuditReason   = "管理员手动取消巡检任务"
+	shutdownCancelAuditReason = "服务停止，巡检任务已取消"
 )
 
 // ComplianceScheduler 管理全量合规异步巡检队列、有界并发 Worker 池与每日定时巡检调度
@@ -37,12 +41,14 @@ type ComplianceScheduler struct {
 	retryCount   int
 	customTiming bool
 
-	mu           sync.Mutex
-	rootCtx      context.Context
-	cancel       context.CancelFunc
-	started      bool
-	wg           sync.WaitGroup
-	driftHandler func(context.Context, ComplianceDriftAlert)
+	mu            sync.Mutex
+	rootCtx       context.Context
+	cancel        context.CancelFunc
+	started       bool
+	wg            sync.WaitGroup
+	driftHandler  func(context.Context, ComplianceDriftAlert)
+	jobCancels    map[uint]context.CancelFunc
+	cancelReasons map[uint]string
 }
 
 // ComplianceDriftItem 描述单条从 passed 劣化为 failed 的 critical 红线规则
@@ -125,6 +131,8 @@ func NewComplianceScheduler(
 		repoTimeout:    defaultAuditRepoTimeout,
 		baseBackoff:    defaultAuditBaseBackoff,
 		retryCount:     defaultAuditRetryCount,
+		jobCancels:     make(map[uint]context.CancelFunc),
+		cancelReasons:  make(map[uint]string),
 	}
 }
 
@@ -162,7 +170,59 @@ func (s *ComplianceScheduler) ensureRootCtxLocked() context.Context {
 	return s.rootCtx
 }
 
-// Start 初始化调度器并在启用定时开关时开启每日固定窗口巡检循环
+func (s *ComplianceScheduler) registerJobCancelLocked(parent context.Context, jobID uint) (context.Context, func()) {
+	if s.jobCancels == nil {
+		s.jobCancels = make(map[uint]context.CancelFunc)
+	}
+	jobCtx, cancel := context.WithCancel(parent)
+	s.jobCancels[jobID] = cancel
+	cleanup := func() {
+		cancel()
+		s.mu.Lock()
+		delete(s.jobCancels, jobID)
+		delete(s.cancelReasons, jobID)
+		s.mu.Unlock()
+	}
+	return jobCtx, cleanup
+}
+
+func (s *ComplianceScheduler) registerJobCancel(parent context.Context, jobID uint) (context.Context, func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.registerJobCancelLocked(parent, jobID)
+}
+
+func (s *ComplianceScheduler) getCancelReason(jobID uint) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cancelReasons == nil {
+		return ""
+	}
+	return s.cancelReasons[jobID]
+}
+
+func (s *ComplianceScheduler) resolveCancelReason(jobID uint) string {
+	if reason := strings.TrimSpace(s.getCancelReason(jobID)); reason != "" {
+		return reason
+	}
+	return shutdownCancelAuditReason
+}
+
+func (s *ComplianceScheduler) recoverInterruptedAuditJobs(ctx context.Context) {
+	if s.complianceRepo == nil {
+		return
+	}
+	affected, err := s.complianceRepo.CancelActiveAuditJobs(ctx, interruptedAuditJobReason)
+	if err != nil {
+		log.Printf("[ComplianceScheduler] 清理遗留中断巡检任务失败: %v", err)
+		return
+	}
+	if affected > 0 {
+		log.Printf("[ComplianceScheduler] 启动恢复：已将 %d 个遗留未完成巡检任务标记为 cancelled", affected)
+	}
+}
+
+// Start 初始化调度器、清理上次进程遗留的未完成巡检任务，并在启用定时开关时开启每日固定窗口巡检循环
 func (s *ComplianceScheduler) Start(ctx context.Context) {
 	s.mu.Lock()
 	if s.started {
@@ -175,6 +235,7 @@ func (s *ComplianceScheduler) Start(ctx context.Context) {
 	s.rootCtx, s.cancel = context.WithCancel(ctx)
 	s.started = true
 	runCtx := s.rootCtx
+	s.recoverInterruptedAuditJobs(runCtx)
 	schedulerEnabled := s.cfg != nil && s.cfg.Compliance.SchedulerEnabled
 	scheduleTime := "02:00"
 	if s.cfg != nil && strings.TrimSpace(s.cfg.Compliance.ScheduleTime) != "" {
@@ -254,13 +315,87 @@ func (s *ComplianceScheduler) EnqueueAllReposAudit(ctx context.Context, triggerT
 	}
 
 	runCtx := s.ensureRootCtxLocked()
+	jobCtx, cleanup := s.registerJobCancelLocked(runCtx, job.ID)
 	s.wg.Add(1)
 	go func(jobID uint) {
 		defer s.wg.Done()
-		s.runAuditJob(runCtx, jobID)
+		defer cleanup()
+		s.runAuditJob(jobCtx, jobID)
 	}(job.ID)
 
 	return job, false, nil
+}
+
+// GetActiveAuditJob 查询当前是否存在排队中或执行中的全量合规巡检任务
+func (s *ComplianceScheduler) GetActiveAuditJob(ctx context.Context) (*models.ComplianceAuditJob, error) {
+	job, err := s.complianceRepo.FindActiveAuditJob(ctx)
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			return nil, nil
+		}
+		return nil, WrapServiceError(http.StatusInternalServerError, "查询运行中巡检任务失败", err)
+	}
+	return job, nil
+}
+
+// CancelAuditJob 手动取消正在排队或执行中的全量合规巡检任务
+func (s *ComplianceScheduler) CancelAuditJob(ctx context.Context, jobID uint, reason string) (*models.ComplianceAuditJob, error) {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = manualCancelAuditReason
+	}
+
+	job, err := s.complianceRepo.FindAuditJobByID(ctx, jobID)
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			return nil, NewServiceError(http.StatusNotFound, "合规巡检任务不存在")
+		}
+		return nil, WrapServiceError(http.StatusInternalServerError, "查询合规巡检任务失败", err)
+	}
+
+	if job.Status == models.AuditJobStatusCancelled {
+		return job, nil
+	}
+	if job.Status != models.AuditJobStatusPending && job.Status != models.AuditJobStatusRunning {
+		return nil, NewServiceError(http.StatusConflict, "巡检任务已结束，无法取消")
+	}
+
+	s.mu.Lock()
+	var cancelFn context.CancelFunc
+	if s.jobCancels != nil {
+		cancelFn = s.jobCancels[jobID]
+	}
+	if cancelFn != nil {
+		if s.cancelReasons == nil {
+			s.cancelReasons = make(map[uint]string)
+		}
+		s.cancelReasons[jobID] = reason
+	}
+	s.mu.Unlock()
+
+	if cancelFn != nil {
+		cancelFn()
+	}
+
+	now := time.Now()
+	if err := s.complianceRepo.UpdateAuditJobFields(ctx, jobID, map[string]interface{}{
+		"status":        models.AuditJobStatusCancelled,
+		"error_message": reason,
+		"finished_at":   now,
+		"updated_at":    now,
+	}); err != nil {
+		return nil, WrapServiceError(http.StatusInternalServerError, "取消合规巡检任务失败", err)
+	}
+
+	updated, err := s.complianceRepo.FindAuditJobByID(ctx, jobID)
+	if err != nil {
+		job.Status = models.AuditJobStatusCancelled
+		job.ErrorMessage = reason
+		job.FinishedAt = &now
+		job.UpdatedAt = now
+		return job, nil
+	}
+	return updated, nil
 }
 
 // GetAuditJob 根据任务 ID 查询异步巡检任务状态
@@ -299,7 +434,9 @@ func (s *ComplianceScheduler) RunScheduledCycle(ctx context.Context) {
 	if err := s.complianceRepo.CreateAuditJob(ctx, job); err != nil {
 		log.Printf("[ComplianceScheduler] 创建定时巡检任务失败: %v", err)
 	} else {
-		s.runAuditJob(ctx, job.ID)
+		jobCtx, cleanup := s.registerJobCancel(ctx, job.ID)
+		s.runAuditJob(jobCtx, job.ID)
+		cleanup()
 	}
 
 	if ctx.Err() != nil {
@@ -322,6 +459,19 @@ func (s *ComplianceScheduler) runAuditJob(ctx context.Context, jobID uint) {
 	startedAt := time.Now()
 	persistCtx := context.Background()
 
+	if ctx.Err() != nil {
+		finishedAt := time.Now()
+		if updErr := s.complianceRepo.UpdateAuditJobFields(persistCtx, jobID, map[string]interface{}{
+			"status":        models.AuditJobStatusCancelled,
+			"error_message": s.resolveCancelReason(jobID),
+			"finished_at":   finishedAt,
+			"updated_at":    finishedAt,
+		}); updErr != nil {
+			log.Printf("[ComplianceScheduler] 回写任务 %d 取消状态出错: %v", jobID, updErr)
+		}
+		return
+	}
+
 	if err := s.complianceRepo.UpdateAuditJobFields(persistCtx, jobID, map[string]interface{}{
 		"status":     models.AuditJobStatusRunning,
 		"started_at": startedAt,
@@ -334,12 +484,14 @@ func (s *ComplianceScheduler) runAuditJob(ctx context.Context, jobID uint) {
 	if err != nil {
 		finishedAt := time.Now()
 		status := models.AuditJobStatusFailed
+		errMsg := err.Error()
 		if ctx.Err() != nil {
 			status = models.AuditJobStatusCancelled
+			errMsg = s.resolveCancelReason(jobID)
 		}
 		if updErr := s.complianceRepo.UpdateAuditJobFields(persistCtx, jobID, map[string]interface{}{
 			"status":        status,
-			"error_message": err.Error(),
+			"error_message": errMsg,
 			"finished_at":   finishedAt,
 			"updated_at":    finishedAt,
 		}); updErr != nil {
@@ -426,17 +578,19 @@ func (s *ComplianceScheduler) runAuditJob(ctx context.Context, jobID uint) {
 
 	finishedAt := time.Now()
 	finalStatus := models.AuditJobStatusCompleted
-	if ctx.Err() != nil {
-		finalStatus = models.AuditJobStatusCancelled
-	}
-	if updErr := s.complianceRepo.UpdateAuditJobFields(persistCtx, jobID, map[string]interface{}{
-		"status":          finalStatus,
+	updates := map[string]interface{}{
 		"completed_repos": completed,
 		"success_count":   successCount,
 		"fail_count":      failCount,
 		"finished_at":     finishedAt,
 		"updated_at":      finishedAt,
-	}); updErr != nil {
+	}
+	if ctx.Err() != nil {
+		finalStatus = models.AuditJobStatusCancelled
+		updates["error_message"] = s.resolveCancelReason(jobID)
+	}
+	updates["status"] = finalStatus
+	if updErr := s.complianceRepo.UpdateAuditJobFields(persistCtx, jobID, updates); updErr != nil {
 		log.Printf("[ComplianceScheduler] 回写任务 %d 最终状态失败: %v", jobID, updErr)
 	}
 }

@@ -518,3 +518,12 @@
 .code-mdash-job-fill--danger {
   background: var(--color-danger);
 }
+
+.code-mdash-job-fill--muted {
+  background: var(--color-text-muted);
+}
+
+.code-mdash-job-reason {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}

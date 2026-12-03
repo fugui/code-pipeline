@@ -26,6 +26,15 @@ export interface ComplianceAuditResponse {
   job?: ComplianceAuditJob;
 }
 
+export interface ActiveComplianceAuditJobResponse {
+  job: ComplianceAuditJob | null;
+}
+
+export interface CancelComplianceAuditJobResponse {
+  message?: string;
+  job: ComplianceAuditJob;
+}
+
 export interface ListComplianceReportsParams {
   grade?: string;
   failed_key?: string;
@@ -107,6 +116,22 @@ export function getComplianceAuditJob(
   ctx?: ApiContext,
 ): Promise<ComplianceAuditJob> {
   return request<ComplianceAuditJob>(`/managed-repos/compliance/audit-jobs/${jobId}`, { ...ctx });
+}
+
+export function getActiveComplianceAuditJob(
+  ctx?: ApiContext,
+): Promise<ActiveComplianceAuditJobResponse> {
+  return request<ActiveComplianceAuditJobResponse>('/managed-repos/compliance/audit-jobs/active', { ...ctx });
+}
+
+export function cancelComplianceAuditJob(
+  jobId: number,
+  ctx?: ApiContext,
+): Promise<CancelComplianceAuditJobResponse> {
+  return request<CancelComplianceAuditJobResponse>(`/managed-repos/compliance/audit-jobs/${jobId}/cancel`, {
+    method: 'POST',
+    ...ctx,
+  });
 }
 
 export function getRepoComplianceReport(

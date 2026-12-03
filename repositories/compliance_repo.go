@@ -61,6 +61,7 @@ type ComplianceRepository interface {
 	FindAuditJobByID(ctx context.Context, id uint) (*models.ComplianceAuditJob, error)
 	FindActiveAuditJob(ctx context.Context) (*models.ComplianceAuditJob, error)
 	UpdateAuditJobFields(ctx context.Context, id uint, updates map[string]interface{}) error
+	CancelActiveAuditJobs(ctx context.Context, reason string) (int64, error)
 	CreateRemediationLog(ctx context.Context, entry *models.ComplianceRemediationLog) error
 	UpdateRemediationLogFields(ctx context.Context, id uint, updates map[string]interface{}) error
 	FindRemediationLogByID(ctx context.Context, id uint) (*models.ComplianceRemediationLog, error)
@@ -343,6 +344,20 @@ func (r *GormComplianceRepository) FindActiveAuditJob(ctx context.Context) (*mod
 
 func (r *GormComplianceRepository) UpdateAuditJobFields(ctx context.Context, id uint, updates map[string]interface{}) error {
 	return r.db.WithContext(ctx).Model(&models.ComplianceAuditJob{}).Where("id = ?", id).Updates(updates).Error
+}
+
+func (r *GormComplianceRepository) CancelActiveAuditJobs(ctx context.Context, reason string) (int64, error) {
+	now := time.Now()
+	res := r.db.WithContext(ctx).
+		Model(&models.ComplianceAuditJob{}).
+		Where("status IN ?", []string{models.AuditJobStatusPending, models.AuditJobStatusRunning}).
+		Updates(map[string]interface{}{
+			"status":        models.AuditJobStatusCancelled,
+			"error_message": strings.TrimSpace(reason),
+			"finished_at":   now,
+			"updated_at":    now,
+		})
+	return res.RowsAffected, res.Error
 }
 
 func (r *GormComplianceRepository) CreateRemediationLog(ctx context.Context, entry *models.ComplianceRemediationLog) error {

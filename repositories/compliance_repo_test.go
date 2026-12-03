@@ -607,3 +607,74 @@ func TestCompliancePhase3_BaselinesExemptionsAndPreviousSnapshot(t *testing.T) {
 		t.Fatalf("expected ErrNotFound before earliest snapshot, got %v", err)
 	}
 }
+
+func TestComplianceRepo_CancelActiveAuditJobs(t *testing.T) {
+	db := testdb.SetupIsolatedDB(t, "pipeline_comp_cancel_jobs", testutil.PipelineModels()...)
+	if db == nil {
+		t.Fatal("isolated test db must not be nil")
+	}
+
+	repo := NewGormComplianceRepository(db)
+	ctx := context.Background()
+
+	pendingJob := &models.ComplianceAuditJob{
+		TriggerType: models.AuditJobTriggerManual,
+		TriggeredBy: 1,
+		Status:      models.AuditJobStatusPending,
+		TotalRepos:  3,
+	}
+	runningJob := &models.ComplianceAuditJob{
+		TriggerType: models.AuditJobTriggerManual,
+		TriggeredBy: 1,
+		Status:      models.AuditJobStatusRunning,
+		TotalRepos:  10,
+	}
+	completedJob := &models.ComplianceAuditJob{
+		TriggerType: models.AuditJobTriggerScheduled,
+		TriggeredBy: 0,
+		Status:      models.AuditJobStatusCompleted,
+		TotalRepos:  5,
+	}
+	for _, job := range []*models.ComplianceAuditJob{pendingJob, runningJob, completedJob} {
+		if err := repo.CreateAuditJob(ctx, job); err != nil {
+			t.Fatalf("CreateAuditJob failed: %v", err)
+		}
+	}
+
+	reason := "服务重启，上次巡检任务已异常中断"
+	affected, err := repo.CancelActiveAuditJobs(ctx, reason)
+	if err != nil {
+		t.Fatalf("CancelActiveAuditJobs failed: %v", err)
+	}
+	if affected != 2 {
+		t.Fatalf("expected 2 affected rows, got %d", affected)
+	}
+
+	for _, id := range []uint{pendingJob.ID, runningJob.ID} {
+		loaded, findErr := repo.FindAuditJobByID(ctx, id)
+		if findErr != nil {
+			t.Fatalf("FindAuditJobByID(%d) failed: %v", id, findErr)
+		}
+		if loaded.Status != models.AuditJobStatusCancelled {
+			t.Fatalf("job %d expected status cancelled, got %q", id, loaded.Status)
+		}
+		if loaded.FinishedAt == nil {
+			t.Fatalf("job %d expected FinishedAt to be set", id)
+		}
+		if loaded.ErrorMessage != reason {
+			t.Fatalf("job %d expected error_message %q, got %q", id, reason, loaded.ErrorMessage)
+		}
+	}
+
+	loadedCompleted, err := repo.FindAuditJobByID(ctx, completedJob.ID)
+	if err != nil {
+		t.Fatalf("FindAuditJobByID completed failed: %v", err)
+	}
+	if loadedCompleted.Status != models.AuditJobStatusCompleted {
+		t.Fatalf("expected completed job to stay completed, got %q", loadedCompleted.Status)
+	}
+
+	if _, err := repo.FindActiveAuditJob(ctx); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound after CancelActiveAuditJobs, got %v", err)
+	}
+}
