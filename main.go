@@ -60,8 +60,9 @@ func main() {
 		log.Printf("[Server] Warning: Failed to initialize committer cache: %v", err)
 	}
 
-	// 启动后台嵌套组同步队列（支持优雅停机）
+	// 启动后台嵌套组同步队列与合规调度器（支持优雅停机）
 	svcContainer.GroupSyncQueue.Start(context.Background())
+	svcContainer.ComplianceScheduler.Start(context.Background())
 
 	appHandlers := handlers.New(svcContainer, &models.AppConfig, database.DB)
 
@@ -78,6 +79,8 @@ func main() {
 			commonAudit.Middleware("pipeline"),
 		},
 		OnShutdown: func(ctx context.Context) {
+			svcContainer.ComplianceScheduler.Stop()
+			svcContainer.ComplianceScheduler.Wait()
 			svcContainer.GroupSyncQueue.Stop()
 			svcContainer.GroupSyncQueue.Wait()
 			if closeErr := commonAudit.Close(ctx); closeErr != nil {

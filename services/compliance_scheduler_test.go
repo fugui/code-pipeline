@@ -1,0 +1,392 @@
+package services
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"code-pipeline/models"
+	"code-pipeline/repositories"
+	"code-pipeline/services/clients/codehub"
+
+	"gorm.io/datatypes"
+)
+
+type spyBranchAuditor struct {
+	mu      sync.Mutex
+	events  []string
+	onAudit func()
+}
+
+func (s *spyBranchAuditor) AuditAllReposBranches(_ context.Context) {
+	s.mu.Lock()
+	s.events = append(s.events, "branch_audit")
+	s.mu.Unlock()
+	if s.onAudit != nil {
+		s.onAudit()
+	}
+}
+
+func (s *spyBranchAuditor) AuditSingleRepoBranches(_ context.Context, _ uint) error {
+	return nil
+}
+
+func waitForJobStatus(t *testing.T, sched *ComplianceScheduler, jobID uint, timeout time.Duration, check func(*models.ComplianceAuditJob) bool) *models.ComplianceAuditJob {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		job, err := sched.GetAuditJob(context.Background(), jobID)
+		if err == nil && check(job) {
+			return job
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	job, err := sched.GetAuditJob(context.Background(), jobID)
+	t.Fatalf("timed out waiting for job %d condition; last=%+v err=%v", jobID, job, err)
+	return nil
+}
+
+func TestComplianceScheduler_PreventDuplicateEnqueue(t *testing.T) {
+	db := setupIsolatedTestDB(t, "comp_sched_dup")
+	store := repositories.NewStore(db)
+	cfg := &models.Config{}
+	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, nil, nil, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	sched := NewComplianceScheduler(store.Compliance, store.ManagedRepos, compSvc, &spyBranchAuditor{}, cfg)
+	t.Cleanup(func() {
+		sched.Stop()
+		sched.Wait()
+	})
+
+	// 预置一个运行中任务
+	existing := &models.ComplianceAuditJob{
+		TriggerType: models.AuditJobTriggerManual,
+		TriggeredBy: 1,
+		Status:      models.AuditJobStatusRunning,
+		TotalRepos:  3,
+	}
+	if err := store.Compliance.CreateAuditJob(context.Background(), existing); err != nil {
+		t.Fatalf("seed active job failed: %v", err)
+	}
+
+	job, alreadyRunning, err := sched.EnqueueAllReposAudit(context.Background(), models.AuditJobTriggerManual, 2)
+	if err != nil {
+		t.Fatalf("EnqueueAllReposAudit failed: %v", err)
+	}
+	if !alreadyRunning {
+		t.Fatalf("expected alreadyRunning=true when active job exists")
+	}
+	if job.ID != existing.ID {
+		t.Fatalf("expected existing job ID %d, got %d", existing.ID, job.ID)
+	}
+}
+
+func TestComplianceScheduler_BoundedConcurrency(t *testing.T) {
+	db := setupIsolatedTestDB(t, "comp_sched_conc")
+	store := repositories.NewStore(db)
+
+	var inFlight int32
+	var maxInFlight int32
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "" && len(r.URL.Path) > 0 {
+			// 仅在 /projects/{id} 统计单仓并发度（同一仓内各端点顺序调用）
+			if len(r.URL.Path) > 9 && r.URL.Path[:10] == "/projects/" && r.URL.Path[len(r.URL.Path)-2:] != "ng" && r.URL.Path[len(r.URL.Path)-2:] != "es" && r.URL.Path[len(r.URL.Path)-2:] != "ll" {
+				cur := atomic.AddInt32(&inFlight, 1)
+				for {
+					prev := atomic.LoadInt32(&maxInFlight)
+					if cur <= prev || atomic.CompareAndSwapInt32(&maxInFlight, prev, cur) {
+						break
+					}
+				}
+				time.Sleep(30 * time.Millisecond)
+				atomic.AddInt32(&inFlight, -1)
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer server.Close()
+
+	mg := models.ManagedGroup{ID: 1, Name: "grp", Path: "grp", FullPath: "grp"}
+	db.Create(&mg)
+	for i := uint(1); i <= 6; i++ {
+		db.Create(&models.ManagedRepository{
+			ID:             100 + i,
+			ManagedGroupID: 1,
+			Name:           fmt.Sprintf("repo-%d", i),
+			SSHURL:         fmt.Sprintf("git@example.com:grp/repo-%d.git", i),
+			IsActive:       true,
+		})
+	}
+
+	cfg := &models.Config{}
+	cfg.CodeHub.BaseURL = server.URL
+	cfg.Compliance.AuditConcurrency = 2
+
+	chClient := codehub.NewHTTPClient(cfg.CodeHub, server.Client())
+	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, nil, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	sched := NewComplianceScheduler(store.Compliance, store.ManagedRepos, compSvc, &spyBranchAuditor{}, cfg).
+		WithTiming(5*time.Second, 5*time.Millisecond, 0)
+	t.Cleanup(func() {
+		sched.Stop()
+		sched.Wait()
+	})
+
+	job, alreadyRunning, err := sched.EnqueueAllReposAudit(context.Background(), models.AuditJobTriggerManual, 1)
+	if err != nil || alreadyRunning {
+		t.Fatalf("EnqueueAllReposAudit failed: already=%v err=%v", alreadyRunning, err)
+	}
+
+	done := waitForJobStatus(t, sched, job.ID, 5*time.Second, func(j *models.ComplianceAuditJob) bool {
+		return j.Status == models.AuditJobStatusCompleted
+	})
+
+	if done.TotalRepos != 6 || done.CompletedRepos != 6 || done.SuccessCount != 6 || done.FailCount != 0 {
+		t.Fatalf("unexpected job completion counts: %+v", done)
+	}
+	if maxInFlight > 2 {
+		t.Fatalf("expected maxInFlight <= 2, got %d", maxInFlight)
+	}
+	if maxInFlight < 1 {
+		t.Fatalf("expected at least 1 in-flight worker observed, got %d", maxInFlight)
+	}
+}
+
+func TestComplianceScheduler_RetryWithBackoffOn429And5xx(t *testing.T) {
+	db := setupIsolatedTestDB(t, "comp_sched_retry")
+	store := repositories.NewStore(db)
+
+	var detailCalls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/projects/101":
+			attempt := atomic.AddInt32(&detailCalls, 1)
+			if attempt == 1 {
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"error":"rate limited"}`))
+				return
+			}
+			if attempt == 2 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":"service unavailable"}`))
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"id":101,"visibility":"private","security":"confidential","request_access_enabled":false,"main_repository_language":["Go","#00ADD8"],"statistics":{"storage_size":10}}`))
+		case "/projects/101/merge_requests/setting":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"merge_request_setting":{"disable_merge_by_self":true,"can_force_merge":false,"reset_approvals_on_push":true,"approval_required_approvers":1,"must_pass_quality_gate":true,"mr_codecheck":true,"forced_rebuild_pipeline_before_merge":true,"must_relate_issue":true,"need_all_issues_check_passed":true,"delete_source_branch_when_merged":true,"evaluation_merge_gate":true},"only_allow_merge_if_all_discussions_are_resolved":true,"only_allow_merge_if_pipeline_succeeds":true}`))
+		case "/projects/101/protected_branches":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"total":1,"protected_branches":[{"name":"master","no_one_can_push":true,"no_one_can_merge":false,"committer_can_merge":true}]}`))
+		case "/projects/101/mr_verify_services":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`[{"id":1,"active":true,"verify_url":"http://192.168.56.18:8082/api/merge-gate"}]`))
+		case "/projects/101/members/all":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`[]`))
+		}
+	}))
+	defer server.Close()
+
+	mg := models.ManagedGroup{ID: 1, Name: "grp", Path: "grp", FullPath: "grp"}
+	db.Create(&mg)
+	depID, subID := uint(1), uint(2)
+	db.Create(&models.ManagedRepository{
+		ID: 101, ManagedGroupID: 1, Name: "retry-repo", SSHURL: "s",
+		OwnerID: 1, DepartmentID: &depID, SubsystemID: &subID, DefaultBranch: "master", IsActive: true,
+	})
+
+	cfg := &models.Config{}
+	cfg.CodeHub.BaseURL = server.URL
+	cfg.PipelineSystem.GetWebhooksURL = server.URL + "/hooks"
+	cfg.PipelineSystem.WebhookCallbackURL = "http://192.168.56.18:8082/api/webhook"
+	cfg.PipelineSystem.MergeGateCallbackURL = "http://192.168.56.18:8082/api/merge-gate"
+	cfg.Compliance.AuditConcurrency = 2
+
+	chClient := codehub.NewHTTPClient(cfg.CodeHub, server.Client())
+	pClient := &mockWebhookPipelineClient{registered: true}
+	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, pClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	sched := NewComplianceScheduler(store.Compliance, store.ManagedRepos, compSvc, &spyBranchAuditor{}, cfg).
+		WithTiming(5*time.Second, 5*time.Millisecond, 2)
+	t.Cleanup(func() {
+		sched.Stop()
+		sched.Wait()
+	})
+
+	job, _, err := sched.EnqueueAllReposAudit(context.Background(), models.AuditJobTriggerManual, 1)
+	if err != nil {
+		t.Fatalf("EnqueueAllReposAudit failed: %v", err)
+	}
+	done := waitForJobStatus(t, sched, job.ID, 5*time.Second, func(j *models.ComplianceAuditJob) bool {
+		return j.Status == models.AuditJobStatusCompleted
+	})
+	if done.SuccessCount != 1 {
+		t.Fatalf("expected SuccessCount=1, got %+v", done)
+	}
+	if atomic.LoadInt32(&detailCalls) != 3 {
+		t.Fatalf("expected 3 attempts (2 retries on 429/503), got %d", atomic.LoadInt32(&detailCalls))
+	}
+
+	report, err := store.Compliance.FindLatestReportByRepoID(context.Background(), 101)
+	if err != nil {
+		t.Fatalf("FindLatestReportByRepoID failed: %v", err)
+	}
+	if report.UnknownChecks != 0 {
+		t.Fatalf("expected 0 unknown checks after retry recovery, got %d", report.UnknownChecks)
+	}
+}
+
+func TestComplianceScheduler_ScheduledCycleOrderAndCleanup(t *testing.T) {
+	db := setupIsolatedTestDB(t, "comp_sched_cycle")
+	store := repositories.NewStore(db)
+
+	var orderMu sync.Mutex
+	var order []string
+	auditor := &spyBranchAuditor{
+		onAudit: func() {
+			orderMu.Lock()
+			order = append(order, "branch_audit")
+			orderMu.Unlock()
+		},
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/projects/101" {
+			orderMu.Lock()
+			order = append(order, "compliance_audit")
+			orderMu.Unlock()
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer server.Close()
+
+	mg := models.ManagedGroup{ID: 1, Name: "grp", Path: "grp", FullPath: "grp"}
+	db.Create(&mg)
+	db.Create(&models.ManagedRepository{ID: 101, ManagedGroupID: 1, Name: "r1", SSHURL: "s", IsActive: true})
+
+	baseline := models.ComplianceBaseline{Name: "b", IsDefault: true, Rules: datatypes.JSON(`[]`), GroupIDs: datatypes.JSON(`[]`)}
+	db.Create(&baseline)
+	expiredAt := time.Now().UTC().AddDate(0, 0, -95)
+	oldSnap := models.RepoComplianceReport{
+		ManagedRepositoryID: 101, BaselineID: baseline.ID, Score: 50, Grade: "C",
+		IsLatest: false, SnapshotDate: expiredAt.Format("2006-01-02"), Details: datatypes.JSON(`[]`), AuditedAt: expiredAt, CreatedAt: expiredAt,
+	}
+	db.Create(&oldSnap)
+	db.Model(&models.RepoComplianceReport{}).Where("id = ?", oldSnap.ID).Update("is_latest", false)
+
+	cfg := &models.Config{}
+	cfg.CodeHub.BaseURL = server.URL
+	cfg.Compliance.SnapshotRetentionDays = 90
+	chClient := codehub.NewHTTPClient(cfg.CodeHub, server.Client())
+	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, nil, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	sched := NewComplianceScheduler(store.Compliance, store.ManagedRepos, compSvc, auditor, cfg).
+		WithTiming(5*time.Second, 5*time.Millisecond, 0)
+	t.Cleanup(func() {
+		sched.Stop()
+		sched.Wait()
+	})
+
+	sched.RunScheduledCycle(context.Background())
+
+	if len(order) < 2 || order[0] != "branch_audit" || order[1] != "compliance_audit" {
+		t.Fatalf("expected branch_audit before compliance_audit, got order=%v", order)
+	}
+
+	var oldCount int64
+	db.Model(&models.RepoComplianceReport{}).Where("id = ?", oldSnap.ID).Count(&oldCount)
+	if oldCount != 0 {
+		t.Fatalf("expected >90d non-latest snapshot to be cleaned up, count=%d", oldCount)
+	}
+
+	var jobs []models.ComplianceAuditJob
+	db.Find(&jobs)
+	if len(jobs) != 1 || jobs[0].TriggerType != models.AuditJobTriggerScheduled || jobs[0].Status != models.AuditJobStatusCompleted {
+		t.Fatalf("expected 1 completed scheduled job, got %+v", jobs)
+	}
+}
+
+func TestComplianceScheduler_GracefulStopOnContextCancel(t *testing.T) {
+	db := setupIsolatedTestDB(t, "comp_sched_stop")
+	store := repositories.NewStore(db)
+
+	startedCh := make(chan struct{}, 1)
+	releaseCh := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case startedCh <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+			w.WriteHeader(http.StatusRequestTimeout)
+		case <-releaseCh:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer func() {
+		close(releaseCh)
+		server.Close()
+	}()
+
+	mg := models.ManagedGroup{ID: 1, Name: "grp", Path: "grp", FullPath: "grp"}
+	db.Create(&mg)
+	db.Create(&models.ManagedRepository{ID: 101, ManagedGroupID: 1, Name: "slow-repo", SSHURL: "s", IsActive: true})
+
+	cfg := &models.Config{}
+	cfg.CodeHub.BaseURL = server.URL
+	cfg.Compliance.AuditConcurrency = 1
+	chClient := codehub.NewHTTPClient(cfg.CodeHub, server.Client())
+	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, nil, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	sched := NewComplianceScheduler(store.Compliance, store.ManagedRepos, compSvc, &spyBranchAuditor{}, cfg).
+		WithTiming(5*time.Second, 5*time.Millisecond, 0)
+	t.Cleanup(func() {
+		sched.Stop()
+		sched.Wait()
+	})
+
+	job, _, err := sched.EnqueueAllReposAudit(context.Background(), models.AuditJobTriggerManual, 1)
+	if err != nil {
+		t.Fatalf("EnqueueAllReposAudit failed: %v", err)
+	}
+
+	select {
+	case <-startedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for worker to start")
+	}
+
+	sched.Stop()
+	doneCh := make(chan struct{})
+	go func() {
+		sched.Wait()
+		close(doneCh)
+	}()
+
+	select {
+	case <-doneCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("scheduler Wait() did not exit promptly after Stop()")
+	}
+
+	loaded, err := sched.GetAuditJob(context.Background(), job.ID)
+	if err != nil {
+		t.Fatalf("GetAuditJob failed: %v", err)
+	}
+	if loaded.Status != models.AuditJobStatusCancelled {
+		t.Fatalf("expected job status=cancelled after Stop(), got %q", loaded.Status)
+	}
+	// 防止未使用的 json 导入告警
+	_ = json.Valid
+}

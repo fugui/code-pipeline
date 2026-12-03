@@ -32,6 +32,7 @@ func (m *mockCompliancePipelineClient) CheckWebhookRegistered(_ context.Context,
 type complianceTestEnv struct {
 	r          *gin.Engine
 	db         *gorm.DB
+	h          *Handlers
 	adminToken string
 	ownerToken string
 	otherToken string
@@ -128,6 +129,7 @@ func setupComplianceTestEnv(t *testing.T) *complianceTestEnv {
 	return &complianceTestEnv{
 		r:          r,
 		db:         db,
+		h:          h,
 		adminToken: makeToken(adminUser, []string{"pipeline_admin"}, true),
 		ownerToken: makeToken(ownerUser, []string{"user"}, false),
 		otherToken: makeToken(otherUser, []string{"user"}, false),

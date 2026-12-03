@@ -55,6 +55,11 @@ type ComplianceRepository interface {
 	FindLatestReportByRepoID(ctx context.Context, repoID uint) (*models.RepoComplianceReport, error)
 	ListLatestReports(ctx context.Context, filter ComplianceReportListFilter) ([]models.RepoComplianceReport, int64, error)
 	ListHistoryByRepoID(ctx context.Context, repoID uint, days int) ([]models.RepoComplianceReport, error)
+	CleanupOldSnapshots(ctx context.Context, retentionDays int) (int64, error)
+	CreateAuditJob(ctx context.Context, job *models.ComplianceAuditJob) error
+	FindAuditJobByID(ctx context.Context, id uint) (*models.ComplianceAuditJob, error)
+	FindActiveAuditJob(ctx context.Context) (*models.ComplianceAuditJob, error)
+	UpdateAuditJobFields(ctx context.Context, id uint, updates map[string]interface{}) error
 	GetComplianceDashboardStats(ctx context.Context) (ComplianceDashboardCounts, error)
 	ListComplianceBottom5(ctx context.Context) ([]ComplianceBottomItem, error)
 }
@@ -276,6 +281,47 @@ func (r *GormComplianceRepository) ListHistoryByRepoID(ctx context.Context, repo
 		return nil, err
 	}
 	return items, nil
+}
+
+func (r *GormComplianceRepository) CleanupOldSnapshots(ctx context.Context, retentionDays int) (int64, error) {
+	if retentionDays <= 0 {
+		retentionDays = 90
+	}
+	cutoff := time.Now().AddDate(0, 0, -retentionDays)
+	cutoffDate := cutoff.Format("2006-01-02")
+
+	res := r.db.WithContext(ctx).
+		Where("is_latest = ? AND ((snapshot_date <> '' AND snapshot_date < ?) OR (snapshot_date = '' AND audited_at < ?))",
+			false, cutoffDate, cutoff).
+		Delete(&models.RepoComplianceReport{})
+	return res.RowsAffected, res.Error
+}
+
+func (r *GormComplianceRepository) CreateAuditJob(ctx context.Context, job *models.ComplianceAuditJob) error {
+	return r.db.WithContext(ctx).Create(job).Error
+}
+
+func (r *GormComplianceRepository) FindAuditJobByID(ctx context.Context, id uint) (*models.ComplianceAuditJob, error) {
+	var job models.ComplianceAuditJob
+	if err := r.db.WithContext(ctx).First(&job, id).Error; err != nil {
+		return nil, mapNotFound(err)
+	}
+	return &job, nil
+}
+
+func (r *GormComplianceRepository) FindActiveAuditJob(ctx context.Context) (*models.ComplianceAuditJob, error) {
+	var job models.ComplianceAuditJob
+	if err := r.db.WithContext(ctx).
+		Where("status IN ?", []string{models.AuditJobStatusPending, models.AuditJobStatusRunning}).
+		Order("id DESC").
+		First(&job).Error; err != nil {
+		return nil, mapNotFound(err)
+	}
+	return &job, nil
+}
+
+func (r *GormComplianceRepository) UpdateAuditJobFields(ctx context.Context, id uint, updates map[string]interface{}) error {
+	return r.db.WithContext(ctx).Model(&models.ComplianceAuditJob{}).Where("id = ?", id).Updates(updates).Error
 }
 
 func (r *GormComplianceRepository) GetComplianceDashboardStats(ctx context.Context) (ComplianceDashboardCounts, error) {

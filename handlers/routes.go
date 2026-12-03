@@ -137,6 +137,7 @@ func RegisterRoutes(r *gin.Engine, h *Handlers) {
 				admin.PUT("/managed-repos/compliance/baselines/:id", h.UpdateComplianceBaseline)
 				admin.DELETE("/managed-repos/compliance/baselines/:id", h.DeleteComplianceBaseline)
 				admin.POST("/managed-repos/compliance/audit", h.TriggerComplianceAudit)
+				admin.GET("/managed-repos/compliance/audit-jobs/:job_id", h.GetComplianceAuditJob)
 				admin.POST("/managed-repos/:id/compliance/remote-check", h.TriggerRepoRemoteProtectionCheck)
 
 				// Committer 个体管理写/管控接口

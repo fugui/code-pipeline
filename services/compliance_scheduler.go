@@ -1,0 +1,475 @@
+package services
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"code-pipeline/models"
+	"code-pipeline/repositories"
+)
+
+const (
+	defaultAuditRepoTimeout  = 10 * time.Second
+	defaultAuditBaseBackoff  = 200 * time.Millisecond
+	defaultAuditRetryCount   = 2
+	defaultAuditConcurrency  = 10
+	defaultSnapshotRetention = 90
+)
+
+// ComplianceScheduler 管理全量合规异步巡检队列、有界并发 Worker 池与每日定时巡检调度
+type ComplianceScheduler struct {
+	complianceRepo repositories.ComplianceRepository
+	managedRepo    repositories.ManagedRepoRepository
+	complianceSvc  *ComplianceService
+	branchAuditor  BranchAuditor
+	cfg            *models.Config
+
+	repoTimeout time.Duration
+	baseBackoff time.Duration
+	retryCount  int
+
+	mu      sync.Mutex
+	rootCtx context.Context
+	cancel  context.CancelFunc
+	started bool
+	wg      sync.WaitGroup
+}
+
+// NewComplianceScheduler 构造注入仓储、合规引擎、分支审计器与配置的调度器实例
+func NewComplianceScheduler(
+	complianceRepo repositories.ComplianceRepository,
+	managedRepo repositories.ManagedRepoRepository,
+	complianceSvc *ComplianceService,
+	branchAuditor BranchAuditor,
+	cfg *models.Config,
+) *ComplianceScheduler {
+	return &ComplianceScheduler{
+		complianceRepo: complianceRepo,
+		managedRepo:    managedRepo,
+		complianceSvc:  complianceSvc,
+		branchAuditor:  branchAuditor,
+		cfg:            cfg,
+		repoTimeout:    defaultAuditRepoTimeout,
+		baseBackoff:    defaultAuditBaseBackoff,
+		retryCount:     defaultAuditRetryCount,
+	}
+}
+
+// WithTiming 允许测试覆写单仓超时、退避基数与重试次数
+func (s *ComplianceScheduler) WithTiming(repoTimeout, baseBackoff time.Duration, retryCount int) *ComplianceScheduler {
+	if repoTimeout > 0 {
+		s.repoTimeout = repoTimeout
+	}
+	if baseBackoff > 0 {
+		s.baseBackoff = baseBackoff
+	}
+	if retryCount >= 0 {
+		s.retryCount = retryCount
+	}
+	return s
+}
+
+func (s *ComplianceScheduler) ensureRootCtxLocked() context.Context {
+	if s.rootCtx == nil {
+		s.rootCtx, s.cancel = context.WithCancel(context.Background())
+	}
+	return s.rootCtx
+}
+
+// Start 初始化调度器并在启用定时开关时开启每日固定窗口巡检循环
+func (s *ComplianceScheduler) Start(ctx context.Context) {
+	s.mu.Lock()
+	if s.started {
+		s.mu.Unlock()
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.rootCtx, s.cancel = context.WithCancel(ctx)
+	s.started = true
+	runCtx := s.rootCtx
+	schedulerEnabled := s.cfg != nil && s.cfg.Compliance.SchedulerEnabled
+	scheduleTime := "02:00"
+	if s.cfg != nil && strings.TrimSpace(s.cfg.Compliance.ScheduleTime) != "" {
+		scheduleTime = strings.TrimSpace(s.cfg.Compliance.ScheduleTime)
+	}
+	if schedulerEnabled {
+		s.wg.Add(1)
+	}
+	s.mu.Unlock()
+
+	if !schedulerEnabled {
+		return
+	}
+
+	log.Printf("[ComplianceScheduler] 每日定时巡检已启用，触发窗口: %s", scheduleTime)
+	go func() {
+		defer s.wg.Done()
+		for {
+			delay := nextScheduleDelay(time.Now(), scheduleTime)
+			timer := time.NewTimer(delay)
+			select {
+			case <-runCtx.Done():
+				timer.Stop()
+				log.Println("[ComplianceScheduler] 定时循环已停止")
+				return
+			case <-timer.C:
+				s.RunScheduledCycle(runCtx)
+			}
+		}
+	}()
+}
+
+// Stop 发送取消信号通知所有在途异步任务与定时循环退出
+func (s *ComplianceScheduler) Stop() {
+	s.mu.Lock()
+	cancel := s.cancel
+	s.cancel = nil
+	s.rootCtx = nil
+	s.started = false
+	s.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// Wait 阻塞等待所有调度与巡检协程完全退出
+func (s *ComplianceScheduler) Wait() {
+	s.wg.Wait()
+}
+
+// EnqueueAllReposAudit 幂等提交异步全量合规巡检任务（若已有 pending/running 任务则返回该已有任务）
+func (s *ComplianceScheduler) EnqueueAllReposAudit(ctx context.Context, triggerType string, triggeredBy uint) (*models.ComplianceAuditJob, bool, error) {
+	if strings.TrimSpace(triggerType) == "" {
+		triggerType = models.AuditJobTriggerManual
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if active, err := s.complianceRepo.FindActiveAuditJob(ctx); err == nil && active != nil {
+		return active, true, nil
+	} else if err != nil && !errors.Is(err, repositories.ErrNotFound) {
+		return nil, false, WrapServiceError(http.StatusInternalServerError, "查询运行中巡检任务失败", err)
+	}
+
+	now := time.Now()
+	job := &models.ComplianceAuditJob{
+		TriggerType: triggerType,
+		TriggeredBy: triggeredBy,
+		Status:      models.AuditJobStatusPending,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	if err := s.complianceRepo.CreateAuditJob(ctx, job); err != nil {
+		return nil, false, WrapServiceError(http.StatusInternalServerError, "创建合规巡检任务失败", err)
+	}
+
+	runCtx := s.ensureRootCtxLocked()
+	s.wg.Add(1)
+	go func(jobID uint) {
+		defer s.wg.Done()
+		s.runAuditJob(runCtx, jobID)
+	}(job.ID)
+
+	return job, false, nil
+}
+
+// GetAuditJob 根据任务 ID 查询异步巡检任务状态
+func (s *ComplianceScheduler) GetAuditJob(ctx context.Context, jobID uint) (*models.ComplianceAuditJob, error) {
+	job, err := s.complianceRepo.FindAuditJobByID(ctx, jobID)
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			return nil, NewServiceError(http.StatusNotFound, "合规巡检任务不存在")
+		}
+		return nil, WrapServiceError(http.StatusInternalServerError, "查询合规巡检任务失败", err)
+	}
+	return job, nil
+}
+
+// RunScheduledCycle 执行单次定时巡检周期：分支健康审计 -> 全量合规巡检 -> 清理超过保留期的非最新快照
+func (s *ComplianceScheduler) RunScheduledCycle(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	if s.branchAuditor != nil {
+		s.branchAuditor.AuditAllReposBranches(ctx)
+	}
+	if ctx.Err() != nil {
+		return
+	}
+
+	now := time.Now()
+	job := &models.ComplianceAuditJob{
+		TriggerType: models.AuditJobTriggerScheduled,
+		TriggeredBy: 0,
+		Status:      models.AuditJobStatusPending,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	if err := s.complianceRepo.CreateAuditJob(ctx, job); err != nil {
+		log.Printf("[ComplianceScheduler] 创建定时巡检任务失败: %v", err)
+	} else {
+		s.runAuditJob(ctx, job.ID)
+	}
+
+	if ctx.Err() != nil {
+		return
+	}
+
+	retentionDays := defaultSnapshotRetention
+	if s.cfg != nil && s.cfg.Compliance.SnapshotRetentionDays > 0 {
+		retentionDays = s.cfg.Compliance.SnapshotRetentionDays
+	}
+	deleted, err := s.complianceRepo.CleanupOldSnapshots(ctx, retentionDays)
+	if err != nil {
+		log.Printf("[ComplianceScheduler] 清理超期合规快照失败: %v", err)
+	} else if deleted > 0 {
+		log.Printf("[ComplianceScheduler] 已清理超过 %d 天的非最新合规快照 %d 条", retentionDays, deleted)
+	}
+}
+
+func (s *ComplianceScheduler) runAuditJob(ctx context.Context, jobID uint) {
+	startedAt := time.Now()
+	persistCtx := context.Background()
+
+	if err := s.complianceRepo.UpdateAuditJobFields(persistCtx, jobID, map[string]interface{}{
+		"status":     models.AuditJobStatusRunning,
+		"started_at": startedAt,
+		"updated_at": startedAt,
+	}); err != nil {
+		log.Printf("[ComplianceScheduler] 更新任务 %d 为 running 失败: %v", jobID, err)
+	}
+
+	repos, err := s.managedRepo.ListActiveVisible(ctx)
+	if err != nil {
+		finishedAt := time.Now()
+		status := models.AuditJobStatusFailed
+		if ctx.Err() != nil {
+			status = models.AuditJobStatusCancelled
+		}
+		if updErr := s.complianceRepo.UpdateAuditJobFields(persistCtx, jobID, map[string]interface{}{
+			"status":        status,
+			"error_message": err.Error(),
+			"finished_at":   finishedAt,
+			"updated_at":    finishedAt,
+		}); updErr != nil {
+			log.Printf("[ComplianceScheduler] 回写任务 %d 失败状态出错: %v", jobID, updErr)
+		}
+		return
+	}
+
+	if updErr := s.complianceRepo.UpdateAuditJobFields(persistCtx, jobID, map[string]interface{}{
+		"total_repos": len(repos),
+		"updated_at":  time.Now(),
+	}); updErr != nil {
+		log.Printf("[ComplianceScheduler] 更新任务 %d total_repos 失败: %v", jobID, updErr)
+	}
+
+	concurrency := defaultAuditConcurrency
+	if s.cfg != nil && s.cfg.Compliance.AuditConcurrency > 0 {
+		concurrency = s.cfg.Compliance.AuditConcurrency
+	}
+
+	sem := make(chan struct{}, concurrency)
+	var (
+		workerWG     sync.WaitGroup
+		progMu       sync.Mutex
+		completed    int
+		successCount int
+		failCount    int
+	)
+
+	for i := range repos {
+		if ctx.Err() != nil {
+			break
+		}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+		}
+		if ctx.Err() != nil {
+			// 若在排队获取信号量前已取消，直接跳出并汇总已完成进度
+			select {
+			case <-sem:
+			default:
+			}
+			break
+		}
+
+		repo := repos[i]
+		workerWG.Add(1)
+		go func(r models.ManagedRepository) {
+			defer workerWG.Done()
+			defer func() { <-sem }()
+
+			auditErr := s.auditSingleRepoWithRetry(ctx, &r)
+
+			progMu.Lock()
+			completed++
+			if auditErr != nil {
+				failCount++
+				log.Printf("[ComplianceScheduler] 仓库 %s (ID:%d) 合规巡检失败: %v", r.Name, r.ID, auditErr)
+			} else {
+				successCount++
+			}
+			cVal, sVal, fVal := completed, successCount, failCount
+			if updErr := s.complianceRepo.UpdateAuditJobFields(persistCtx, jobID, map[string]interface{}{
+				"completed_repos": cVal,
+				"success_count":   sVal,
+				"fail_count":      fVal,
+				"updated_at":      time.Now(),
+			}); updErr != nil {
+				log.Printf("[ComplianceScheduler] 更新任务 %d 进度失败: %v", jobID, updErr)
+			}
+			progMu.Unlock()
+		}(repo)
+	}
+
+	workerWG.Wait()
+
+	finishedAt := time.Now()
+	finalStatus := models.AuditJobStatusCompleted
+	if ctx.Err() != nil {
+		finalStatus = models.AuditJobStatusCancelled
+	}
+	if updErr := s.complianceRepo.UpdateAuditJobFields(persistCtx, jobID, map[string]interface{}{
+		"status":          finalStatus,
+		"completed_repos": completed,
+		"success_count":   successCount,
+		"fail_count":      failCount,
+		"finished_at":     finishedAt,
+		"updated_at":      finishedAt,
+	}); updErr != nil {
+		log.Printf("[ComplianceScheduler] 回写任务 %d 最终状态失败: %v", jobID, updErr)
+	}
+}
+
+func (s *ComplianceScheduler) auditSingleRepoWithRetry(ctx context.Context, repo *models.ManagedRepository) error {
+	var lastErr error
+	for attempt := 0; attempt <= s.retryCount; attempt++ {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if attempt > 0 {
+			backoff := s.baseBackoff << uint(attempt-1)
+			timer := time.NewTimer(backoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+
+		attemptCtx, cancel := context.WithTimeout(ctx, s.repoTimeout)
+		baseline, resolveErr := s.complianceSvc.ResolveBaselineForRepo(attemptCtx, repo)
+		if resolveErr != nil {
+			cancel()
+			lastErr = resolveErr
+			if isRetryableAuditReason(resolveErr.Error()) && attempt < s.retryCount {
+				continue
+			}
+			return resolveErr
+		}
+
+		report, auditErr := s.complianceSvc.AuditRepoCompliance(attemptCtx, repo, baseline)
+		cancel()
+
+		if auditErr != nil {
+			lastErr = auditErr
+			if isRetryableAuditReason(auditErr.Error()) && attempt < s.retryCount {
+				continue
+			}
+			return auditErr
+		}
+
+		// Fail-Closed 报告若包含由 429/5xx/超时引发的 unknown 项，执行指数退避重试
+		if reportHasRetryableUnknown(report) && attempt < s.retryCount {
+			continue
+		}
+		return nil
+	}
+	return lastErr
+}
+
+func reportHasRetryableUnknown(report *models.RepoComplianceReport) bool {
+	if report == nil || report.UnknownChecks <= 0 || len(report.Details) == 0 {
+		return false
+	}
+	var results []models.ComplianceCheckResult
+	if err := json.Unmarshal(report.Details, &results); err != nil {
+		return false
+	}
+	for _, item := range results {
+		if item.Status == models.ComplianceStatusUnknown && isRetryableAuditReason(item.ErrorReason) {
+			return true
+		}
+	}
+	return false
+}
+
+func isRetryableAuditReason(reason string) bool {
+	lower := strings.ToLower(reason)
+	for _, token := range []string{
+		"status=429",
+		"status code 429",
+		"status=500",
+		"status code 500",
+		"status=502",
+		"status code 502",
+		"status=503",
+		"status code 503",
+		"status=504",
+		"status code 504",
+		"timeout",
+		"deadline exceeded",
+		"connection reset",
+		"eof",
+	} {
+		if strings.Contains(lower, token) {
+			return true
+		}
+	}
+	return false
+}
+
+func nextScheduleDelay(now time.Time, scheduleTime string) time.Duration {
+	hour, minute := 2, 0
+	parts := strings.Split(strings.TrimSpace(scheduleTime), ":")
+	if len(parts) == 2 {
+		if h, err := strconv.Atoi(parts[0]); err == nil && h >= 0 && h <= 23 {
+			if m, err2 := strconv.Atoi(parts[1]); err2 == nil && m >= 0 && m <= 59 {
+				hour, minute = h, m
+			}
+		}
+	}
+	next := time.Date(now.Year(), now.Month(), now.Day(), hour, minute, 0, 0, now.Location())
+	if !next.After(now) {
+		next = next.Add(24 * time.Hour)
+	}
+	d := next.Sub(now)
+	if d < time.Second {
+		d = time.Second
+	}
+	return d
+}
+
+// FormatAuditJobSummary 格式化异步巡检任务摘要，用于日志输出
+func FormatAuditJobSummary(job *models.ComplianceAuditJob) string {
+	if job == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("job=%d status=%s (%d/%d)", job.ID, job.Status, job.CompletedRepos, job.TotalRepos)
+}

@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -173,20 +172,47 @@ func (h *Handlers) DeleteComplianceBaseline(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": "已删除"})
 }
 
-// TriggerComplianceAudit 触发全量合规巡检
+// TriggerComplianceAudit 异步提交全量合规巡检任务，立即返回 202 + job_id
 func (h *Handlers) TriggerComplianceAudit(c *gin.Context) {
-	success, fail, err := h.svc.Compliance.AuditAllReposCompliance(context.Background())
+	uc := commonAuth.GetUserContext(c)
+	job, alreadyRunning, err := h.svc.ComplianceScheduler.EnqueueAllReposAudit(c.Request.Context(), models.AuditJobTriggerManual, uc.UserID)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error(), "success": success, "fail": fail})
+		respondServiceError(c, err)
 		return
 	}
 
-	commonAudit.SetAuditContext(c, "compliance", "audit_all", models.AuditLevelP2,
-		fmt.Sprintf("触发全量合规巡检: 成功 %d, 失败 %d", success, fail),
-		"compliance_audit", "all", "全量合规巡检",
-		nil, map[string]interface{}{"success": success, "fail": fail})
+	msg := "已提交全量合规巡检任务"
+	if alreadyRunning {
+		msg = "已有全量合规巡检任务正在执行，已返回当前任务"
+	}
 
-	c.JSON(http.StatusOK, gin.H{"message": "合规巡检完成", "success": success, "fail": fail})
+	commonAudit.SetAuditContext(c, "compliance", "audit_all", models.AuditLevelP2,
+		fmt.Sprintf("提交全量合规巡检任务 (Job ID: %d, 复用运行中任务: %v)", job.ID, alreadyRunning),
+		"compliance_audit", strconv.FormatUint(uint64(job.ID), 10), "全量合规巡检",
+		nil, map[string]interface{}{"job_id": job.ID, "already_running": alreadyRunning})
+
+	c.JSON(http.StatusAccepted, gin.H{
+		"message":         msg,
+		"job_id":          job.ID,
+		"already_running": alreadyRunning,
+		"job":             job,
+	})
+}
+
+// GetComplianceAuditJob 查询异步全量合规巡检任务状态与实时进度
+func (h *Handlers) GetComplianceAuditJob(c *gin.Context) {
+	jobID, err := strconv.Atoi(c.Param("job_id"))
+	if err != nil || jobID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的任务 ID"})
+		return
+	}
+
+	job, err := h.svc.ComplianceScheduler.GetAuditJob(c.Request.Context(), uint(jobID))
+	if err != nil {
+		respondServiceError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, job)
 }
 
 // TriggerSingleRepoComplianceAudit 触发单仓合规巡检（仓库 Owner 或管理员放行）

@@ -25,6 +25,18 @@ const (
 	RiskLevelHighRisk = "high_risk"
 )
 
+// 异步合规巡检任务状态与触发类型常量
+const (
+	AuditJobStatusPending   = "pending"
+	AuditJobStatusRunning   = "running"
+	AuditJobStatusCompleted = "completed"
+	AuditJobStatusFailed    = "failed"
+	AuditJobStatusCancelled = "cancelled"
+
+	AuditJobTriggerManual    = "manual"
+	AuditJobTriggerScheduled = "scheduled"
+)
+
 // ComplianceBaseline 合规基线模板
 type ComplianceBaseline struct {
 	ID          uint           `gorm:"primaryKey" json:"id"`
@@ -91,4 +103,25 @@ type ComplianceCheckResult struct {
 	RemediationType string `json:"remediation_type"` // auto | guided | manual
 	RiskLevel       string `json:"risk_level"`       // safe | blocking | high_risk
 	ExemptionID     *uint  `json:"exemption_id,omitempty"`
+}
+
+// ComplianceAuditJob 异步全量合规巡检任务记录
+type ComplianceAuditJob struct {
+	ID             uint       `gorm:"primaryKey" json:"id"`
+	TriggerType    string     `gorm:"size:20;not null;default:'manual'" json:"trigger_type"`                             // manual | scheduled
+	TriggeredBy    uint       `gorm:"not null;default:0" json:"triggered_by"`                                            // 触发人 ID（定时任务为 0）
+	Status         string     `gorm:"size:20;not null;default:'pending';index:idx_comp_audit_jobs_status" json:"status"` // pending | running | completed | failed | cancelled
+	TotalRepos     int        `gorm:"not null;default:0" json:"total_repos"`
+	CompletedRepos int        `gorm:"not null;default:0" json:"completed_repos"`
+	SuccessCount   int        `gorm:"not null;default:0" json:"success_count"`
+	FailCount      int        `gorm:"not null;default:0" json:"fail_count"`
+	ErrorMessage   string     `gorm:"type:text;not null;default:''" json:"error_message"`
+	StartedAt      *time.Time `json:"started_at,omitempty"`
+	FinishedAt     *time.Time `json:"finished_at,omitempty"`
+	CreatedAt      time.Time  `gorm:"index:idx_comp_audit_jobs_status" json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
+}
+
+func (ComplianceAuditJob) TableName() string {
+	return "pipeline_compliance_audit_jobs"
 }

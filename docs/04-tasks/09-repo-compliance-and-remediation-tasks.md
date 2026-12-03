@@ -97,11 +97,11 @@ flowchart LR
 
 ### M2：后端 — 异步巡检队列与定时调度
 
-- [ ] **M2.1 `ComplianceAuditJob` 模型与仓储**
+- [x] **M2.1 `ComplianceAuditJob` 模型与仓储**
   - **目标文件**：`models/compliance.go`、`database/db.go`、`database/db_test.go`、`repositories/compliance_repo.go`
   - **核心改动**：定义 `ComplianceAuditJob`（表名 `pipeline_compliance_audit_jobs`），在 `OwnModels()` 登记并在 `db_test.go` 校验显式表名；实现 Job 创建、进度更新、最新运行中任务查询防重复提交。
 
-- [ ] **M2.2 Worker 池调度器、退避重试与 90 天快照清理**
+- [x] **M2.2 Worker 池调度器、退避重试与 90 天快照清理**
   - **目标文件**：`services/compliance_scheduler.go`（新增）、`services/container.go`、`main.go`
   - **核心改动**：
     - `EnqueueAllReposAudit(ctx, triggerType, triggeredBy)`：防并发重复入队，Worker 池信号量默认 `10`（读 `compliance.audit_concurrency`），单仓超时 `10s`、`retry_count: 2` + `429`/5xx 指数退避；
@@ -109,7 +109,7 @@ flowchart LR
     - `main.go` `OnShutdown` 触发调度器优雅停止并等待在途任务退出。
   - **Red 用例**：`services/compliance_scheduler_test.go` 覆盖防重复入队、有界并发、退避重试、90 天快照清理与 Context 取消停机。
 
-- [ ] **M2.3 异步巡检 HTTP 接口**
+- [x] **M2.3 异步巡检 HTTP 接口**
   - **目标文件**：`handlers/compliance.go`、`handlers/routes.go`
   - **核心改动**：`POST /api/managed-repos/compliance/audit` 改为异步入队返回 `202` + `job_id`；新增 `GET /api/managed-repos/compliance/audit-jobs/:job_id`。
   - **Red 用例**：`handlers/compliance_job_test.go` 覆盖 `202` 响应、Job 状态轮询及非 Admin 越权 `403`。

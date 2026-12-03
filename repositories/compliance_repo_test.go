@@ -3,6 +3,7 @@ package repositories
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -292,5 +293,116 @@ func TestComplianceRepo_ListLatestReportsFilteringAndPagination(t *testing.T) {
 	}
 	if total3 != 0 || len(items3) != 0 {
 		t.Fatalf("expected 0 results for r1 (today passed, r3 hidden), got total=%d items=%+v", total3, items3)
+	}
+}
+
+func TestComplianceRepo_AuditJobsAndSnapshotCleanup(t *testing.T) {
+	db := testdb.SetupIsolatedDB(t, "pipeline_comp_jobs", testutil.PipelineModels()...)
+	if db == nil {
+		t.Fatal("isolated test db must not be nil")
+	}
+
+	repo := NewGormComplianceRepository(db)
+	ctx := context.Background()
+
+	// 1. 创建 pending 任务并验证 FindActiveAuditJob 命中
+	job := &models.ComplianceAuditJob{
+		TriggerType: models.AuditJobTriggerManual,
+		TriggeredBy: 99,
+		Status:      models.AuditJobStatusPending,
+		TotalRepos:  5,
+	}
+	if err := repo.CreateAuditJob(ctx, job); err != nil {
+		t.Fatalf("CreateAuditJob failed: %v", err)
+	}
+	if job.ID == 0 {
+		t.Fatal("expected generated job ID > 0")
+	}
+
+	active, err := repo.FindActiveAuditJob(ctx)
+	if err != nil {
+		t.Fatalf("FindActiveAuditJob failed: %v", err)
+	}
+	if active.ID != job.ID || active.Status != models.AuditJobStatusPending {
+		t.Fatalf("unexpected active job: %+v", active)
+	}
+
+	// 2. 更新为 running 与推进进度
+	now := time.Now().UTC()
+	if err := repo.UpdateAuditJobFields(ctx, job.ID, map[string]interface{}{
+		"status":          models.AuditJobStatusRunning,
+		"completed_repos": 3,
+		"success_count":   2,
+		"fail_count":      1,
+		"started_at":      now,
+	}); err != nil {
+		t.Fatalf("UpdateAuditJobFields running failed: %v", err)
+	}
+
+	loaded, err := repo.FindAuditJobByID(ctx, job.ID)
+	if err != nil {
+		t.Fatalf("FindAuditJobByID failed: %v", err)
+	}
+	if loaded.Status != models.AuditJobStatusRunning || loaded.CompletedRepos != 3 || loaded.SuccessCount != 2 || loaded.FailCount != 1 {
+		t.Fatalf("unexpected running job state: %+v", loaded)
+	}
+
+	// 3. 更新为 completed 后 FindActiveAuditJob 返回 ErrNotFound
+	if err := repo.UpdateAuditJobFields(ctx, job.ID, map[string]interface{}{
+		"status":          models.AuditJobStatusCompleted,
+		"completed_repos": 5,
+		"finished_at":     now,
+	}); err != nil {
+		t.Fatalf("UpdateAuditJobFields completed failed: %v", err)
+	}
+	if _, err := repo.FindActiveAuditJob(ctx); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound after job completion, got %v", err)
+	}
+
+	// 4. 验证 CleanupOldSnapshots(90)：只删超过90天的非最新快照，保留最新快照与90天内快照
+	baseline := models.ComplianceBaseline{Name: "b1", IsDefault: true, Rules: datatypes.JSON(`[]`), GroupIDs: datatypes.JSON(`[]`)}
+	db.Create(&baseline)
+
+	dayExpired := now.AddDate(0, 0, -95).Format("2006-01-02")
+	dayRecent := now.AddDate(0, 0, -10).Format("2006-01-02")
+
+	// 超过 90 天且 is_latest=false -> 应被删除
+	expiredNonLatest := models.RepoComplianceReport{
+		ManagedRepositoryID: 301, BaselineID: baseline.ID, Score: 50, Grade: "C",
+		IsLatest: false, SnapshotDate: dayExpired, Details: datatypes.JSON(`[]`), AuditedAt: now.AddDate(0, 0, -95), CreatedAt: now.AddDate(0, 0, -95),
+	}
+	db.Create(&expiredNonLatest)
+	db.Model(&models.RepoComplianceReport{}).Where("id = ?", expiredNonLatest.ID).Update("is_latest", false)
+
+	// 超过 90 天但 is_latest=true -> 必须保留
+	expiredLatest := models.RepoComplianceReport{
+		ManagedRepositoryID: 302, BaselineID: baseline.ID, Score: 80, Grade: "B",
+		IsLatest: true, SnapshotDate: dayExpired, Details: datatypes.JSON(`[]`), AuditedAt: now.AddDate(0, 0, -95), CreatedAt: now.AddDate(0, 0, -95),
+	}
+	db.Create(&expiredLatest)
+
+	// 90 天以内且 is_latest=false -> 必须保留
+	recentNonLatest := models.RepoComplianceReport{
+		ManagedRepositoryID: 301, BaselineID: baseline.ID, Score: 70, Grade: "B",
+		IsLatest: false, SnapshotDate: dayRecent, Details: datatypes.JSON(`[]`), AuditedAt: now.AddDate(0, 0, -10), CreatedAt: now.AddDate(0, 0, -10),
+	}
+	db.Create(&recentNonLatest)
+	db.Model(&models.RepoComplianceReport{}).Where("id = ?", recentNonLatest.ID).Update("is_latest", false)
+
+	deletedCount, err := repo.CleanupOldSnapshots(ctx, 90)
+	if err != nil {
+		t.Fatalf("CleanupOldSnapshots failed: %v", err)
+	}
+	if deletedCount != 1 {
+		t.Fatalf("expected 1 expired non-latest snapshot deleted, got %d", deletedCount)
+	}
+
+	var remaining []models.RepoComplianceReport
+	db.Order("id ASC").Find(&remaining)
+	if len(remaining) != 2 {
+		t.Fatalf("expected 2 remaining snapshots, got %d", len(remaining))
+	}
+	if remaining[0].ID != expiredLatest.ID || remaining[1].ID != recentNonLatest.ID {
+		t.Fatalf("unexpected remaining snapshots: %+v", remaining)
 	}
 }

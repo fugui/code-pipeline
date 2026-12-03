@@ -29,6 +29,7 @@ func OwnModels() []interface{} {
 		&models.ManagedProtectedBranchRule{},
 		&models.ComplianceBaseline{},
 		&models.RepoComplianceReport{},
+		&models.ComplianceAuditJob{},
 		&models.ManagedCommitter{},
 		&models.MergeGateLog{},
 		&models.ApprovalReviewer{},
