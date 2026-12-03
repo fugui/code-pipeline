@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"code-pipeline/utils"
 )
 
 const maxProxyBodyBytes = 16 << 20 // 16 MiB 单次请求/响应上限
@@ -46,7 +48,7 @@ func NewProxy(cfg *Config, httpClient *http.Client) (*Proxy, error) {
 	}
 
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: copied.Timeout}
+		httpClient = utils.NewInsecureHTTPClient(copied.Timeout)
 	}
 
 	committerSet := make(map[string]bool, len(copied.MockCommitters))

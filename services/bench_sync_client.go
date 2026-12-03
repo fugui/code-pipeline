@@ -14,6 +14,7 @@ import (
 
 	commonAuth "code-common/backend/auth"
 	"code-pipeline/models"
+	"code-pipeline/utils"
 
 	"gorm.io/gorm"
 )
@@ -486,7 +487,7 @@ func (c *HTTPBenchSyncClient) doBenchSyncRequest(ctx context.Context, targetURL 
 
 	client := c.httpClient
 	if client == nil {
-		client = &http.Client{Timeout: timeout}
+		client = utils.NewInsecureHTTPClient(timeout)
 	}
 	backoffs := []time.Duration{100 * time.Millisecond, 300 * time.Millisecond}
 

@@ -8,6 +8,7 @@ import (
 	"code-pipeline/repositories"
 	"code-pipeline/services/clients/codehub"
 	"code-pipeline/services/clients/pipeline"
+	"code-pipeline/utils"
 
 	"gorm.io/gorm"
 )
@@ -68,7 +69,7 @@ func NewContainer(db *gorm.DB, cfg *models.Config, opts *ContainerOptions) *Cont
 
 	httpClient := o.HTTPClient
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 60 * time.Second}
+		httpClient = utils.NewInsecureHTTPClient(60 * time.Second)
 	}
 
 	store := repositories.NewStore(db)

@@ -452,3 +452,25 @@ func TestLoadConfigAndEnvOverride(t *testing.T) {
 		t.Fatalf("缺失 gitlab_token 应当报错")
 	}
 }
+
+func TestNewProxy_DefaultClientSkipTLSVerify(t *testing.T) {
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":42,"name":"tls-group","full_path":"tls-group"}`))
+	}))
+	defer upstream.Close()
+
+	cfg := defaultConfig()
+	cfg.UpstreamBaseURL = upstream.URL + "/api/v4"
+	cfg.GitLabToken = "unit-test-token"
+
+	proxy, err := NewProxy(&cfg, nil)
+	if err != nil {
+		t.Fatalf("NewProxy 失败: %v", err)
+	}
+
+	rec := doProxyRequest(t, proxy, http.MethodGet, "/api/v1/groups?search=tls-group", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected proxy with default nil httpClient to skip TLS verification and return 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+}

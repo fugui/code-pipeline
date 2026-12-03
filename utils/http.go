@@ -57,6 +57,29 @@ func LogHTTPErrorDetails(contextMsg string, req *http.Request, statusCode int, r
 	log.Printf("[%s] Remote server returned status %d. Response Body: %s\n", contextMsg, statusCode, string(respBody))
 }
 
+// NewInsecureHTTPClient 构造复用默认传输参数且跳过服务端 TLS 证书校验的 HTTP 客户端。
+func NewInsecureHTTPClient(timeout time.Duration) *http.Client {
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	var tr *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		tr = base.Clone()
+	} else {
+		tr = &http.Transport{}
+	}
+	if tr.TLSClientConfig == nil {
+		tr.TLSClientConfig = &tls.Config{}
+	}
+	tr.TLSClientConfig.InsecureSkipVerify = true
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: tr,
+	}
+}
+
+var defaultInsecureHTTPClient = NewInsecureHTTPClient(30 * time.Second)
+
 // SendHTTPRequest 封装统一的 HTTP 请求发送与错误处理逻辑，Payload 支持 map[string]interface{}、[]interface{} 等可 JSON 序列化的 Go 对象或 nil
 func SendHTTPRequest(ctx context.Context, method, rawURL string, payload interface{}, opt HTTPOptions, expectedStatuses []int, contextMsg string) ([]byte, error) {
 	return SendHTTPRequestWithClient(ctx, nil, method, rawURL, payload, opt, expectedStatuses, contextMsg)
@@ -114,13 +137,7 @@ func SendHTTPRequestWithClient(ctx context.Context, client *http.Client, method,
 	}
 
 	if client == nil {
-		tr := &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-		}
-		client = &http.Client{
-			Timeout:   30 * time.Second,
-			Transport: tr,
-		}
+		client = defaultInsecureHTTPClient
 	}
 	resp, err := client.Do(req)
 	if err != nil {

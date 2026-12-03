@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSendHTTPRequest_SSOExpiration(t *testing.T) {
@@ -156,5 +157,49 @@ func TestSendHTTPRequest_HeaderCase(t *testing.T) {
 	count := strings.Count(strings.ToLower(rawRequestHeaders), "content-type:")
 	if count != 1 {
 		t.Errorf("expected exactly 1 'content-type:' header in raw HTTP request, but found %d times:\n%s", count, rawRequestHeaders)
+	}
+}
+
+func TestNewInsecureHTTPClient_SkipTLSVerify(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"tls":"ok"}`))
+	}))
+	defer server.Close()
+
+	// 1. NewInsecureHTTPClient 应跳过自签证书校验
+	client := NewInsecureHTTPClient(5 * time.Second)
+	body, err := SendHTTPRequestWithClient(
+		context.Background(),
+		client,
+		http.MethodGet,
+		server.URL,
+		nil,
+		HTTPOptions{},
+		[]int{http.StatusOK},
+		"TestInsecureClient",
+	)
+	if err != nil {
+		t.Fatalf("expected NewInsecureHTTPClient to succeed against self-signed TLS server, got: %v", err)
+	}
+	if string(body) != `{"tls":"ok"}` {
+		t.Fatalf("unexpected response body: %s", string(body))
+	}
+
+	// 2. SendHTTPRequest (client == nil) 走默认复用客户端也应跳过自签证书校验
+	body2, err := SendHTTPRequest(
+		context.Background(),
+		http.MethodGet,
+		server.URL,
+		nil,
+		HTTPOptions{},
+		[]int{http.StatusOK},
+		"TestDefaultInsecureClient",
+	)
+	if err != nil {
+		t.Fatalf("expected SendHTTPRequest with nil client to succeed against self-signed TLS server, got: %v", err)
+	}
+	if string(body2) != `{"tls":"ok"}` {
+		t.Fatalf("unexpected response body: %s", string(body2))
 	}
 }
