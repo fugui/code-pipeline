@@ -84,8 +84,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const successPercentage = (stats.success_rate * 100).toFixed(1)
 
   return (
-    <div className="animate-fade-in code-dashboard">
-      <div>
+    <div className="animate-fade-in code-page code-dashboard">
+      <div className="code-page-header">
         <h2 className="code-dashboard-title">流水线控制中心</h2>
         <p className="code-dashboard-subtitle">
           实时观测 {stats.total_schemes ?? stats.total_repos} 个执行方案的持续集成与代码质量数据现状
@@ -162,8 +162,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
       )}
 
       {/* Recent executions table */}
-      <div className="glass-card code-dashboard-table-card">
-        <div className="code-dashboard-toolbar">
+      <div className="glass-card code-page-main-card code-dashboard-table-card">
+        <div className="code-page-toolbar code-dashboard-toolbar">
           <div className="code-dashboard-toolbar-title">
             <h3 className="code-dashboard-section-title">最近执行轨迹</h3>
             <span className="code-dashboard-record-count">
@@ -247,7 +247,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </div>
         </div>
 
-        <div className="code-dashboard-table-wrap">
+        <div className="code-table-wrap">
           <table className="code-dashboard-table">
             <thead>
               <tr>

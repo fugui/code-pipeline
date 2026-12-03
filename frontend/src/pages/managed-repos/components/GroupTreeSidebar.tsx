@@ -34,7 +34,7 @@ export const GroupTreeSidebar: React.FC<GroupTreeSidebarProps> = ({
   onToggleGroupExpand,
 }) => {
   return (
-    <aside className="code-card flex-col code-mrepo-sidebar">
+    <aside className="code-card code-split-sidebar code-mrepo-sidebar">
       <div className="flex-between code-mrepo-sidebar-header">
         <h3 className="code-mrepo-sidebar-title">代码分组</h3>
         <div className="flex-center gap-xs">

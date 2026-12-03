@@ -76,7 +76,7 @@ export const CommitterTable: React.FC<CommitterTableProps> = ({
 
   if (loading) {
     return (
-      <div className="code-committers-state">
+      <div className="code-page-state">
         <RefreshCw size={32} className="animate-spin code-committers-state-icon" />
         <p className="code-committers-state-text">加载中...</p>
       </div>
@@ -85,7 +85,7 @@ export const CommitterTable: React.FC<CommitterTableProps> = ({
 
   if (committers.length === 0) {
     return (
-      <div className="code-committers-state">
+      <div className="code-page-state">
         <Users size={32} className="code-committers-state-icon" />
         <p className="code-committers-state-text">暂无 Committer 数据</p>
       </div>
@@ -94,7 +94,7 @@ export const CommitterTable: React.FC<CommitterTableProps> = ({
 
   return (
     <>
-      <div className="code-committers-table-wrap">
+      <div className="code-table-wrap">
         <table className="table code-committers-table">
           <thead>
             <tr>
@@ -188,7 +188,7 @@ export const CommitterTable: React.FC<CommitterTableProps> = ({
       </div>
 
       {total > 0 && (
-        <div className="code-committers-pagination">
+        <div className="code-page-pagination">
           <Pagination
             totalItems={total}
             page={currentPage}

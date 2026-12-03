@@ -285,10 +285,10 @@ export const ManagedBranchHealth: React.FC<ManagedBranchHealthProps> = ({
 
   return (
     <div
-      className={`code-branch-health-layout${isEmbedded ? ' code-branch-health-layout--embedded' : ''}`}
+      className={`code-split-layout${isEmbedded ? ' code-split-layout--embedded' : ''} code-branch-health-layout`}
     >
       {/* 左侧代码仓导航栏 */}
-      <aside className="code-card flex-col code-branch-health-sidebar">
+      <aside className="code-card code-split-sidebar code-branch-health-sidebar">
         <div className="flex-between code-branch-health-sidebar-header">
           <div className="code-branch-health-sidebar-heading">
             <h3 className="code-branch-health-sidebar-title">被管代码仓</h3>
@@ -423,7 +423,7 @@ export const ManagedBranchHealth: React.FC<ManagedBranchHealthProps> = ({
       </aside>
 
       {/* 右侧独立纵向滚动主栏 */}
-      <div className="flex-1 flex-col code-branch-health-main-col">
+      <div className="code-split-main code-branch-health-main-col">
         {/* 顶部标题卡 */}
         <div className="code-card flex-between code-branch-health-header-card">
           <div className="code-branch-health-header-main">

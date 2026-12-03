@@ -221,9 +221,9 @@ export const ManagedCompliance: React.FC<ManagedComplianceProps> = ({ isAdmin = 
   }
 
   return (
-    <div className="animate-fade-in code-compliance-page">
+    <div className="animate-fade-in code-page code-compliance-page">
       {/* 页头 */}
-      <div className="code-compliance-header">
+      <div className="code-page-header code-compliance-header">
         <div>
           <h2 className="code-compliance-title">
             <Shield size={24} className="code-compliance-title-icon" />
@@ -258,7 +258,7 @@ export const ManagedCompliance: React.FC<ManagedComplianceProps> = ({ isAdmin = 
       </div>
 
       {loading ? (
-        <div className="code-compliance-loading">
+        <div className="code-page-state">
           <RefreshCw size={20} className="animate-spin code-compliance-loading-icon" />
           <div>加载合规基线中...</div>
         </div>

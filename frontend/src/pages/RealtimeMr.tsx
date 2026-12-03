@@ -163,9 +163,9 @@ export default function RealtimeMr({ apiBase, token }: RealtimeMrProps) {
       : [];
 
   return (
-    <div className="code-mr-hook-page">
+    <div className="code-page code-mr-hook-page">
       {/* Header Info Panel */}
-      <div className="code-mr-hook-header">
+      <div className="code-page-header code-mr-hook-header">
         <div className="code-mr-hook-header-main">
           <div className="code-mr-hook-header-title-row">
             <h2 className="code-mr-hook-title">Merge Request 实时事件流</h2>
@@ -181,7 +181,7 @@ export default function RealtimeMr({ apiBase, token }: RealtimeMrProps) {
       </div>
 
       {/* Stats & Filters Card */}
-      <div className="code-mr-hook-toolbar">
+      <div className="code-page-toolbar code-mr-hook-toolbar">
         <div className="code-mr-hook-filters">
           <div className="code-mr-hook-filter-field">
             <label className="code-mr-hook-filter-label">代码仓名称</label>
@@ -232,14 +232,14 @@ export default function RealtimeMr({ apiBase, token }: RealtimeMrProps) {
       </div>
 
       {/* Table Card */}
-      <div className="card code-mr-hook-table-card">
+      <div className="code-card code-page-main-card code-mr-hook-table-card">
         {loading && items.length === 0 ? (
-          <div className="code-mr-hook-loading">
+          <div className="code-page-state code-mr-hook-loading">
             <div className="code-mr-hook-spinner" />
             数据加载中，请稍候...
           </div>
         ) : (
-          <div className="code-mr-hook-table-wrap">
+          <div className="code-table-wrap code-table-wrap--borderless">
             <table className="table">
               <thead>
                 <tr>
@@ -365,7 +365,7 @@ export default function RealtimeMr({ apiBase, token }: RealtimeMrProps) {
 
         {/* Pagination Footer */}
         {totalItems > 0 && (
-          <div className="code-mr-hook-pagination">
+          <div className="code-page-pagination code-page-pagination--framed">
             <Pagination totalItems={totalItems} defaultPageSize={25} />
           </div>
         )}

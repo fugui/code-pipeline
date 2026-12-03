@@ -81,9 +81,9 @@ export const ManagedDashboard: React.FC<ManagedDashboardProps> = ({ apiBase, tok
   const gradeTotal = stats.compliance_grade_a + stats.compliance_grade_b + stats.compliance_grade_c + stats.compliance_grade_d
 
   return (
-    <div className="animate-fade-in code-mdash-page">
+    <div className="animate-fade-in code-page code-mdash-page">
       {/* 页头 */}
-      <div className="code-mdash-header">
+      <div className="code-page-header code-mdash-header">
         <div>
           <h2 className="code-mdash-title">
             <BarChart3 size={24} className="code-mdash-icon--primary" />
@@ -198,7 +198,7 @@ export const ManagedDashboard: React.FC<ManagedDashboardProps> = ({ apiBase, tok
       </div>
 
       {/* 底部：合规评分最低仓库 */}
-      <div className="glass-card code-mdash-bottom-section">
+      <div className="glass-card code-page-main-card code-mdash-bottom-section">
         <h3 className="code-mdash-section-title">
           <TrendingDown size={16} className="code-mdash-icon--danger" />
           合规评分最低仓库 Top5

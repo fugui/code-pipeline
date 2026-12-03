@@ -4,10 +4,6 @@
    ========================================================================== */
 
 .code-dashboard {
-  display: flex;
-  flex-direction: column;
-  flex: 1 0 auto;
-  min-height: 0;
   gap: 28px;
 }
 
@@ -131,10 +127,6 @@
 
 /* ── Recent Executions Card & Toolbar ── */
 .code-dashboard-table-card {
-  display: flex;
-  flex-direction: column;
-  flex: 1 0 auto;
-  min-width: 0;
   gap: 16px;
 }
 
@@ -144,7 +136,6 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 12px;
-  flex-shrink: 0;
 }
 
 .code-dashboard-toolbar-title {
@@ -270,13 +261,6 @@
 }
 
 /* ── Recent Executions Table ── */
-.code-dashboard-table-wrap {
-  flex: 1 0 auto;
-  overflow-x: auto;
-  border: 1px solid var(--color-border-subtle);
-  border-radius: var(--radius-md);
-}
-
 .code-dashboard-table {
   width: 100%;
   border-collapse: collapse;

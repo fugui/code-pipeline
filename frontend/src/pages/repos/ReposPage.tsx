@@ -229,8 +229,8 @@ export const ReposPage: React.FC<ReposProps> = ({
   }
 
   return (
-    <div className="animate-fade-in code-repos-page">
-      <div>
+    <div className="animate-fade-in code-page">
+      <div className="code-page-header">
         <h2 className="code-repos-title">流水线配置</h2>
         <p className="code-repos-subtitle">
           完整浏览全量代码仓，按部门、子系统、责任人过滤，并在线管理各仓库的流水线执行方案。
@@ -262,8 +262,8 @@ export const ReposPage: React.FC<ReposProps> = ({
         }}
       />
 
-      <div className="glass-card code-repos-table-card">
-        <div className="code-repos-table-wrap">
+      <div className="glass-card code-page-main-card code-repos-table-card">
+        <div className="code-table-wrap code-table-wrap--borderless">
           <table className="code-repos-table">
             <thead>
               <tr className="code-repos-thead-row">
@@ -321,7 +321,7 @@ export const ReposPage: React.FC<ReposProps> = ({
         </div>
 
         {result && result.total > 0 && (
-          <div className="code-repos-pagination">
+          <div className="code-page-pagination code-page-pagination--framed">
             <Pagination totalItems={result.total} defaultPageSize={PAGE_SIZE} />
           </div>
         )}

@@ -1,29 +1,10 @@
 /* ==========================================================================
    ManagedApprovals 页面样式 (BEM: .code-approvals-*)
-   复用 @code/common theme.css 语义变量，兼顾亮暗双主题
+   复用 @code/common 页面骨架与表单原语，兼顾亮暗双主题
    ========================================================================== */
-
-.code-approvals {
-  display: flex;
-  flex-direction: column;
-  flex: 1 0 auto;
-  min-height: 0;
-  gap: 20px;
-}
 
 .code-approvals-card {
   padding: 24px 28px;
-}
-
-.code-approvals-header-card {
-  flex-shrink: 0;
-}
-
-.code-approvals-main-card {
-  flex: 1 0 auto;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
 }
 
 /* ── Header Banner ── */
@@ -68,7 +49,6 @@
   margin-bottom: 20px;
   gap: 16px;
   flex-wrap: wrap;
-  flex-shrink: 0;
 }
 
 .code-approvals-filters {
@@ -116,18 +96,6 @@
 }
 
 /* ── Empty State ── */
-.code-approvals-empty {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  min-height: 280px;
-  padding: 48px 24px;
-  text-align: center;
-  color: var(--color-text-secondary);
-}
-
 .code-approvals-empty-icon {
   opacity: 0.4;
   margin-bottom: 10px;
@@ -139,20 +107,9 @@
 }
 
 /* ── Table ── */
-.code-approvals-table-wrap {
-  flex: 1 0 auto;
-  overflow-x: auto;
-  border: 1px solid var(--color-border-subtle);
-  border-radius: var(--radius-md);
-}
-
 .code-approvals-table {
   width: 100%;
   font-size: 14px;
-}
-
-.code-approvals-table thead th {
-  background: var(--color-bg-elevated);
 }
 
 .code-approvals-table th {
@@ -256,12 +213,6 @@
   align-items: center;
   gap: 6px;
   font-size: 13px;
-}
-
-.code-approvals-pagination {
-  flex-shrink: 0;
-  margin-top: auto;
-  padding-top: 16px;
 }
 
 /* ── Drawer Layout & Header ── */
@@ -822,43 +773,6 @@
   flex-shrink: 0;
 }
 
-.code-approvals-reviewer-cell {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.code-approvals-avatar {
-  width: 34px;
-  height: 34px;
-  border-radius: var(--radius-full);
-  background: var(--color-primary-subtle);
-  border: 1px solid var(--color-primary-border);
-  color: var(--color-primary);
-  font-size: 14px;
-  font-weight: 700;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.code-approvals-avatar--lg {
-  width: 40px;
-  height: 40px;
-  font-size: 16px;
-}
-
-.code-approvals-reviewer-meta {
-  min-width: 0;
-}
-
-.code-approvals-reviewer-name {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--color-text-primary);
-}
-
 .code-approvals-scope-cell {
   display: flex;
   align-items: center;
@@ -887,296 +801,9 @@
   padding: 22px 24px;
 }
 
-.code-approvals-reviewer-form {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-
-.code-approvals-form-section {
-  background: var(--color-bg-muted);
-  border: 1px solid var(--color-border-subtle);
-  border-radius: var(--radius-lg);
-  padding: 18px 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.code-approvals-section-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--color-text-primary);
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--color-border-subtle);
-}
-
-.code-approvals-section-icon {
-  color: var(--color-primary);
-  flex-shrink: 0;
-}
-
-.code-approvals-field-group {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.code-approvals-field-label {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--color-text-primary);
-}
-
-.code-approvals-required {
-  color: var(--color-danger);
-  margin-left: 2px;
-}
-
-.code-approvals-field-hint {
-  font-size: 12.5px;
-  line-height: 1.45;
-  color: var(--color-text-secondary);
-}
-
-.code-approvals-control {
-  width: 100%;
-  min-height: 42px;
-  padding: 10px 14px;
-  font-size: 14px;
-  line-height: 1.5;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--color-border-primary);
-  background: var(--color-bg-input);
-  color: var(--color-text-primary);
-}
-
-.code-approvals-control:focus {
-  border-color: var(--color-primary);
-  box-shadow: 0 0 0 3px var(--color-primary-subtle);
-}
-
-.code-approvals-member-select .code-member-select-input {
-  min-height: 42px;
-  padding: 10px 36px 10px 14px;
-  font-size: 14px;
-  border-radius: var(--radius-md);
-  border-color: var(--color-border-primary);
-}
-
-.code-approvals-member-select .code-member-select-input:focus {
-  border-color: var(--color-primary);
-  box-shadow: 0 0 0 3px var(--color-primary-subtle);
-}
-
-.code-approvals-member-select .code-member-select-dropdown {
-  z-index: var(--z-index-dropdown);
-}
-
-.code-approvals-member-select .code-member-select-item,
-.code-approvals-member-select .code-member-select-me-item {
-  padding: 10px 14px;
-  font-size: 14px;
-}
-
-.code-approvals-reviewer-identity {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 14px;
-  border-radius: var(--radius-md);
-  background: var(--color-bg-surface);
-  border: 1px solid var(--color-border-subtle);
-}
-
-.code-approvals-reviewer-identity-info {
-  flex: 1;
-  min-width: 0;
-}
-
-.code-approvals-reviewer-identity-name {
-  font-size: 15px;
-  font-weight: 700;
-  color: var(--color-text-primary);
-}
-
-/* ── 可视化单选卡片网格 ── */
-.code-approvals-option-grid {
-  display: grid;
-  gap: 10px;
-}
-
-.code-approvals-option-grid--3 {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-
-.code-approvals-option-grid--2 {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-@media (max-width: 520px) {
-  .code-approvals-option-grid--3,
-  .code-approvals-option-grid--2 {
-    grid-template-columns: 1fr;
-  }
-}
-
-.code-approvals-option-card {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 11px 13px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--color-border-primary);
-  background: var(--color-bg-surface);
-  cursor: pointer;
-  transition: var(--transition-fast);
-  user-select: none;
-}
-
-.code-approvals-option-card:hover {
-  border-color: var(--color-border-hover);
-  background: var(--color-bg-hover);
-}
-
-.code-approvals-option-card:focus-within {
-  outline: 2px solid var(--color-primary);
-  outline-offset: 2px;
-}
-
-.code-approvals-option-card--active,
-.code-approvals-option-card--active:hover {
-  border-color: var(--color-primary);
-  background: var(--color-primary-subtle);
-  box-shadow: 0 0 0 1px var(--color-primary-border);
-}
-
-.code-approvals-option-input {
-  position: absolute;
-  opacity: 0;
-  width: 1px;
-  height: 1px;
-  pointer-events: none;
-}
-
-.code-approvals-option-title {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--color-text-primary);
-  line-height: 1.35;
-}
-
-.code-approvals-option-card--active .code-approvals-option-title {
-  color: var(--color-primary);
-}
-
-.code-approvals-option-desc {
-  font-size: 12.5px;
-  color: var(--color-text-secondary);
-  line-height: 1.4;
-}
-
 .code-approvals-scope-picker {
   padding-top: 12px;
   border-top: 1px dashed var(--color-border-subtle);
-}
-
-/* ── 启用状态开关卡片 ── */
-.code-approvals-switch-card {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  padding: 12px 14px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--color-border-subtle);
-  background: var(--color-bg-surface);
-  cursor: pointer;
-  transition: var(--transition-fast);
-}
-
-.code-approvals-switch-card:hover {
-  border-color: var(--color-border-hover);
-}
-
-.code-approvals-switch-text {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.code-approvals-switch-title {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--color-text-primary);
-}
-
-.code-approvals-switch-desc {
-  font-size: 12.5px;
-  color: var(--color-text-secondary);
-  line-height: 1.4;
-}
-
-.code-approvals-switch {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-}
-
-.code-approvals-switch-input {
-  position: absolute;
-  opacity: 0;
-  width: 44px;
-  height: 24px;
-  margin: 0;
-  cursor: pointer;
-}
-
-.code-approvals-switch-track {
-  position: relative;
-  width: 44px;
-  height: 24px;
-  border-radius: var(--radius-full);
-  background: var(--color-border-hover);
-  transition: var(--transition-fast);
-}
-
-.code-approvals-switch-track::after {
-  content: '';
-  position: absolute;
-  top: 3px;
-  left: 3px;
-  width: 18px;
-  height: 18px;
-  border-radius: var(--radius-full);
-  background: var(--color-text-white);
-  box-shadow: var(--shadow-sm);
-  transition: var(--transition-fast);
-}
-
-.code-approvals-switch-input:checked + .code-approvals-switch-track {
-  background: var(--color-primary);
-}
-
-.code-approvals-switch-input:checked + .code-approvals-switch-track::after {
-  transform: translateX(20px);
-}
-
-.code-approvals-switch-input:focus-visible + .code-approvals-switch-track {
-  outline: 2px solid var(--color-primary);
-  outline-offset: 2px;
-}
-
-.code-approvals-drawer-footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-  width: 100%;
 }
 
 .code-approvals-drawer-btn {

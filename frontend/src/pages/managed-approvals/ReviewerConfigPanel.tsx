@@ -1,5 +1,14 @@
 import React, { useCallback, useEffect, useState } from 'react'
-import { Drawer, MemberSearchSelect, useConfirm, useToast } from '@code/common'
+import {
+  Drawer,
+  MemberSearchSelect,
+  RadioCardGroup,
+  Switch,
+  UserBadge,
+  useConfirm,
+  useToast,
+  type RadioCardOption,
+} from '@code/common'
 import { Edit3, FileText, Plus, RefreshCw, ShieldCheck, Trash2, UserCheck, UserX } from 'lucide-react'
 import type {
   ApprovalReviewer,
@@ -38,31 +47,22 @@ const SCOPE_TYPE_LABELS: Record<string, string> = {
   managed_group: '按被管代码组',
 }
 
-const APPROVAL_TYPE_OPTIONS: Array<{
-  value: 'all' | 'repo_create' | 'protected_branch'
-  title: string
-  desc: string
-}> = [
-  { value: 'all', title: '全部类型', desc: '新建仓 + 保护分支' },
-  { value: 'repo_create', title: '仅新建代码仓', desc: '新建仓库申请' },
-  { value: 'protected_branch', title: '仅保护分支', desc: '保护分支申请' },
+const APPROVAL_TYPE_OPTIONS: Array<
+  RadioCardOption<'all' | 'repo_create' | 'protected_branch'>
+> = [
+  { value: 'all', title: '全部类型', description: '新建仓 + 保护分支' },
+  { value: 'repo_create', title: '仅新建代码仓', description: '新建仓库申请' },
+  { value: 'protected_branch', title: '仅保护分支', description: '保护分支申请' },
 ]
 
-const SCOPE_TYPE_OPTIONS: Array<{
-  value: 'global' | 'product' | 'subsystem' | 'managed_group'
-  title: string
-  desc: string
-}> = [
-  { value: 'global', title: '全局范围', desc: '审核所有产品与代码组' },
-  { value: 'product', title: '按产品 / 系统', desc: '限定指定产品或系统' },
-  { value: 'subsystem', title: '按子系统', desc: '限定指定子系统维度' },
-  { value: 'managed_group', title: '按被管代码组', desc: '限定指定代码组范围' },
+const SCOPE_TYPE_OPTIONS: Array<
+  RadioCardOption<'global' | 'product' | 'subsystem' | 'managed_group'>
+> = [
+  { value: 'global', title: '全局范围', description: '审核所有产品与代码组' },
+  { value: 'product', title: '按产品 / 系统', description: '限定指定产品或系统' },
+  { value: 'subsystem', title: '按子系统', description: '限定指定子系统维度' },
+  { value: 'managed_group', title: '按被管代码组', description: '限定指定代码组范围' },
 ]
-
-function getUserInitial(name?: string, username?: string): string {
-  const raw = (name || username || '?').trim()
-  return raw ? raw.charAt(0).toUpperCase() : '?'
-}
 
 export const ReviewerConfigPanel: React.FC<ReviewerConfigPanelProps> = ({
   apiBase,
@@ -224,8 +224,8 @@ export const ReviewerConfigPanel: React.FC<ReviewerConfigPanelProps> = ({
   }
 
   return (
-    <div className="glass-card code-approvals-card code-approvals-main-card">
-      <div className="code-approvals-toolbar">
+    <div className="glass-card code-approvals-card code-page-main-card">
+      <div className="code-page-toolbar code-approvals-toolbar">
         <div className="code-approvals-reviewer-intro">
           <ShieldCheck size={17} className="code-approvals-reviewer-intro-icon" />
           <span>
@@ -244,12 +244,12 @@ export const ReviewerConfigPanel: React.FC<ReviewerConfigPanelProps> = ({
       </div>
 
       {reviewers.length === 0 ? (
-        <div className="code-approvals-empty">
+        <div className="code-page-state code-approvals-empty">
           <UserCheck size={34} className="code-approvals-empty-icon" />
           <p className="code-approvals-empty-text">暂无独立审核人员配置，请点击右上角「新增审核人」进行配置</p>
         </div>
       ) : (
-        <div className="code-approvals-table-wrap">
+        <div className="code-table-wrap">
           <table className="table code-approvals-table">
             <thead>
               <tr>
@@ -266,20 +266,13 @@ export const ReviewerConfigPanel: React.FC<ReviewerConfigPanelProps> = ({
               {reviewers.map(item => (
                 <tr key={item.id}>
                   <td>
-                    <div className="code-approvals-reviewer-cell">
-                      <span className="code-approvals-avatar" aria-hidden="true">
-                        {getUserInitial(item.user?.name, item.user?.username)}
-                      </span>
-                      <div className="code-approvals-reviewer-meta">
-                        <div className="code-approvals-reviewer-name">
-                          {item.user?.name || item.user?.username || `User #${item.user_id}`}
-                        </div>
-                        <div className="code-approvals-subtext">
-                          {item.user?.employee_id || item.user?.username || `ID: #${item.user_id}`}
-                          {item.user?.email ? ` · ${item.user.email}` : ''}
-                        </div>
-                      </div>
-                    </div>
+                    <UserBadge
+                      name={item.user?.name}
+                      username={item.user?.username}
+                      employeeId={item.user?.employee_id}
+                      email={item.user?.email}
+                      fallbackId={item.user_id}
+                    />
                   </td>
                   <td>
                     <span className="badge badge-info code-approvals-badge--inline">
@@ -344,7 +337,7 @@ export const ReviewerConfigPanel: React.FC<ReviewerConfigPanelProps> = ({
         title={editingItem ? '编辑审核人员配置' : '新增审核人员'}
         subtitle="配置独立于管理员角色的审核权限与生效作用域"
         footer={
-          <div className="code-approvals-drawer-footer">
+          <div className="code-drawer-footer-actions">
             <button
               type="button"
               onClick={() => setDrawerOpen(false)}
@@ -365,124 +358,89 @@ export const ReviewerConfigPanel: React.FC<ReviewerConfigPanelProps> = ({
         }
       >
         {drawerOpen && (
-          <form id="reviewer-config-form" onSubmit={handleSubmit} className="code-approvals-reviewer-form">
+          <form id="reviewer-config-form" onSubmit={handleSubmit} className="code-form">
             {/* 区块 1：审核人员账号 */}
-            <section className="code-approvals-form-section">
-              <div className="code-approvals-section-header">
-                <UserCheck size={16} className="code-approvals-section-icon" />
+            <section className="code-form-section">
+              <div className="code-form-section-header">
+                <UserCheck size={16} className="code-form-section-icon" />
                 <span>审核人员账号</span>
               </div>
 
               {!editingItem ? (
-                <div className="code-approvals-field-group">
-                  <label className="code-approvals-field-label">
-                    选择账号 <span className="code-approvals-required">*</span>
+                <div className="code-field">
+                  <label className="code-field-label">
+                    选择账号 <span className="code-field-required">*</span>
                   </label>
                   <MemberSearchSelect
+                    size="lg"
                     value={formUserID}
                     onChange={uid => setFormUserID(uid)}
                     fetchFn={authFetch}
                     searchEndpoint={resolveApiUrl('/users', apiBase)}
                     meEndpoint={resolveApiUrl('/me', apiBase)}
-                    className="code-approvals-member-select"
                   />
-                  <div className="code-approvals-field-hint">
+                  <div className="code-field-hint">
                     支持按姓名或工号输入过滤；所有账号均禁止审批本人发起的单据。
                   </div>
                 </div>
               ) : (
-                <div className="code-approvals-reviewer-identity">
-                  <span className="code-approvals-avatar code-approvals-avatar--lg" aria-hidden="true">
-                    {getUserInitial(editingItem.user?.name, editingItem.user?.username)}
-                  </span>
-                  <div className="code-approvals-reviewer-identity-info">
-                    <div className="code-approvals-reviewer-identity-name">
-                      {editingItem.user?.name || editingItem.user?.username || `User #${editingItem.user_id}`}
-                    </div>
-                    <div className="code-approvals-subtext">
-                      {editingItem.user?.employee_id || editingItem.user?.username || `ID: #${editingItem.user_id}`}
-                      {editingItem.user?.email ? ` · ${editingItem.user.email}` : ''}
-                    </div>
-                  </div>
-                  <span className="code-approvals-pill code-approvals-pill--muted">账号不可变更</span>
-                </div>
+                <UserBadge
+                  variant="card"
+                  size="lg"
+                  name={editingItem.user?.name}
+                  username={editingItem.user?.username}
+                  employeeId={editingItem.user?.employee_id}
+                  email={editingItem.user?.email}
+                  fallbackId={editingItem.user_id}
+                  extra={<span className="code-approvals-pill code-approvals-pill--muted">账号不可变更</span>}
+                />
               )}
             </section>
 
             {/* 区块 2：审批权限与作用域 */}
-            <section className="code-approvals-form-section">
-              <div className="code-approvals-section-header">
-                <ShieldCheck size={16} className="code-approvals-section-icon" />
+            <section className="code-form-section">
+              <div className="code-form-section-header">
+                <ShieldCheck size={16} className="code-form-section-icon" />
                 <span>审批权限与作用域</span>
               </div>
 
-              <div className="code-approvals-field-group">
-                <label className="code-approvals-field-label">
-                  可审批单据类型 <span className="code-approvals-required">*</span>
+              <div className="code-field">
+                <label className="code-field-label">
+                  可审批单据类型 <span className="code-field-required">*</span>
                 </label>
-                <div className="code-approvals-option-grid code-approvals-option-grid--3">
-                  {APPROVAL_TYPE_OPTIONS.map(opt => {
-                    const active = formApprovalType === opt.value
-                    return (
-                      <label
-                        key={opt.value}
-                        className={`code-approvals-option-card ${active ? 'code-approvals-option-card--active' : ''}`}
-                      >
-                        <input
-                          type="radio"
-                          name="approvalType"
-                          value={opt.value}
-                          checked={active}
-                          onChange={() => setFormApprovalType(opt.value)}
-                          className="code-approvals-option-input"
-                        />
-                        <span className="code-approvals-option-title">{opt.title}</span>
-                        <span className="code-approvals-option-desc">{opt.desc}</span>
-                      </label>
-                    )
-                  })}
-                </div>
+                <RadioCardGroup
+                  name="approvalType"
+                  columns={3}
+                  value={formApprovalType}
+                  onChange={setFormApprovalType}
+                  options={APPROVAL_TYPE_OPTIONS}
+                />
               </div>
 
-              <div className="code-approvals-field-group">
-                <label className="code-approvals-field-label">
-                  审核作用域粒度 <span className="code-approvals-required">*</span>
+              <div className="code-field">
+                <label className="code-field-label">
+                  审核作用域粒度 <span className="code-field-required">*</span>
                 </label>
-                <div className="code-approvals-option-grid code-approvals-option-grid--2">
-                  {SCOPE_TYPE_OPTIONS.map(opt => {
-                    const active = formScopeType === opt.value
-                    return (
-                      <label
-                        key={opt.value}
-                        className={`code-approvals-option-card ${active ? 'code-approvals-option-card--active' : ''}`}
-                      >
-                        <input
-                          type="radio"
-                          name="scopeType"
-                          value={opt.value}
-                          checked={active}
-                          onChange={() => {
-                            setFormScopeType(opt.value)
-                            setFormScopeID('')
-                          }}
-                          className="code-approvals-option-input"
-                        />
-                        <span className="code-approvals-option-title">{opt.title}</span>
-                        <span className="code-approvals-option-desc">{opt.desc}</span>
-                      </label>
-                    )
-                  })}
-                </div>
+                <RadioCardGroup
+                  name="scopeType"
+                  columns={2}
+                  value={formScopeType}
+                  onChange={val => {
+                    setFormScopeType(val)
+                    setFormScopeID('')
+                  }}
+                  options={SCOPE_TYPE_OPTIONS}
+                />
               </div>
 
               {formScopeType === 'product' && (
-                <div className="code-approvals-field-group code-approvals-scope-picker">
-                  <label className="code-approvals-field-label">
-                    选择所属产品 / 系统 <span className="code-approvals-required">*</span>
+                <div className="code-field code-approvals-scope-picker">
+                  <label className="code-field-label">
+                    选择所属产品 / 系统 <span className="code-field-required">*</span>
                   </label>
                   <select
                     required
-                    className="code-select code-approvals-control"
+                    className="code-select code-form-control"
                     value={formScopeID}
                     onChange={e => setFormScopeID(e.target.value ? Number(e.target.value) : '')}
                   >
@@ -497,13 +455,13 @@ export const ReviewerConfigPanel: React.FC<ReviewerConfigPanelProps> = ({
               )}
 
               {formScopeType === 'subsystem' && (
-                <div className="code-approvals-field-group code-approvals-scope-picker">
-                  <label className="code-approvals-field-label">
-                    选择所属子系统 <span className="code-approvals-required">*</span>
+                <div className="code-field code-approvals-scope-picker">
+                  <label className="code-field-label">
+                    选择所属子系统 <span className="code-field-required">*</span>
                   </label>
                   <select
                     required
-                    className="code-select code-approvals-control"
+                    className="code-select code-form-control"
                     value={formScopeID}
                     onChange={e => setFormScopeID(e.target.value ? Number(e.target.value) : '')}
                   >
@@ -518,13 +476,13 @@ export const ReviewerConfigPanel: React.FC<ReviewerConfigPanelProps> = ({
               )}
 
               {formScopeType === 'managed_group' && (
-                <div className="code-approvals-field-group code-approvals-scope-picker">
-                  <label className="code-approvals-field-label">
-                    选择被管代码组 <span className="code-approvals-required">*</span>
+                <div className="code-field code-approvals-scope-picker">
+                  <label className="code-field-label">
+                    选择被管代码组 <span className="code-field-required">*</span>
                   </label>
                   <select
                     required
-                    className="code-select code-approvals-control"
+                    className="code-select code-form-control"
                     value={formScopeID}
                     onChange={e => setFormScopeID(e.target.value ? Number(e.target.value) : '')}
                   >
@@ -540,40 +498,30 @@ export const ReviewerConfigPanel: React.FC<ReviewerConfigPanelProps> = ({
             </section>
 
             {/* 区块 3：备注与启用状态 */}
-            <section className="code-approvals-form-section">
-              <div className="code-approvals-section-header">
-                <FileText size={16} className="code-approvals-section-icon" />
+            <section className="code-form-section">
+              <div className="code-form-section-header">
+                <FileText size={16} className="code-form-section-icon" />
                 <span>备注与启用状态</span>
               </div>
 
-              <div className="code-approvals-field-group">
-                <label className="code-approvals-field-label">备注说明</label>
+              <div className="code-field">
+                <label className="code-field-label">备注说明</label>
                 <input
                   type="text"
-                  className="code-input code-approvals-control"
+                  className="code-input code-form-control"
                   placeholder="例如：架构评审委员会 / XX子系统架构师"
                   value={formRemark}
                   onChange={e => setFormRemark(e.target.value)}
                 />
               </div>
 
-              <label className="code-approvals-switch-card">
-                <div className="code-approvals-switch-text">
-                  <span className="code-approvals-switch-title">立即启用该审核规则</span>
-                  <span className="code-approvals-switch-desc">
-                    启用后立即具备对应作用域的审批权与待办提醒
-                  </span>
-                </div>
-                <span className="code-approvals-switch">
-                  <input
-                    type="checkbox"
-                    className="code-approvals-switch-input"
-                    checked={formIsActive}
-                    onChange={e => setFormIsActive(e.target.checked)}
-                  />
-                  <span className="code-approvals-switch-track" aria-hidden="true" />
-                </span>
-              </label>
+              <Switch
+                variant="card"
+                checked={formIsActive}
+                onChange={setFormIsActive}
+                label="立即启用该审核规则"
+                description="启用后立即具备对应作用域的审批权与待办提醒"
+              />
             </section>
           </form>
         )}

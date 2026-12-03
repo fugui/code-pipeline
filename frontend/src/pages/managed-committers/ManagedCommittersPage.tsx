@@ -261,8 +261,8 @@ export const ManagedCommittersPage: React.FC<ManagedCommittersProps> = ({
   }
 
   return (
-    <div className="code-committers-page">
-      <div className="glass-card code-committers-card">
+    <div className="code-page code-committers-page">
+      <div className="glass-card code-page-main-card code-committers-card">
         <div className="code-committers-tabs">
           <button
             type="button"

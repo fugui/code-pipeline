@@ -17,10 +17,6 @@
 }
 
 .code-mdash-page {
-  display: flex;
-  flex-direction: column;
-  flex: 1 0 auto;
-  min-height: 0;
   gap: 24px;
 }
 
@@ -29,7 +25,6 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  flex-shrink: 0;
 }
 
 .code-mdash-title {
@@ -328,13 +323,6 @@
 }
 
 /* ── 底部：合规评分最低仓库 Top5 ── */
-.code-mdash-bottom-section {
-  flex: 1 0 auto;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
 .code-mdash-bottom-section .code-mdash-empty {
   flex: 1;
   display: flex;

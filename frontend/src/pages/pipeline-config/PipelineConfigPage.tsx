@@ -466,9 +466,9 @@ export const PipelineConfigPage: React.FC<PipelineConfigProps> = ({
   const visibleGroups = groupedData.filter((g) => g.isVisible)
 
   return (
-    <div className="animate-fade-in code-pconfig-page">
+    <div className="animate-fade-in code-page">
       {/* 顶部标题与操作栏 */}
-      <div className="code-pconfig-header">
+      <div className="code-page-header code-pconfig-header">
         <div>
           <h2 className="code-pconfig-title">构建与流水线管理</h2>
           <p className="code-pconfig-subtitle">
@@ -567,7 +567,7 @@ export const PipelineConfigPage: React.FC<PipelineConfigProps> = ({
       </div>
 
       {/* 搜索与类型过滤工具栏 */}
-      <div className="glass-card code-pconfig-toolbar">
+      <div className="glass-card code-page-toolbar code-pconfig-toolbar">
         <div className="code-pconfig-toolbar-left">
           <div className="code-pconfig-search-wrap">
             <Search className="code-pconfig-search-icon" size={16} />
@@ -612,8 +612,8 @@ export const PipelineConfigPage: React.FC<PipelineConfigProps> = ({
       </div>
 
       {/* 主双层折叠表格 (Master-Detail Table) */}
-      <div className="glass-card code-pconfig-table-card">
-        <div className="code-pconfig-table-scroll">
+      <div className="glass-card code-page-main-card code-pconfig-table-card">
+        <div className="code-table-wrap code-table-wrap--borderless">
           <table className="code-pconfig-table">
             <thead>
               <tr className="code-pconfig-thead-row">

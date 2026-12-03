@@ -3,33 +3,10 @@
    对齐代码仓大盘双栏独立滚动布局与 @code/common 双模主题 Token
    ========================================================================== */
 
-.code-branch-health-layout {
-  display: flex;
-  flex-direction: row;
-  align-items: stretch;
-  gap: 16px;
-  height: calc(100vh - var(--pipeline-main-pad-y, 24px) * 2);
-  min-height: 0;
-  overflow: hidden;
-}
-
-.code-branch-health-layout--embedded {
-  height: calc(100vh - var(--portal-header-height, 80px) - var(--pipeline-main-pad-y, 24px) * 2);
-}
-
-.pipeline-app:has(.code-branch-health-layout) .code-branch-health-layout {
-  flex: 1;
-  height: 100%;
-}
-
 /* ── 左侧代码仓导航栏 ── */
 .code-branch-health-sidebar {
   width: 268px;
   padding: 16px;
-  flex-shrink: 0;
-  height: 100%;
-  min-height: 0;
-  overflow: hidden;
 }
 
 .code-branch-health-sidebar-header {
@@ -238,16 +215,6 @@
   display: flex;
   gap: 12px;
   font-variant-numeric: tabular-nums;
-}
-
-/* ── 右侧独立纵向滚动主栏 ── */
-.code-branch-health-main-col {
-  gap: 14px;
-  height: 100%;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  overscroll-behavior: contain;
 }
 
 /* ── 顶部标题卡 ── */

@@ -141,18 +141,18 @@ export const MergeGateLogsTab: React.FC<MergeGateLogsTabProps> = ({
       </div>
 
       {gateLogLoading ? (
-        <div className="code-committers-state">
+        <div className="code-page-state">
           <RefreshCw size={32} className="animate-spin code-committers-state-icon" />
           <p className="code-committers-state-text">加载中...</p>
         </div>
       ) : gateLogs.length === 0 ? (
-        <div className="code-committers-state">
+        <div className="code-page-state">
           <History size={32} className="code-committers-state-icon" />
           <p className="code-committers-state-text">暂无门禁日志</p>
         </div>
       ) : (
         <>
-          <div className="code-committers-table-wrap">
+          <div className="code-table-wrap">
             <table className="table code-committers-table">
               <thead>
                 <tr>
@@ -237,7 +237,7 @@ export const MergeGateLogsTab: React.FC<MergeGateLogsTabProps> = ({
           </div>
 
           {gateLogTotal > 0 && (
-            <div className="code-committers-pagination">
+            <div className="code-page-pagination">
               <Pagination
                 totalItems={gateLogTotal}
                 page={logPage}

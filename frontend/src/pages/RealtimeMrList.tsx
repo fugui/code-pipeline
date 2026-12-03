@@ -154,9 +154,9 @@ export default function RealtimeMrList({ apiBase, token }: RealtimeMrListProps) 
   const paginatedMRs = filteredMRs.slice((page - 1) * pageSize, page * pageSize);
 
   return (
-    <div className="code-mr-list-page">
+    <div className="code-page code-mr-list-page">
       {/* Header Info Panel */}
-      <div className="code-mr-list-header">
+      <div className="code-page-header code-mr-list-header">
         <div className="code-mr-list-header-main">
           <h2 className="code-mr-list-title">Merge Request 全览</h2>
           <p className="code-mr-list-subtitle">
@@ -166,7 +166,7 @@ export default function RealtimeMrList({ apiBase, token }: RealtimeMrListProps) 
       </div>
 
       {/* Stats & Filters Card */}
-      <div className="code-mr-list-toolbar">
+      <div className="code-page-toolbar code-mr-list-toolbar">
         <div className="code-mr-list-filters">
           {/* 仓库筛选 */}
           <div className="code-mr-list-filter-field code-mr-list-filter-field--repo">
@@ -236,14 +236,14 @@ export default function RealtimeMrList({ apiBase, token }: RealtimeMrListProps) 
       </div>
 
       {/* Table Card */}
-      <div className="card code-mr-list-table-card">
+      <div className="code-card code-page-main-card code-mr-list-table-card">
         {loading ? (
-          <div className="code-mr-list-loading">
+          <div className="code-page-state code-mr-list-loading">
             <div className="code-mr-list-spinner" />
             正在拉取三方 Git 平台最新 MR 数据，请稍候...
           </div>
         ) : (
-          <div className="code-mr-list-table-wrap">
+          <div className="code-table-wrap code-table-wrap--borderless">
             <table className="table">
               <thead>
                 <tr>
@@ -335,7 +335,7 @@ export default function RealtimeMrList({ apiBase, token }: RealtimeMrListProps) 
 
         {/* Pagination Footer */}
         {!loading && totalItems > 0 && (
-          <div className="code-mr-list-pagination">
+          <div className="code-page-pagination code-page-pagination--framed">
             <Pagination totalItems={totalItems} defaultPageSize={25} />
           </div>
         )}

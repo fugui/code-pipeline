@@ -28,6 +28,7 @@
   --radius: var(--radius-lg, 12px);
   --pipeline-main-pad-y: 24px;
   --pipeline-main-pad-x: 32px;
+  --code-main-pad-y: var(--pipeline-main-pad-y, 24px);
 }
 
 .pipeline-app {
@@ -48,14 +49,19 @@
   min-height: 100%;
 }
 
-.pipeline-app:has(.code-mrepo-layout, .code-branch-health-layout) {
+.pipeline-app:has(.code-mrepo-layout, .code-branch-health-layout, .code-split-layout) {
   height: 100vh;
   overflow: hidden;
 }
 
-.pipeline-app--embedded:has(.code-mrepo-layout, .code-branch-health-layout) {
+.pipeline-app--embedded:has(.code-mrepo-layout, .code-branch-health-layout, .code-split-layout) {
   height: 100%;
   overflow: hidden;
+}
+
+.pipeline-app:has(.code-split-layout) .code-split-layout {
+  flex: 1;
+  height: 100%;
 }
 
 .pipeline-app * {
@@ -396,8 +402,8 @@
   overflow-y: visible;
 }
 
-.pipeline-app:has(.code-mrepo-layout, .code-branch-health-layout) .code-pipeline-main,
-.pipeline-app--embedded:has(.code-mrepo-layout, .code-branch-health-layout) .code-pipeline-main {
+.pipeline-app:has(.code-mrepo-layout, .code-branch-health-layout, .code-split-layout) .code-pipeline-main,
+.pipeline-app--embedded:has(.code-mrepo-layout, .code-branch-health-layout, .code-split-layout) .code-pipeline-main {
   overflow: hidden;
 }
 

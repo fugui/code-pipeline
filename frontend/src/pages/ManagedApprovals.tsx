@@ -222,9 +222,9 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
   }
 
   return (
-    <div className="code-approvals">
+    <div className="code-page code-approvals">
       {/* Header Banner */}
-      <div className="glass-card code-approvals-card code-approvals-header-card">
+      <div className="glass-card code-page-header code-approvals-card">
         <div className="code-approvals-header-row">
           <div className="code-approvals-header">
             <div className="code-approvals-header-icon">
@@ -269,8 +269,8 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
           }}
         />
       ) : (
-        <div className="glass-card code-approvals-card code-approvals-main-card">
-          <div className="code-approvals-toolbar">
+        <div className="glass-card code-approvals-card code-page-main-card">
+          <div className="code-page-toolbar code-approvals-toolbar">
             <div className="code-approvals-filters">
               <div className="code-approvals-view-tabs">
                 {capabilities?.is_reviewer && (
@@ -338,13 +338,13 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
           </div>
 
           {approvals.length === 0 ? (
-            <div className="code-approvals-empty">
+            <div className="code-page-state code-approvals-empty">
               <FileText size={32} className="code-approvals-empty-icon" />
               <p className="code-approvals-empty-text">暂无相关审批单据记录</p>
             </div>
           ) : (
             <>
-              <div className="code-approvals-table-wrap">
+              <div className="code-table-wrap">
                 <table className="table code-approvals-table">
                   <thead>
                     <tr>
@@ -474,7 +474,7 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
               </div>
 
               {approvals.length > 0 && (
-                <div className="code-approvals-pagination">
+                <div className="code-page-pagination">
                   <Pagination totalItems={approvals.length} defaultPageSize={25} />
                 </div>
               )}

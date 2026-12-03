@@ -1,13 +1,5 @@
 /* 流水线配置（代码仓列表与执行方案）样式（严格复用 @code/common 双模主题 Token） */
 
-.code-repos-page {
-  display: flex;
-  flex-direction: column;
-  flex: 1 0 auto;
-  min-height: 0;
-  gap: 20px;
-}
-
 .code-repos-title {
   font-size: 24px;
   font-weight: 700;
@@ -105,16 +97,7 @@
 /* Main Table Card */
 .code-repos-table-card {
   padding: 0;
-  display: flex;
-  flex-direction: column;
-  flex: 1 0 auto;
-  min-width: 0;
   overflow: hidden;
-}
-
-.code-repos-table-wrap {
-  flex: 1 0 auto;
-  overflow-x: auto;
 }
 
 .code-repos-table {
@@ -162,13 +145,6 @@
   text-align: center;
   padding: 48px 0;
   color: var(--color-text-muted);
-}
-
-.code-repos-pagination {
-  flex-shrink: 0;
-  margin-top: auto;
-  padding: 12px 16px 16px;
-  border-top: 1px solid var(--color-border-subtle);
 }
 
 /* Repo Row */
