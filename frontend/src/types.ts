@@ -418,6 +418,74 @@ export interface ComplianceReportsListResponse {
   page_size: number
 }
 
+// 一键合格修复预览条目
+export interface RemediationPlanItem {
+  check_key: string
+  dimension: string
+  label: string
+  severity: string
+  remediation_type: RemediationType
+  risk_level: RiskLevel
+  default_selected: boolean
+  preflight_passed: boolean
+  preflight_warning?: string
+  before_value: string
+  target_value: string
+}
+
+// 一键合格 Dry-Run 计划
+export interface RemediationPlan {
+  repo_id: number
+  repo_name: string
+  baseline_id: number
+  plan_hash: string
+  can_apply: boolean
+  service_account_hint: string
+  items: RemediationPlanItem[]
+}
+
+// 一键合格下发请求体
+export interface ApplyRemediationRequest {
+  plan_hash: string
+  check_keys: string[]
+  acknowledge_blocking: boolean
+}
+
+// 单项修复/回滚执行结果
+export interface RemediationItemResult {
+  check_key: string
+  label: string
+  status: 'success' | 'failed' | 'skipped'
+  before_value: string
+  target_value: string
+  error_code?: string
+  error_reason?: string
+}
+
+// 合规修复与回滚审计流水记录
+export interface ComplianceRemediationLog {
+  id: number
+  managed_repository_id: number
+  action_type: 'apply' | 'rollback' | 'init_on_create'
+  rollback_from_id?: number | null
+  operator_id: number
+  operator_name: string
+  status: 'running' | 'success' | 'partial_failed' | 'failed'
+  selected_keys: string[]
+  item_results: RemediationItemResult[]
+  report_id_after?: number | null
+  created_at: string
+  finished_at?: string | null
+}
+
+// 修复或回滚执行返回
+export interface RemediationExecutionResponse {
+  remediation_log?: ComplianceRemediationLog
+  log?: ComplianceRemediationLog
+  report?: RepoComplianceReport
+  service_account_hint?: string
+}
+
 // 管控 Dashboard 统计数据
 export interface ManagedDashboardStats {
   total_repos: number

@@ -315,3 +315,101 @@
   align-items: center;
   gap: 12px;
 }
+
+.code-mrepo-comp-empty-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* ── 修复与回滚历史流水折叠区 ── */
+.code-mrepo-comp-logs-card {
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.code-mrepo-comp-logs-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  background: var(--color-bg-muted);
+  border: none;
+  border-bottom: 1px solid var(--color-border-subtle);
+  color: var(--color-text-primary);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.code-mrepo-comp-logs-toggle-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.code-mrepo-comp-logs-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.code-mrepo-comp-log-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.code-mrepo-comp-log-entry:last-child {
+  border-bottom: none;
+}
+
+.code-mrepo-comp-log-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.code-mrepo-comp-log-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.code-mrepo-comp-log-items {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  background: var(--color-bg-muted);
+  border-radius: var(--radius-xs);
+  font-size: 11px;
+}
+
+.code-mrepo-comp-log-item-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.code-mrepo-comp-log-item-name {
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+
+.code-mrepo-comp-log-item-err {
+  color: var(--color-danger);
+}

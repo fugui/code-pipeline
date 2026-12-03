@@ -188,18 +188,18 @@ flowchart LR
 
 ### M6：前端 — 「一键合格」Diff 预览弹窗、Pre-flight 警示与快照回滚
 
-- [ ] **M6.1 API 与类型接入**
+- [x] **M6.1 API 与类型接入**
   - **目标文件**：`frontend/src/api/compliance.ts`、`frontend/src/types.ts`
   - **核心改动**：接入 `planRemediation`、`applyRemediation`、`rollbackRemediation`、`getRemediationLogs`。
 
-- [ ] **M6.2 `ComplianceRemediationModal` 交互组件**
+- [x] **M6.2 `ComplianceRemediationModal` 交互组件**
   - **目标文件**：`frontend/src/pages/managed-repos/components/ComplianceRemediationModal.tsx`（新增）、`ComplianceRemediationModal.css`（新增）
   - **核心改动**：
     - 基于 `@code/common` `<Modal>` 实现（严禁手写遮罩与硬编码 `z-index >= 1000`）；
     - 分三组展示：低风险 `safe`（默认勾选 + Diff 明细）、阻断类 `blocking`（Pre-flight 预检结果，未通过置灰提示原因，通过需显式确认）、`guided/manual` 指引；
     - 执行后直接刷新报告展示得分变化，对 `CH.00401008` 突出展示服务账号加权提示。
 
-- [ ] **M6.3 抽屉集成修复流水与快照回滚**
+- [x] **M6.3 抽屉集成修复流水与快照回滚**
   - **目标文件**：`frontend/src/pages/managed-repos/components/DrawerComplianceTab.tsx`
   - **核心改动**：Owner/Admin 展示「一键合格」主按钮与单项引导按钮；底部修复流水支持查看逐项结果与二次确认「基于快照回滚」。
   - **Red 用例与 M6 Gate**：前端单测全绿，`make test`、`make lint`、`make build` 全绿并提交推送 Phase 2。

@@ -2,6 +2,9 @@ import type {
   ComplianceAuditJob,
   ComplianceCheckResult,
   ComplianceCheckStatus,
+  ComplianceRemediationLog,
+  RemediationItemResult,
+  RemediationPlanItem,
   RepoComplianceReport,
 } from '../types.ts';
 
@@ -249,4 +252,93 @@ export function getComplianceGradeTone(grade?: string): 'a' | 'b' | 'c' | 'd' | 
     default:
       return 'unknown';
   }
+}
+
+export interface GroupedRemediationPlanItems {
+  safeAuto: RemediationPlanItem[];
+  blockingAuto: RemediationPlanItem[];
+  guidedOrManual: RemediationPlanItem[];
+}
+
+/**
+ * 将一键合格预览条目分为「低风险自动项」「阻断类强门禁」「人工/引导项」三组。
+ */
+export function groupRemediationPlanItems(
+  items: RemediationPlanItem[] | null | undefined,
+): GroupedRemediationPlanItems {
+  const safeAuto: RemediationPlanItem[] = [];
+  const blockingAuto: RemediationPlanItem[] = [];
+  const guidedOrManual: RemediationPlanItem[] = [];
+  if (!Array.isArray(items)) {
+    return { safeAuto, blockingAuto, guidedOrManual };
+  }
+  for (const item of items) {
+    if (item.remediation_type !== 'auto') {
+      guidedOrManual.push(item);
+    } else if (item.risk_level === 'blocking') {
+      blockingAuto.push(item);
+    } else {
+      safeAuto.push(item);
+    }
+  }
+  return { safeAuto, blockingAuto, guidedOrManual };
+}
+
+/**
+ * 依据 D-1 规则计算默认勾选的 check_key 列表（仅 auto + safe/default_selected + preflight 通过）。
+ */
+export function getDefaultSelectedRemediationKeys(
+  items: RemediationPlanItem[] | null | undefined,
+): string[] {
+  if (!Array.isArray(items)) {
+    return [];
+  }
+  return items
+    .filter((it) => it.remediation_type === 'auto' && it.default_selected && it.preflight_passed)
+    .map((it) => it.check_key);
+}
+
+/**
+ * 判断已勾选的 check_key 中是否包含任意阻断类强门禁。
+ */
+export function hasSelectedBlockingKey(
+  items: RemediationPlanItem[] | null | undefined,
+  selectedKeys: string[],
+): boolean {
+  if (!Array.isArray(items) || selectedKeys.length === 0) {
+    return false;
+  }
+  const selectedSet = new Set(selectedKeys);
+  return items.some((it) => selectedSet.has(it.check_key) && it.risk_level === 'blocking');
+}
+
+/**
+ * 识别逐项修复结果中是否存在 CodeHub 403 CH.00401008 无写权限错误。
+ */
+export function hasPermissionDeniedResult(
+  results: RemediationItemResult[] | null | undefined,
+): boolean {
+  if (!Array.isArray(results)) {
+    return false;
+  }
+  return results.some(
+    (r) =>
+      r.error_code === 'CH.00401008' ||
+      (typeof r.error_reason === 'string' && r.error_reason.includes('CH.00401008')),
+  );
+}
+
+/**
+ * 判断修复流水记录是否允许执行基于快照回滚。
+ */
+export function canRollbackRemediationLog(
+  log: ComplianceRemediationLog | null | undefined,
+): boolean {
+  if (!log) {
+    return false;
+  }
+  if (log.action_type === 'rollback' || log.status === 'running') {
+    return false;
+  }
+  return Array.isArray(log.selected_keys) && log.selected_keys.length > 0;
 }

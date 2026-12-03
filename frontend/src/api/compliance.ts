@@ -1,9 +1,13 @@
 import type {
+  ApplyRemediationRequest,
   ComplianceAuditJob,
   ComplianceBaseline,
+  ComplianceRemediationLog,
   ComplianceReportsListResponse,
   ComplianceRule,
   MessageResponse,
+  RemediationExecutionResponse,
+  RemediationPlan,
   RepoComplianceReport,
 } from '../types';
 import { buildQueryString, request } from './client';
@@ -92,6 +96,53 @@ export function getRepoComplianceHistory(
 ): Promise<RepoComplianceReport[]> {
   const qs = buildQueryString({ days });
   return request<RepoComplianceReport[]>(`/managed-repos/${repoId}/compliance/history${qs}`, {
+    ...ctx,
+  });
+}
+
+export function planRepoRemediation(
+  repoId: number,
+  ctx?: ApiContext,
+): Promise<RemediationPlan> {
+  return request<RemediationPlan>(`/managed-repos/${repoId}/compliance/remediate/plan`, {
+    method: 'POST',
+    ...ctx,
+  });
+}
+
+export function applyRepoRemediation(
+  repoId: number,
+  payload: ApplyRemediationRequest,
+  ctx?: ApiContext,
+): Promise<RemediationExecutionResponse> {
+  return request<RemediationExecutionResponse>(`/managed-repos/${repoId}/compliance/remediate/apply`, {
+    method: 'POST',
+    body: payload,
+    ...ctx,
+  });
+}
+
+export function rollbackRepoRemediation(
+  repoId: number,
+  logId: number,
+  ctx?: ApiContext,
+): Promise<RemediationExecutionResponse> {
+  return request<RemediationExecutionResponse>(
+    `/managed-repos/${repoId}/compliance/remediate/${logId}/rollback`,
+    {
+      method: 'POST',
+      ...ctx,
+    },
+  );
+}
+
+export function getRepoRemediationLogs(
+  repoId: number,
+  limit = 30,
+  ctx?: ApiContext,
+): Promise<ComplianceRemediationLog[]> {
+  const qs = buildQueryString({ limit });
+  return request<ComplianceRemediationLog[]>(`/managed-repos/${repoId}/compliance/remediate/logs${qs}`, {
     ...ctx,
   });
 }

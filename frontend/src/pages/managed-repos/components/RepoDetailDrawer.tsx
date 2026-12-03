@@ -2,7 +2,7 @@ import React from 'react'
 import { Drawer } from '@code/common'
 import { ExternalLink, GitBranch, Link2, Shield, Users, X } from 'lucide-react'
 import type { ManagedDrawerTab, ManagedRepoLinkageItem } from '../../../utils/managedRepoLinkage'
-import type { RepoComplianceReport } from '../../../types'
+import type { ComplianceRemediationLog, RepoComplianceReport } from '../../../types'
 import type {
   AclRecord,
   ArchElementOption,
@@ -30,8 +30,10 @@ export interface RepoDetailDrawerProps {
   canManageArch: boolean
   complianceReport: RepoComplianceReport | null
   complianceHistory: RepoComplianceReport[]
+  remediationLogs: ComplianceRemediationLog[]
   isLoadingCompliance: boolean
   isAuditingCompliance: boolean
+  rollingBackLogId: number | null
   busyActionRepoId: number | null
   archElements: ArchElementOption[]
   archBindMode: 'existing' | 'create'
@@ -51,6 +53,8 @@ export interface RepoDetailDrawerProps {
   onOpenCreateBranch: () => void
   onTriggerAudit: (repoId: number) => void
   onTriggerComplianceAudit: (repoId: number) => void
+  onOpenRemediationModal: (repoId: number) => void
+  onRollbackRemediation: (repoId: number, log: ComplianceRemediationLog) => void
   onNotifyOwner: (repoId: number, branchName: string, author: string) => void
   onOpenAddAcl: () => void
   onNavigateBenchRepo: (benchRepoId: number) => void
@@ -86,8 +90,10 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
   canManageArch,
   complianceReport,
   complianceHistory,
+  remediationLogs,
   isLoadingCompliance,
   isAuditingCompliance,
+  rollingBackLogId,
   busyActionRepoId,
   archElements,
   archBindMode,
@@ -107,6 +113,8 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
   onOpenCreateBranch,
   onTriggerAudit,
   onTriggerComplianceAudit,
+  onOpenRemediationModal,
+  onRollbackRemediation,
   onNotifyOwner,
   onOpenAddAcl,
   onNavigateBenchRepo,
@@ -283,12 +291,16 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
               activeRepo={activeRepo}
               report={complianceReport}
               history={complianceHistory}
+              remediationLogs={remediationLogs}
               isLoading={isLoadingCompliance}
               isAuditing={isAuditingCompliance}
+              rollingBackLogId={rollingBackLogId}
               canOperate={
                 isAdmin || (!!currentUserId && activeRepo.owner_id > 0 && activeRepo.owner_id === currentUserId)
               }
               onTriggerComplianceAudit={onTriggerComplianceAudit}
+              onOpenRemediationModal={onOpenRemediationModal}
+              onRollbackRemediation={onRollbackRemediation}
               onOpenEditDrawer={onOpenEditDrawer}
               onSwitchTab={onTabChange}
             />

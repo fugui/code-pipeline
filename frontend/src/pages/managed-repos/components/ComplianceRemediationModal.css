@@ -1,0 +1,271 @@
+/* ==========================================================================
+   ComplianceRemediationModal 一键合格 Diff 预览弹窗样式 (BEM: .code-mrepo-rem-*)
+   严格使用 @code/common theme.css 语义 Token，零硬编码色值，零固定定位与 z-index
+   ========================================================================== */
+
+.code-mrepo-rem-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.code-mrepo-rem-loading,
+.code-mrepo-rem-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 160px;
+  padding: 24px;
+  background: var(--color-bg-muted);
+  border: 1px dashed var(--color-border-primary);
+  border-radius: var(--radius-md);
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  text-align: center;
+}
+
+.code-mrepo-rem-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.code-mrepo-rem-banner--info {
+  background: var(--color-info-subtle);
+  border: 1px solid var(--color-info-border);
+  color: var(--color-text-primary);
+}
+
+.code-mrepo-rem-banner--warning {
+  background: var(--color-warning-subtle);
+  border: 1px solid var(--color-warning-border);
+  color: var(--color-text-primary);
+}
+
+.code-mrepo-rem-banner--danger {
+  background: var(--color-danger-subtle);
+  border: 1px solid var(--color-danger-border);
+  color: var(--color-text-primary);
+}
+
+.code-mrepo-rem-banner--success {
+  background: var(--color-success-subtle);
+  border: 1px solid var(--color-success-border);
+  color: var(--color-text-primary);
+}
+
+.code-mrepo-rem-banner-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.code-mrepo-rem-section {
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-surface);
+  overflow: hidden;
+}
+
+.code-mrepo-rem-section-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--color-bg-muted);
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.code-mrepo-rem-section-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+.code-mrepo-rem-section-hint {
+  font-size: 11px;
+  color: var(--color-text-secondary);
+}
+
+.code-mrepo-rem-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.code-mrepo-rem-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--color-border-subtle);
+  transition: background 0.15s ease;
+}
+
+.code-mrepo-rem-row:last-child {
+  border-bottom: none;
+}
+
+.code-mrepo-rem-row:hover {
+  background: var(--color-bg-hover);
+}
+
+.code-mrepo-rem-row--disabled {
+  background: var(--color-bg-muted);
+  opacity: 0.78;
+}
+
+.code-mrepo-rem-check-label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.code-mrepo-rem-row--disabled .code-mrepo-rem-check-label {
+  cursor: not-allowed;
+}
+
+.code-mrepo-rem-checkbox {
+  margin-top: 3px;
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  accent-color: var(--color-primary);
+}
+
+.code-mrepo-rem-item-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.code-mrepo-rem-item-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.code-mrepo-rem-item-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.code-mrepo-rem-item-key {
+  font-size: 11px;
+  font-family: var(--font-family-mono);
+  color: var(--color-text-muted);
+}
+
+.code-mrepo-rem-diff {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  margin-top: 2px;
+}
+
+.code-mrepo-rem-val {
+  padding: 2px 7px;
+  border-radius: var(--radius-xs);
+  font-family: var(--font-family-mono);
+  font-size: 11px;
+  word-break: break-all;
+}
+
+.code-mrepo-rem-val--before {
+  background: var(--color-danger-subtle);
+  color: var(--color-danger);
+  border: 1px solid var(--color-danger-border);
+}
+
+.code-mrepo-rem-val--target {
+  background: var(--color-success-subtle);
+  color: var(--color-success);
+  border: 1px solid var(--color-success-border);
+}
+
+.code-mrepo-rem-arrow {
+  color: var(--color-text-muted);
+  flex-shrink: 0;
+}
+
+.code-mrepo-rem-warning-text {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--color-warning);
+  margin-top: 3px;
+}
+
+.code-mrepo-rem-confirm-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  background: var(--color-warning-subtle);
+  border: 1px solid var(--color-warning-border);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  cursor: pointer;
+}
+
+.code-mrepo-rem-result-summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--radius-md);
+}
+
+.code-mrepo-rem-result-score {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+.code-mrepo-rem-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  flex-wrap: wrap;
+}
+
+.code-mrepo-rem-footer-meta {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.code-mrepo-rem-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}

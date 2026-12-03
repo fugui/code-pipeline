@@ -2,8 +2,13 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   COMPLIANCE_DIMENSION_ORDER,
+  canRollbackRemediationLog,
   computeAuditJobProgress,
+  getDefaultSelectedRemediationKeys,
   groupChecksByDimension,
+  groupRemediationPlanItems,
+  hasPermissionDeniedResult,
+  hasSelectedBlockingKey,
   matchesComplianceFilter,
   normalizeCheckStatus,
   summarizeComplianceReport,
@@ -11,6 +16,8 @@ import {
 import type {
   ComplianceAuditJob,
   ComplianceCheckResult,
+  ComplianceRemediationLog,
+  RemediationPlanItem,
   RepoComplianceReport,
 } from '../types.ts';
 
@@ -221,5 +228,101 @@ describe('computeAuditJobProgress', () => {
     const progDone = computeAuditJobProgress(completed);
     assert.equal(progDone.percent, 100);
     assert.equal(progDone.isTerminal, true);
+  });
+});
+
+describe('remediation helpers (M6)', () => {
+  const planItems: RemediationPlanItem[] = [
+    {
+      check_key: 'disable_merge_by_self',
+      dimension: 'mr_review_security',
+      label: '禁止自合',
+      severity: 'critical',
+      remediation_type: 'auto',
+      risk_level: 'safe',
+      default_selected: true,
+      preflight_passed: true,
+      before_value: 'false',
+      target_value: 'true',
+    },
+    {
+      check_key: 'default_branch_protected',
+      dimension: 'branch_protection',
+      label: '默认分支保护',
+      severity: 'critical',
+      remediation_type: 'auto',
+      risk_level: 'safe',
+      default_selected: false,
+      preflight_passed: false,
+      preflight_warning: '空仓尚无分支',
+      before_value: '未保护',
+      target_value: '保护 main',
+    },
+    {
+      check_key: 'pipeline_succeed_required',
+      dimension: 'quality_gate',
+      label: '流水线成功合入',
+      severity: 'critical',
+      remediation_type: 'auto',
+      risk_level: 'blocking',
+      default_selected: false,
+      preflight_passed: true,
+      before_value: 'false',
+      target_value: 'true',
+    },
+    {
+      check_key: 'has_owner',
+      dimension: 'ownership',
+      label: '有明确负责人',
+      severity: 'critical',
+      remediation_type: 'guided',
+      risk_level: 'safe',
+      default_selected: false,
+      preflight_passed: true,
+      before_value: '0',
+      target_value: '>0',
+    },
+  ];
+
+  it('按 safe / blocking / guidedOrManual 正确分组并计算 D-1 默认勾选', () => {
+    const grouped = groupRemediationPlanItems(planItems);
+    assert.equal(grouped.safeAuto.length, 2);
+    assert.equal(grouped.blockingAuto.length, 1);
+    assert.equal(grouped.guidedOrManual.length, 1);
+
+    assert.deepEqual(getDefaultSelectedRemediationKeys(planItems), ['disable_merge_by_self']);
+    assert.equal(hasSelectedBlockingKey(planItems, ['disable_merge_by_self']), false);
+    assert.equal(hasSelectedBlockingKey(planItems, ['disable_merge_by_self', 'pipeline_succeed_required']), true);
+  });
+
+  it('精准识别 CH.00401008 与可回滚流水条件', () => {
+    assert.equal(
+      hasPermissionDeniedResult([
+        { check_key: 'disable_merge_by_self', label: '禁止自合', status: 'failed', before_value: 'false', target_value: 'true', error_code: 'CH.00401008' },
+      ]),
+      true,
+    );
+    assert.equal(
+      hasPermissionDeniedResult([
+        { check_key: 'disable_merge_by_self', label: '禁止自合', status: 'success', before_value: 'false', target_value: 'true' },
+      ]),
+      false,
+    );
+
+    const applyLog: ComplianceRemediationLog = {
+      id: 10,
+      managed_repository_id: 101,
+      action_type: 'apply',
+      operator_id: 1,
+      operator_name: 'alice',
+      status: 'success',
+      selected_keys: ['disable_merge_by_self'],
+      item_results: [],
+      created_at: '2026-12-03T10:00:00Z',
+    };
+    assert.equal(canRollbackRemediationLog(applyLog), true);
+    assert.equal(canRollbackRemediationLog({ ...applyLog, action_type: 'rollback' }), false);
+    assert.equal(canRollbackRemediationLog({ ...applyLog, status: 'running' }), false);
+    assert.equal(canRollbackRemediationLog({ ...applyLog, selected_keys: [] }), false);
   });
 });

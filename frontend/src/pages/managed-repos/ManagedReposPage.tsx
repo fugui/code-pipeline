@@ -18,6 +18,7 @@ import { CreateRepoModal } from './components/CreateRepoModal'
 import { EditRepoModal } from './components/EditRepoModal'
 import { BatchEditModal } from './components/BatchEditModal'
 import { AclModal, CreateBranchModal, UnmergedCleanupModal } from './components/AclModal'
+import { ComplianceRemediationModal } from './components/ComplianceRemediationModal'
 import './ManagedRepos.css'
 
 export const ManagedReposPage: React.FC<ManagedReposProps> = ({
@@ -361,8 +362,10 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         canManageArch={canManageArch}
         complianceReport={actions.complianceReport}
         complianceHistory={actions.complianceHistory}
+        remediationLogs={actions.remediationLogs}
         isLoadingCompliance={actions.isLoadingCompliance}
         isAuditingCompliance={actions.isAuditingCompliance}
+        rollingBackLogId={actions.rollingBackLogId}
         busyActionRepoId={actions.busyActionRepoId}
         archElements={data.archElements}
         archBindMode={actions.archBindMode}
@@ -387,6 +390,8 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         onOpenCreateBranch={() => actions.setShowBranchModal(true)}
         onTriggerAudit={actions.handleTriggerAudit}
         onTriggerComplianceAudit={actions.handleTriggerComplianceAudit}
+        onOpenRemediationModal={actions.handleOpenRemediationModal}
+        onRollbackRemediation={actions.handleRollbackRemediation}
         onNotifyOwner={actions.handleNotifyOwner}
         onOpenAddAcl={() => actions.setShowAddAclModal(true)}
         onNavigateBenchRepo={handleNavigateBenchRepo}
@@ -525,6 +530,27 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         }}
         onConfirmInputChange={actions.setUnmergedCleanupConfirmInput}
         onConfirm={actions.handleConfirmUnmergedCleanup}
+      />
+
+      <ComplianceRemediationModal
+        open={actions.remediationModalOpen}
+        activeRepo={actions.activeRepo}
+        currentReport={actions.complianceReport}
+        plan={actions.remediationPlan}
+        executionResult={actions.remediationResult}
+        isLoadingPlan={actions.isLoadingRemediationPlan}
+        isApplying={actions.isApplyingRemediation}
+        onClose={actions.handleCloseRemediationModal}
+        onRefreshPlan={actions.handleOpenRemediationModal}
+        onApply={actions.handleApplyRemediation}
+        onOpenEditDrawer={(repo) => {
+          actions.handleCloseRemediationModal()
+          actions.openEditDrawer(repo)
+        }}
+        onSwitchDrawerTab={(tab) => {
+          actions.handleCloseRemediationModal()
+          actions.handleDrawerTabChange(tab)
+        }}
       />
     </div>
   )

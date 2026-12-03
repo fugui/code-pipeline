@@ -6,8 +6,12 @@ import {
   type RepoCreateDraft,
 } from '../../../utils/approvalHelpers'
 import type {
+  ApplyRemediationRequest,
   ApprovalArchBindingItem,
   ArchTreeNodeOption,
+  ComplianceRemediationLog,
+  RemediationExecutionResponse,
+  RemediationPlan,
   RepoComplianceReport,
 } from '../../../types'
 import {
@@ -19,6 +23,7 @@ import {
   type ManagedRepoLinkageItem,
 } from '../../../utils/managedRepoLinkage'
 import {
+  applyRepoRemediation,
   batchUpdateManagedRepos,
   cleanupManagedRepoBranches,
   createArchElement,
@@ -30,11 +35,14 @@ import {
   getManagedRepoBranchesAudit,
   getRepoComplianceHistory,
   getRepoComplianceReport,
+  getRepoRemediationLogs,
   grantManagedAcl,
   notifyManagedRepoBranchOwner,
   offboardManagedReposFromBench,
   onboardManagedReposToBench,
+  planRepoRemediation,
   retryManagedRepoSync,
+  rollbackRepoRemediation,
   syncManagedGroup,
   toggleManagedGroupHide,
   toggleManagedRepoArchive,
@@ -142,8 +150,15 @@ export function useManagedRepoActions({
   const [activeTab, setActiveTab] = useState<ManagedDrawerTab>('branches')
   const [complianceReport, setComplianceReport] = useState<RepoComplianceReport | null>(null)
   const [complianceHistory, setComplianceHistory] = useState<RepoComplianceReport[]>([])
+  const [remediationLogs, setRemediationLogs] = useState<ComplianceRemediationLog[]>([])
   const [isLoadingCompliance, setIsLoadingCompliance] = useState(false)
   const [isAuditingCompliance, setIsAuditingCompliance] = useState(false)
+  const [remediationModalOpen, setRemediationModalOpen] = useState(false)
+  const [remediationPlan, setRemediationPlan] = useState<RemediationPlan | null>(null)
+  const [remediationResult, setRemediationResult] = useState<RemediationExecutionResponse | null>(null)
+  const [isLoadingRemediationPlan, setIsLoadingRemediationPlan] = useState(false)
+  const [isApplyingRemediation, setIsApplyingRemediation] = useState(false)
+  const [rollingBackLogId, setRollingBackLogId] = useState<number | null>(null)
 
   // 批量选择与操作忙碌态
   const [selectedRepoIds, setSelectedRepoIds] = useState<number[]>([])
@@ -305,9 +320,10 @@ export function useManagedRepoActions({
     async (repoId: number) => {
       setIsLoadingCompliance(true)
       try {
-        const [repResult, histResult] = await Promise.allSettled([
+        const [repResult, histResult, logsResult] = await Promise.allSettled([
           getRepoComplianceReport(repoId, { apiBase, token }),
           getRepoComplianceHistory(repoId, 90, { apiBase, token }),
+          getRepoRemediationLogs(repoId, 30, { apiBase, token }),
         ])
         if (repResult.status === 'fulfilled') {
           setComplianceReport(repResult.value)
@@ -318,6 +334,11 @@ export function useManagedRepoActions({
           setComplianceHistory(Array.isArray(histResult.value) ? histResult.value : [])
         } else {
           setComplianceHistory([])
+        }
+        if (logsResult.status === 'fulfilled') {
+          setRemediationLogs(Array.isArray(logsResult.value) ? logsResult.value : [])
+        } else {
+          setRemediationLogs([])
         }
       } finally {
         setIsLoadingCompliance(false)
@@ -331,6 +352,7 @@ export function useManagedRepoActions({
       setActiveRepo(repo)
       setComplianceReport(null)
       setComplianceHistory([])
+      setRemediationLogs([])
       fetchBranchAudits(repo.id)
       handleOpenAclManager('repository', repo.id)
       setActiveTab(targetTab)
@@ -380,10 +402,108 @@ export function useManagedRepoActions({
     [apiBase, token, onComplianceReportUpdated, showToast],
   )
 
+  const handleOpenRemediationModal = useCallback(
+    async (repoId: number) => {
+      setRemediationModalOpen(true)
+      setRemediationPlan(null)
+      setRemediationResult(null)
+      setIsLoadingRemediationPlan(true)
+      try {
+        const plan = await planRepoRemediation(repoId, { apiBase, token })
+        setRemediationPlan(plan)
+      } catch (err) {
+        showToast('error', `获取一键合格修复方案失败: ${getErrorMessage(err, '预览请求失败')}`)
+        setRemediationModalOpen(false)
+      } finally {
+        setIsLoadingRemediationPlan(false)
+      }
+    },
+    [apiBase, token, showToast],
+  )
+
+  const handleCloseRemediationModal = useCallback(() => {
+    setRemediationModalOpen(false)
+    setRemediationPlan(null)
+    setRemediationResult(null)
+  }, [])
+
+  const handleApplyRemediation = useCallback(
+    async (repoId: number, payload: ApplyRemediationRequest) => {
+      setIsApplyingRemediation(true)
+      try {
+        const res = await applyRepoRemediation(repoId, payload, { apiBase, token })
+        setRemediationResult(res)
+        if (res.report) {
+          setComplianceReport(res.report)
+          onComplianceReportUpdated?.(res.report)
+        }
+        const execLog = res.remediation_log || res.log
+        if (execLog?.status === 'success') {
+          showToast('success', '一键合格修复下发成功，已完成 Verify 自动复检！')
+        } else {
+          showToast('warning', `一键合格修复已执行（状态：${execLog?.status || 'partial_failed'}），请核对明细`)
+        }
+        try {
+          const [hist, logs] = await Promise.all([
+            getRepoComplianceHistory(repoId, 90, { apiBase, token }),
+            getRepoRemediationLogs(repoId, 30, { apiBase, token }),
+          ])
+          setComplianceHistory(Array.isArray(hist) ? hist : [])
+          setRemediationLogs(Array.isArray(logs) ? logs : [])
+        } catch {
+          // 刷新历史与流水失败不阻断当前执行结果展示
+        }
+      } catch (err) {
+        showToast('error', `一键合格下发失败: ${getErrorMessage(err, '下发请求失败')}`)
+      } finally {
+        setIsApplyingRemediation(false)
+      }
+    },
+    [apiBase, token, onComplianceReportUpdated, showToast],
+  )
+
+  const handleRollbackRemediation = useCallback(
+    async (repoId: number, logEntry: ComplianceRemediationLog) => {
+      const ok = await confirmDialog({
+        title: `确认基于流水 #${logEntry.id} 的修改前快照回滚？`,
+        content: `系统将仅对流水 #${logEntry.id} 本次修改过的 ${logEntry.selected_keys.length} 项配置执行精准恢复，并自动重新触发合规 Verify 复检，不会覆盖您后续手工调整的无关字段。`,
+        type: 'danger',
+        confirmText: '确认回滚',
+      })
+      if (!ok) return
+
+      setRollingBackLogId(logEntry.id)
+      try {
+        const res = await rollbackRepoRemediation(repoId, logEntry.id, { apiBase, token })
+        if (res.report) {
+          setComplianceReport(res.report)
+          onComplianceReportUpdated?.(res.report)
+        }
+        showToast('success', `已基于快照回滚流水 #${logEntry.id} 并完成复检`)
+        try {
+          const [hist, logs] = await Promise.all([
+            getRepoComplianceHistory(repoId, 90, { apiBase, token }),
+            getRepoRemediationLogs(repoId, 30, { apiBase, token }),
+          ])
+          setComplianceHistory(Array.isArray(hist) ? hist : [])
+          setRemediationLogs(Array.isArray(logs) ? logs : [])
+        } catch {
+          // 忽略附属列表刷新错误
+        }
+      } catch (err) {
+        showToast('error', `快照回滚失败: ${getErrorMessage(err, '回滚请求失败')}`)
+      } finally {
+        setRollingBackLogId(null)
+      }
+    },
+    [confirmDialog, apiBase, token, onComplianceReportUpdated, showToast],
+  )
+
   const handleCloseControlDrawer = useCallback(() => {
     setActiveRepo(null)
     setComplianceReport(null)
     setComplianceHistory([])
+    setRemediationLogs([])
     clearDeepLinkParams()
   }, [clearDeepLinkParams])
 
@@ -1028,8 +1148,15 @@ export function useManagedRepoActions({
     setActiveTab,
     complianceReport,
     complianceHistory,
+    remediationLogs,
     isLoadingCompliance,
     isAuditingCompliance,
+    remediationModalOpen,
+    remediationPlan,
+    remediationResult,
+    isLoadingRemediationPlan,
+    isApplyingRemediation,
+    rollingBackLogId,
     acls,
     selectedRepoIds,
     setSelectedRepoIds,
@@ -1134,6 +1261,10 @@ export function useManagedRepoActions({
     handleCloseControlDrawer,
     handleTriggerAudit,
     handleTriggerComplianceAudit,
+    handleOpenRemediationModal,
+    handleCloseRemediationModal,
+    handleApplyRemediation,
+    handleRollbackRemediation,
     handleNotifyOwner,
     handleCleanupBranches,
     handleConfirmUnmergedCleanup,

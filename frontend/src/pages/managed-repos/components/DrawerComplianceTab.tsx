@@ -1,18 +1,27 @@
-import React from 'react'
+import React, { useState } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Edit3,
   GitBranch,
   History,
   HelpCircle,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   XCircle,
 } from 'lucide-react'
-import type { ComplianceCheckStatus, RepoComplianceReport } from '../../../types'
+import type {
+  ComplianceCheckStatus,
+  ComplianceRemediationLog,
+  RepoComplianceReport,
+} from '../../../types'
 import {
+  canRollbackRemediationLog,
   getComplianceGradeTone,
   groupChecksByDimension,
   normalizeCheckStatus,
@@ -26,10 +35,14 @@ export interface DrawerComplianceTabProps {
   activeRepo: ManagedRepository
   report: RepoComplianceReport | null
   history: RepoComplianceReport[]
+  remediationLogs: ComplianceRemediationLog[]
   isLoading: boolean
   isAuditing: boolean
+  rollingBackLogId: number | null
   canOperate: boolean
   onTriggerComplianceAudit: (repoId: number) => void
+  onOpenRemediationModal: (repoId: number) => void
+  onRollbackRemediation: (repoId: number, log: ComplianceRemediationLog) => void
   onOpenEditDrawer: (repo: ManagedRepository) => void
   onSwitchTab: (tab: ManagedDrawerTab) => void
 }
@@ -79,17 +92,39 @@ const SEVERITY_LABEL: Record<string, { text: string; cls: string }> = {
   suggestion: { text: '建议', cls: 'code-badge code-badge--muted' },
 }
 
+const ACTION_LABEL: Record<ComplianceRemediationLog['action_type'], string> = {
+  apply: '一键合格',
+  rollback: '快照回滚',
+  init_on_create: '建仓初始化',
+}
+
+const LOG_STATUS_META: Record<
+  ComplianceRemediationLog['status'],
+  { text: string; cls: string }
+> = {
+  running: { text: '执行中', cls: 'code-badge code-badge--info' },
+  success: { text: '全部成功', cls: 'code-badge code-badge--success' },
+  partial_failed: { text: '部分失败', cls: 'code-badge code-badge--warning' },
+  failed: { text: '执行失败', cls: 'code-badge code-badge--danger' },
+}
+
 export const DrawerComplianceTab: React.FC<DrawerComplianceTabProps> = ({
   activeRepo,
   report,
   history,
+  remediationLogs,
   isLoading,
   isAuditing,
+  rollingBackLogId,
   canOperate,
   onTriggerComplianceAudit,
+  onOpenRemediationModal,
+  onRollbackRemediation,
   onOpenEditDrawer,
   onSwitchTab,
 }) => {
+  const [logsExpanded, setLogsExpanded] = useState(false)
+
   if (isLoading && !report) {
     return (
       <div className="code-mrepo-comp-loading">
@@ -99,22 +134,119 @@ export const DrawerComplianceTab: React.FC<DrawerComplianceTabProps> = ({
     )
   }
 
+  const renderRemediationLogsSection = () => {
+    if (remediationLogs.length === 0) return null
+    return (
+      <div className="code-mrepo-comp-logs-card">
+        <button
+          type="button"
+          onClick={() => setLogsExpanded((prev) => !prev)}
+          className="code-mrepo-comp-logs-toggle"
+        >
+          <span className="code-mrepo-comp-logs-toggle-left">
+            <History size={14} />
+            修复与快照回滚历史流水（{remediationLogs.length} 条）
+          </span>
+          {logsExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+        </button>
+
+        {logsExpanded && (
+          <div className="code-mrepo-comp-logs-list">
+            {remediationLogs.map((logItem) => {
+              const stMeta = LOG_STATUS_META[logItem.status] || {
+                text: logItem.status,
+                cls: 'code-badge code-badge--muted',
+              }
+              const rollbackable = canOperate && canRollbackRemediationLog(logItem)
+              const isRollingBackThis = rollingBackLogId === logItem.id
+              return (
+                <div key={logItem.id} className="code-mrepo-comp-log-entry">
+                  <div className="code-mrepo-comp-log-top">
+                    <div className="code-mrepo-comp-log-meta">
+                      <strong>#{logItem.id}</strong>
+                      <span className="code-badge code-badge--info">
+                        {ACTION_LABEL[logItem.action_type] || logItem.action_type}
+                      </span>
+                      <span className={stMeta.cls}>{stMeta.text}</span>
+                      {logItem.rollback_from_id && (
+                        <span>关联 #{logItem.rollback_from_id}</span>
+                      )}
+                      <span>操作人：{logItem.operator_name || `ID:${logItem.operator_id}`}</span>
+                      <span>
+                        {logItem.created_at
+                          ? new Date(logItem.created_at).toLocaleString('zh-CN', { hour12: false })
+                          : ''}
+                      </span>
+                    </div>
+                    {rollbackable && (
+                      <button
+                        type="button"
+                        disabled={isRollingBackThis}
+                        onClick={() => onRollbackRemediation(activeRepo.id, logItem)}
+                        className="btn btn-secondary btn-small"
+                      >
+                        <RotateCcw size={12} className={isRollingBackThis ? 'animate-spin' : ''} />
+                        {isRollingBackThis ? '回滚中...' : '基于快照回滚'}
+                      </button>
+                    )}
+                  </div>
+
+                  {Array.isArray(logItem.item_results) && logItem.item_results.length > 0 && (
+                    <div className="code-mrepo-comp-log-items">
+                      {logItem.item_results.map((it) => (
+                        <div key={it.check_key} className="code-mrepo-comp-log-item-row">
+                          <span className="code-mrepo-comp-log-item-name">
+                            {it.label || it.check_key}（{it.status}）
+                          </span>
+                          <span>
+                            {it.before_value || '-'} → {it.target_value || '-'}
+                          </span>
+                          {it.error_reason && (
+                            <span className="code-mrepo-comp-log-item-err">
+                              {it.error_reason}
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+    )
+  }
+
   if (!report) {
     return (
-      <div className="code-mrepo-comp-empty">
-        <ShieldAlert size={28} />
-        <div>该仓库尚无合规巡检报告</div>
-        {canOperate && (
-          <button
-            type="button"
-            disabled={isAuditing}
-            onClick={() => onTriggerComplianceAudit(activeRepo.id)}
-            className="btn btn-primary btn-small"
-          >
-            <RefreshCw size={13} className={isAuditing ? 'animate-spin' : ''} />
-            {isAuditing ? '巡检中...' : '立即复检'}
-          </button>
-        )}
+      <div className="code-mrepo-comp-wrap">
+        <div className="code-mrepo-comp-empty">
+          <ShieldAlert size={28} />
+          <div>该仓库尚无合规巡检报告</div>
+          {canOperate && (
+            <div className="code-mrepo-comp-empty-actions">
+              <button
+                type="button"
+                onClick={() => onOpenRemediationModal(activeRepo.id)}
+                className="btn btn-primary btn-small"
+              >
+                <Sparkles size={13} /> 一键合格
+              </button>
+              <button
+                type="button"
+                disabled={isAuditing}
+                onClick={() => onTriggerComplianceAudit(activeRepo.id)}
+                className="btn btn-secondary btn-small"
+              >
+                <RefreshCw size={13} className={isAuditing ? 'animate-spin' : ''} />
+                {isAuditing ? '巡检中...' : '立即复检'}
+              </button>
+            </div>
+          )}
+        </div>
+        {renderRemediationLogsSection()}
       </div>
     )
   }
@@ -166,15 +298,24 @@ export const DrawerComplianceTab: React.FC<DrawerComplianceTabProps> = ({
             </span>
           )}
           {canOperate && (
-            <button
-              type="button"
-              disabled={isAuditing}
-              onClick={() => onTriggerComplianceAudit(activeRepo.id)}
-              className="btn btn-primary btn-small"
-            >
-              <RefreshCw size={13} className={isAuditing ? 'animate-spin' : ''} />
-              {isAuditing ? '复检中...' : '立即复检'}
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => onOpenRemediationModal(activeRepo.id)}
+                className="btn btn-primary btn-small"
+              >
+                <Sparkles size={13} /> 一键合格
+              </button>
+              <button
+                type="button"
+                disabled={isAuditing}
+                onClick={() => onTriggerComplianceAudit(activeRepo.id)}
+                className="btn btn-secondary btn-small"
+              >
+                <RefreshCw size={13} className={isAuditing ? 'animate-spin' : ''} />
+                {isAuditing ? '复检中...' : '立即复检'}
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -295,6 +436,8 @@ export const DrawerComplianceTab: React.FC<DrawerComplianceTabProps> = ({
           </div>
         )
       })}
+
+      {renderRemediationLogsSection()}
     </div>
   )
 }
