@@ -60,6 +60,10 @@ type ComplianceRepository interface {
 	FindAuditJobByID(ctx context.Context, id uint) (*models.ComplianceAuditJob, error)
 	FindActiveAuditJob(ctx context.Context) (*models.ComplianceAuditJob, error)
 	UpdateAuditJobFields(ctx context.Context, id uint, updates map[string]interface{}) error
+	CreateRemediationLog(ctx context.Context, entry *models.ComplianceRemediationLog) error
+	UpdateRemediationLogFields(ctx context.Context, id uint, updates map[string]interface{}) error
+	FindRemediationLogByID(ctx context.Context, id uint) (*models.ComplianceRemediationLog, error)
+	ListRemediationLogsByRepoID(ctx context.Context, repoID uint, limit int) ([]models.ComplianceRemediationLog, error)
 	GetComplianceDashboardStats(ctx context.Context) (ComplianceDashboardCounts, error)
 	ListComplianceBottom5(ctx context.Context) ([]ComplianceBottomItem, error)
 }
@@ -322,6 +326,43 @@ func (r *GormComplianceRepository) FindActiveAuditJob(ctx context.Context) (*mod
 
 func (r *GormComplianceRepository) UpdateAuditJobFields(ctx context.Context, id uint, updates map[string]interface{}) error {
 	return r.db.WithContext(ctx).Model(&models.ComplianceAuditJob{}).Where("id = ?", id).Updates(updates).Error
+}
+
+func (r *GormComplianceRepository) CreateRemediationLog(ctx context.Context, entry *models.ComplianceRemediationLog) error {
+	if entry == nil {
+		return errors.New("remediation log cannot be nil")
+	}
+	return r.db.WithContext(ctx).Create(entry).Error
+}
+
+func (r *GormComplianceRepository) UpdateRemediationLogFields(ctx context.Context, id uint, updates map[string]interface{}) error {
+	return r.db.WithContext(ctx).Model(&models.ComplianceRemediationLog{}).Where("id = ?", id).Updates(updates).Error
+}
+
+func (r *GormComplianceRepository) FindRemediationLogByID(ctx context.Context, id uint) (*models.ComplianceRemediationLog, error) {
+	var entry models.ComplianceRemediationLog
+	if err := r.db.WithContext(ctx).First(&entry, id).Error; err != nil {
+		return nil, mapNotFound(err)
+	}
+	return &entry, nil
+}
+
+func (r *GormComplianceRepository) ListRemediationLogsByRepoID(ctx context.Context, repoID uint, limit int) ([]models.ComplianceRemediationLog, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	var items []models.ComplianceRemediationLog
+	if err := r.db.WithContext(ctx).
+		Where("managed_repository_id = ?", repoID).
+		Order("created_at DESC, id DESC").
+		Limit(limit).
+		Find(&items).Error; err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 func (r *GormComplianceRepository) GetComplianceDashboardStats(ctx context.Context) (ComplianceDashboardCounts, error) {

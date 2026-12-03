@@ -75,6 +75,12 @@ type ManagedApprovalService struct {
 	codehubClient  codehub.Client
 	pipelineClient pipeline.Client
 	benchClient    BenchSyncClient
+	baselineInit   BaselineInitializer
+}
+
+// SetBaselineInitializer 注入合规基线初始化器（避免容器初始化时的循环依赖）
+func (s *ManagedApprovalService) SetBaselineInitializer(init BaselineInitializer) {
+	s.baselineInit = init
 }
 
 // NewManagedApprovalService 构造审批领域服务
@@ -911,6 +917,23 @@ func (s *ManagedApprovalService) Approve(ctx context.Context, id uint, approverI
 				}
 			}
 		}
+
+		// M5.3: 建仓后自动注入全局基线中的 safe 低风险合规项（不覆盖已成功的 Bench 同步 completed 状态，避免误触发 CanRetryProvision）
+		if s.baselineInit != nil {
+			initStatus, initErr := s.baselineInit.InitializeSafeBaselineForNewRepo(ctx, &newRepo, approverID)
+			if initErr != nil {
+				log.Printf("[ApproveManagedApproval] Warning: repo %d safe baseline init issue: %v", newRepo.ID, initErr)
+				if approval.ProvisionStatus == "" {
+					approval.ProvisionStatus = initStatus
+				}
+				warnMsg := "[合规初始化告警] " + initErr.Error()
+				if approval.ProvisionError != "" {
+					approval.ProvisionError += "; " + warnMsg
+				} else {
+					approval.ProvisionError = warnMsg
+				}
+			}
+		}
 	} else if approval.Type == "protected_branch" {
 		if approval.RepoID != nil && *approval.RepoID > 0 {
 			if repo, repoErr := s.managedRepo.FindByID(ctx, *approval.RepoID); repoErr == nil && repo != nil {
@@ -926,7 +949,11 @@ func (s *ManagedApprovalService) Approve(ctx context.Context, id uint, approverI
 				if brErr := s.codehubClient.CreateRemoteBranch(ctx, projectIDStr, targetBranch, baseBranch); brErr != nil {
 					log.Printf("[ApproveManagedApproval] Warning: create remote branch %s for repo %d failed: %v", targetBranch, repo.ID, brErr)
 				}
-				if protErr := s.codehubClient.ConfigureBranchProtection(ctx, projectIDStr, targetBranch); protErr != nil {
+				if s.baselineInit != nil {
+					if protErr := s.baselineInit.EnsureProtectedBranchTwoStep(ctx, projectIDStr, targetBranch); protErr != nil {
+						log.Printf("[ApproveManagedApproval] Warning: two-step branch protection %s for repo %d failed: %v", targetBranch, repo.ID, protErr)
+					}
+				} else if protErr := s.codehubClient.ConfigureBranchProtection(ctx, projectIDStr, targetBranch); protErr != nil {
 					log.Printf("[ApproveManagedApproval] Warning: configure branch protection %s for repo %d failed: %v", targetBranch, repo.ID, protErr)
 				}
 

@@ -162,24 +162,24 @@ flowchart LR
 
 ### M5：后端 — 三段式修复引擎（`Plan -> Apply -> Verify`）、回滚与建仓即合规
 
-- [ ] **M5.1 `ComplianceRemediationLog` 模型与仓储**
+- [x] **M5.1 `ComplianceRemediationLog` 模型与仓储**
   - **目标文件**：`models/compliance.go`、`database/db.go`、`database/db_test.go`、`repositories/compliance_repo.go`
   - **核心改动**：新增表 `pipeline_compliance_remediation_logs`（`BeforeSnapshot` / `AfterSnapshot` / `SelectedKeys` / `ItemResults` / `RollbackFromID` / `ReportIDAfter`）；实现日志创建、状态更新、单仓流水查询与按 `id` 查询。
 
-- [ ] **M5.2 `ComplianceRemediationService` 核心引擎（`Plan -> Apply -> Verify -> Rollback`）**
+- [x] **M5.2 `ComplianceRemediationService` 核心引擎（`Plan -> Apply -> Verify -> Rollback`）**
   - **目标文件**：`services/compliance_remediation.go`（新增）、`services/container.go`
   - **核心改动**：
     - `Plan(ctx, repoID)`：并发拉取远端全量状态 + 本地流水线/CodeCheck/Active Committer Pre-flight 检查 + 空仓 `EmptyRepo` 检查 + 生成 `plan_hash`；默认仅勾选 `safe` 类自动项（D-1）；
     - `Apply(ctx, repoID, operator, req)`：获取按 `repo_id` 互斥锁 → 校验 `plan_hash` 未漂移 → 采集并剥离 `token`/`private_key` 落盘 `before_snapshot` → 按规则路由写接口（成对 `visibility+security`、局部 `merge_requests/setting`、两步或原地 `protected_branches`、两步 `mr_verify_services`、`RegisterWebhook`）→ 识别 `CH.00401008`/`CH.00405174` → 落盘 `after_snapshot` → 自动调用 `AuditSingleRepoByID` 完成 Verify；
     - `Rollback(ctx, repoID, logID, operator)`：读取 `selected_keys` 与 `before_snapshot`，仅对本次改动过的字段执行逆向恢复并生成 `action_type="rollback"` 流水。
 
-- [ ] **M5.3 建仓即合规与修复旧保护分支空规则缺陷**
+- [x] **M5.3 建仓即合规与修复旧保护分支空规则缺陷**
   - **目标文件**：`services/managed_approval_service.go`、`services/container.go`
   - **核心改动**：
     - 改造 `repo_create` 与 `protected_branch` 审批通过后的保护分支创建为「`POST /protected_branches` + `PUT /repository/branches/protect`」两步法，消除全员无权空规则缺陷；
     - `repo_create` 建仓完成后通过 `BaselineInitializer` 接口初始化基线中的 `safe` 低风险项，结果记录入 `provision_status` / `provision_error`。
 
-- [ ] **M5.4 HTTP 路由、鉴权与 P1 审计**
+- [x] **M5.4 HTTP 路由、鉴权与 P1 审计**
   - **目标文件**：`handlers/compliance.go`、`handlers/routes.go`
   - **核心改动**：注册 `remediate/plan`、`remediate/apply`、`remediate/:log_id/rollback`、`remediate/logs`；写操作校验 `canOperateRepoCompliance`（Owner + Admin）并写入 `commonAudit` P1 审计。
   - **Red 用例与 M5 Gate**：`services/compliance_remediation_test.go`、`handlers/compliance_remediation_test.go` 覆盖全部异常与权限边界，`TEST_DB_DSN=... make test` 零 SKIP、`make lint`、`make build` 全绿。

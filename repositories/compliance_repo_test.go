@@ -406,3 +406,87 @@ func TestComplianceRepo_AuditJobsAndSnapshotCleanup(t *testing.T) {
 		t.Fatalf("unexpected remaining snapshots: %+v", remaining)
 	}
 }
+
+func TestComplianceRemediationLog_CRUDAndList(t *testing.T) {
+	db := testdb.SetupIsolatedDB(t, "pipeline_comp_rem_logs", testutil.PipelineModels()...)
+	if db == nil {
+		t.Fatal("isolated test db must not be nil")
+	}
+
+	repo := NewGormComplianceRepository(db)
+	ctx := context.Background()
+
+	keysJSON, _ := json.Marshal([]string{"disable_merge_by_self"})
+	beforeJSON, _ := json.Marshal(map[string]interface{}{"visibility": "private"})
+	entry1 := &models.ComplianceRemediationLog{
+		ManagedRepositoryID: 501,
+		ActionType:          models.RemediationActionApply,
+		OperatorID:          10,
+		OperatorName:        "alice",
+		Status:              models.RemediationStatusRunning,
+		SelectedKeys:        datatypes.JSON(keysJSON),
+		BeforeSnapshot:      datatypes.JSON(beforeJSON),
+		AfterSnapshot:       datatypes.JSON(`{}`),
+		ItemResults:         datatypes.JSON(`[]`),
+		CreatedAt:           time.Now().Add(-time.Minute),
+	}
+	if err := repo.CreateRemediationLog(ctx, entry1); err != nil {
+		t.Fatalf("CreateRemediationLog failed: %v", err)
+	}
+	if entry1.ID == 0 {
+		t.Fatal("expected generated remediation log ID > 0")
+	}
+
+	afterJSON, _ := json.Marshal(map[string]interface{}{"visibility": "private", "disable_merge_by_self": true})
+	resultsJSON, _ := json.Marshal([]models.RemediationItemResult{
+		{CheckKey: "disable_merge_by_self", Label: "禁止自合", Status: "success", BeforeValue: "false", TargetValue: "true"},
+	})
+	repID := uint(88)
+	now := time.Now().UTC()
+	if err := repo.UpdateRemediationLogFields(ctx, entry1.ID, map[string]interface{}{
+		"status":          models.RemediationStatusSuccess,
+		"after_snapshot":  string(afterJSON),
+		"item_results":    string(resultsJSON),
+		"report_id_after": repID,
+		"finished_at":     now,
+	}); err != nil {
+		t.Fatalf("UpdateRemediationLogFields failed: %v", err)
+	}
+
+	loaded, err := repo.FindRemediationLogByID(ctx, entry1.ID)
+	if err != nil {
+		t.Fatalf("FindRemediationLogByID failed: %v", err)
+	}
+	if loaded.Status != models.RemediationStatusSuccess || loaded.ReportIDAfter == nil || *loaded.ReportIDAfter != 88 {
+		t.Fatalf("unexpected updated remediation log: %+v", loaded)
+	}
+
+	entry2 := &models.ComplianceRemediationLog{
+		ManagedRepositoryID: 501,
+		ActionType:          models.RemediationActionRollback,
+		RollbackFromID:      &entry1.ID,
+		OperatorID:          10,
+		OperatorName:        "alice",
+		Status:              models.RemediationStatusSuccess,
+		SelectedKeys:        datatypes.JSON(keysJSON),
+		BeforeSnapshot:      datatypes.JSON(afterJSON),
+		AfterSnapshot:       datatypes.JSON(beforeJSON),
+		ItemResults:         datatypes.JSON(`[]`),
+		CreatedAt:           time.Now(),
+	}
+	if err := repo.CreateRemediationLog(ctx, entry2); err != nil {
+		t.Fatalf("CreateRemediationLog entry2 failed: %v", err)
+	}
+
+	list, err := repo.ListRemediationLogsByRepoID(ctx, 501, 50)
+	if err != nil {
+		t.Fatalf("ListRemediationLogsByRepoID failed: %v", err)
+	}
+	if len(list) != 2 || list[0].ID != entry2.ID || list[1].ID != entry1.ID {
+		t.Fatalf("expected newest-first list [entry2, entry1], got %+v", list)
+	}
+
+	if _, err := repo.FindRemediationLogByID(ctx, 999999); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+}

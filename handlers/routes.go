@@ -83,6 +83,10 @@ func RegisterRoutes(r *gin.Engine, h *Handlers) {
 			api.GET("/managed-repos/:id/compliance/report", h.GetRepoComplianceReport)
 			api.GET("/managed-repos/:id/compliance/history", h.GetRepoComplianceHistory)
 			api.POST("/managed-repos/:id/compliance/audit", h.TriggerSingleRepoComplianceAudit)
+			api.POST("/managed-repos/:id/compliance/remediate/plan", h.PlanRepoComplianceRemediation)
+			api.POST("/managed-repos/:id/compliance/remediate/apply", h.ApplyRepoComplianceRemediation)
+			api.POST("/managed-repos/:id/compliance/remediate/:log_id/rollback", h.RollbackRepoComplianceRemediation)
+			api.GET("/managed-repos/:id/compliance/remediate/logs", h.ListRepoComplianceRemediationLogs)
 			api.GET("/managed-repos/dashboard/stats", h.GetManagedDashboardStats)
 
 			// 流水线配置与方案只读/触发接口

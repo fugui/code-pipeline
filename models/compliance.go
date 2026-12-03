@@ -125,3 +125,48 @@ type ComplianceAuditJob struct {
 func (ComplianceAuditJob) TableName() string {
 	return "pipeline_compliance_audit_jobs"
 }
+
+// 一键合格与回滚流水动作类型及状态常量
+const (
+	RemediationActionApply        = "apply"
+	RemediationActionRollback     = "rollback"
+	RemediationActionInitOnCreate = "init_on_create"
+
+	RemediationStatusRunning       = "running"
+	RemediationStatusSuccess       = "success"
+	RemediationStatusPartialFailed = "partial_failed"
+	RemediationStatusFailed        = "failed"
+)
+
+// RemediationItemResult 单条修复或回滚项的执行结果明细
+type RemediationItemResult struct {
+	CheckKey    string `json:"check_key"`
+	Label       string `json:"label"`
+	Status      string `json:"status"` // success | failed | skipped
+	BeforeValue string `json:"before_value"`
+	TargetValue string `json:"target_value"`
+	ErrorCode   string `json:"error_code,omitempty"`
+	ErrorReason string `json:"error_reason,omitempty"`
+}
+
+// ComplianceRemediationLog 一键合格下发与基于快照回滚的审计流水记录
+type ComplianceRemediationLog struct {
+	ID                  uint           `gorm:"primaryKey" json:"id"`
+	ManagedRepositoryID uint           `gorm:"index:idx_comp_rem_logs_repo;not null" json:"managed_repository_id"`
+	ActionType          string         `gorm:"size:20;not null;default:'apply'" json:"action_type"` // apply | rollback | init_on_create
+	RollbackFromID      *uint          `json:"rollback_from_id,omitempty"`
+	OperatorID          uint           `gorm:"not null;default:0" json:"operator_id"`
+	OperatorName        string         `gorm:"size:100;not null;default:''" json:"operator_name"`
+	Status              string         `gorm:"size:20;not null;default:'running'" json:"status"` // running | success | partial_failed | failed
+	SelectedKeys        datatypes.JSON `gorm:"type:jsonb" json:"selected_keys"`
+	BeforeSnapshot      datatypes.JSON `gorm:"type:jsonb" json:"before_snapshot"`
+	AfterSnapshot       datatypes.JSON `gorm:"type:jsonb" json:"after_snapshot"`
+	ItemResults         datatypes.JSON `gorm:"type:jsonb" json:"item_results"`
+	ReportIDAfter       *uint          `json:"report_id_after,omitempty"`
+	CreatedAt           time.Time      `gorm:"index:idx_comp_rem_logs_repo" json:"created_at"`
+	FinishedAt          *time.Time     `json:"finished_at,omitempty"`
+}
+
+func (ComplianceRemediationLog) TableName() string {
+	return "pipeline_compliance_remediation_logs"
+}

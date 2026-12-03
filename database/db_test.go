@@ -44,8 +44,8 @@ func TestOwnModels_ExplicitTableNames(t *testing.T) {
 	}
 
 	own := OwnModels()
-	if len(own) != 18 {
-		t.Fatalf("expected 18 own models, got %d", len(own))
+	if len(own) != 19 {
+		t.Fatalf("expected 19 own models, got %d", len(own))
 	}
 
 	expected := map[reflect.Type]string{
@@ -64,6 +64,7 @@ func TestOwnModels_ExplicitTableNames(t *testing.T) {
 		reflect.TypeOf(&models.ComplianceBaseline{}):         "compliance_baselines",
 		reflect.TypeOf(&models.RepoComplianceReport{}):       "repo_compliance_reports",
 		reflect.TypeOf(&models.ComplianceAuditJob{}):         "pipeline_compliance_audit_jobs",
+		reflect.TypeOf(&models.ComplianceRemediationLog{}):   "pipeline_compliance_remediation_logs",
 		reflect.TypeOf(&models.ManagedCommitter{}):           "managed_committers",
 		reflect.TypeOf(&models.MergeGateLog{}):               "merge_gate_logs",
 		reflect.TypeOf(&models.ApprovalReviewer{}):           "pipeline_approval_reviewers",

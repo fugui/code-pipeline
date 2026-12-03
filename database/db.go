@@ -30,6 +30,7 @@ func OwnModels() []interface{} {
 		&models.ComplianceBaseline{},
 		&models.RepoComplianceReport{},
 		&models.ComplianceAuditJob{},
+		&models.ComplianceRemediationLog{},
 		&models.ManagedCommitter{},
 		&models.MergeGateLog{},
 		&models.ApprovalReviewer{},
