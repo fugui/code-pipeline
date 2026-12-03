@@ -210,12 +210,12 @@ flowchart LR
 
 ### M7：分层基线、规则豁免、批量治理与配置漂移预警
 
-- [ ] **M7.1 分层基线匹配与多模板管理**
+- [x] **M7.1 分层基线匹配与多模板管理**
   - **核心改动**：激活 `ComplianceBaseline.GroupIDs` 分层匹配（特定 Group 优先于全局默认）；`ManagedCompliance.tsx` 升级支持多基线创建/编辑/绑定组。
 
-- [ ] **M7.2 单仓规则豁免审批闭环**
+- [x] **M7.2 单仓规则豁免审批闭环**
   - **核心改动**：新增 `ComplianceExemption` 模型（表名 `pipeline_compliance_exemptions`）及 `GET/POST/DELETE .../exemptions` 接口，引擎巡检命中有效豁免单时标记 `status="exempted"`，超期自动失效。
 
-- [ ] **M7.3 批量一键合格与配置漂移主动预警**
+- [x] **M7.3 批量一键合格与配置漂移主动预警**
   - **核心改动**：实现 `batch-remediate/plan|apply`（后台信号量限流批量下发 + 汇总报告）；定时巡检比对前一日快照发现 `critical` 红线由 `passed` 变为 `failed` 时触发漂移告警。
   - **M7 Gate**：全量隔离库测试、`make lint`、`make build` 全绿，提交并推送 Phase 3。

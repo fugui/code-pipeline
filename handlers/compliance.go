@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
+	"time"
 
 	commonAudit "code-common/backend/audit"
 	commonAuth "code-common/backend/auth"
@@ -56,19 +58,27 @@ func (h *Handlers) UpdateGlobalComplianceBaseline(c *gin.Context) {
 
 // GetComplianceBaselines 获取所有合规基线模板
 func (h *Handlers) GetComplianceBaselines(c *gin.Context) {
-	baseline, err := h.svc.Compliance.GetGlobalBaseline(c.Request.Context())
+	items, err := h.svc.Compliance.ListBaselines(c.Request.Context())
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "获取合规基线失败"})
+		respondServiceError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, []models.ComplianceBaseline{*baseline})
+	if items == nil {
+		items = []models.ComplianceBaseline{}
+	}
+	c.JSON(http.StatusOK, items)
 }
 
 // GetComplianceBaseline 获取单个合规基线模板
 func (h *Handlers) GetComplianceBaseline(c *gin.Context) {
-	baseline, err := h.svc.Compliance.GetGlobalBaseline(c.Request.Context())
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的合规基线 ID"})
+		return
+	}
+	baseline, err := h.svc.Compliance.GetBaselineByID(c.Request.Context(), uint(id))
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "获取合规基线失败"})
+		respondServiceError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, baseline)
@@ -470,4 +480,151 @@ func (h *Handlers) ListRepoComplianceRemediationLogs(c *gin.Context) {
 		logs = []models.ComplianceRemediationLog{}
 	}
 	c.JSON(http.StatusOK, logs)
+}
+
+func parseExemptionExpiresAt(raw string) (time.Time, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, fmt.Errorf("expires_at 不能为空")
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t.UTC(), nil
+	}
+	if d, err := time.Parse("2006-01-02", s); err == nil {
+		return time.Date(d.Year(), d.Month(), d.Day(), 23, 59, 59, 0, time.UTC), nil
+	}
+	return time.Time{}, fmt.Errorf("无效的失效时间格式，请使用 RFC3339 或 YYYY-MM-DD")
+}
+
+// ListRepoComplianceExemptions 查询单仓规则豁免记录（全员可读）
+func (h *Handlers) ListRepoComplianceExemptions(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的仓库 ID"})
+		return
+	}
+	items, err := h.svc.Compliance.ListRepoExemptions(c.Request.Context(), uint(id))
+	if err != nil {
+		respondServiceError(c, err)
+		return
+	}
+	if items == nil {
+		items = []models.ComplianceExemption{}
+	}
+	c.JSON(http.StatusOK, items)
+}
+
+// CreateRepoComplianceExemption 新增/审批单仓规则豁免（管理员专属，P1 审计）
+func (h *Handlers) CreateRepoComplianceExemption(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的仓库 ID"})
+		return
+	}
+	var req struct {
+		CheckKey  string `json:"check_key" binding:"required"`
+		Reason    string `json:"reason" binding:"required"`
+		ExpiresAt string `json:"expires_at" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的请求格式"})
+		return
+	}
+	expTime, parseErr := parseExemptionExpiresAt(req.ExpiresAt)
+	if parseErr != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": parseErr.Error()})
+		return
+	}
+
+	uc := commonAuth.GetUserContext(c)
+	entry, err := h.svc.Compliance.CreateRepoExemption(c.Request.Context(), uint(id), services.ComplianceExemptionCreateInput{
+		CheckKey:    req.CheckKey,
+		Reason:      req.Reason,
+		ExpiresAt:   expTime,
+		ApplicantID: uc.UserID,
+	})
+	if err != nil {
+		respondServiceError(c, err)
+		return
+	}
+
+	commonAudit.SetAuditContext(c, "compliance", "create_exemption", models.AuditLevelP1,
+		fmt.Sprintf("新增仓库 %d 合规规则豁免 [%s] (ID: %d, 失效: %s)", id, entry.CheckKey, entry.ID, entry.ExpiresAt.Format("2006-01-02")),
+		"compliance_exemption", strconv.FormatUint(uint64(entry.ID), 10), entry.CheckKey,
+		nil, entry)
+
+	c.JSON(http.StatusCreated, entry)
+}
+
+// DeleteRepoComplianceExemption 撤销单仓规则豁免（管理员专属，P0 审计）
+func (h *Handlers) DeleteRepoComplianceExemption(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的仓库 ID"})
+		return
+	}
+	exID, err := strconv.Atoi(c.Param("exemption_id"))
+	if err != nil || exID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的豁免记录 ID"})
+		return
+	}
+
+	entry, err := h.svc.Compliance.RevokeRepoExemption(c.Request.Context(), uint(id), uint(exID))
+	if err != nil {
+		respondServiceError(c, err)
+		return
+	}
+
+	commonAudit.SetAuditContext(c, "compliance", "revoke_exemption", models.AuditLevelP0,
+		fmt.Sprintf("撤销仓库 %d 合规规则豁免 #%d (%s)", id, entry.ID, entry.CheckKey),
+		"compliance_exemption", strconv.FormatUint(uint64(entry.ID), 10), entry.CheckKey,
+		nil, entry)
+
+	c.JSON(http.StatusOK, entry)
+}
+
+// BatchPlanComplianceRemediation 批量「一键合格」Dry-Run Diff 影响评估预览（管理员专属）
+func (h *Handlers) BatchPlanComplianceRemediation(c *gin.Context) {
+	var req services.BatchRemediationPlanRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的批量预览请求参数"})
+		return
+	}
+	uc := commonAuth.GetUserContext(c)
+	resp, err := h.svc.ComplianceRemediation.BatchPlan(c.Request.Context(), uc.UserID, uc.Roles, req)
+	if err != nil {
+		respondServiceError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, resp)
+}
+
+// BatchApplyComplianceRemediation 并发信号量限流执行批量「一键合格」（管理员专属，P1 审计）
+func (h *Handlers) BatchApplyComplianceRemediation(c *gin.Context) {
+	var req services.BatchRemediationApplyRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的批量下发请求参数"})
+		return
+	}
+	uc := commonAuth.GetUserContext(c)
+	resp, err := h.svc.ComplianceRemediation.BatchApply(c.Request.Context(), uc.UserID, uc.Username, uc.Roles, req)
+	if err != nil {
+		respondServiceError(c, err)
+		return
+	}
+
+	commonAudit.SetAuditContext(c, "compliance", "batch_remediate_apply", models.AuditLevelP1,
+		fmt.Sprintf("批量一键合格下发 %d 个仓库 (成功 %d, 部分失败 %d, 失败 %d, 跳过 %d)",
+			resp.TotalRepos, resp.SucceededRepos, resp.PartialFailedRepos, resp.FailedRepos, resp.SkippedRepos),
+		"compliance_batch_remediation", fmt.Sprintf("%d-repos", resp.TotalRepos), "batch_remediate",
+		nil, map[string]interface{}{
+			"repo_ids":             req.RepoIDs,
+			"check_keys":           req.CheckKeys,
+			"succeeded_repos":      resp.SucceededRepos,
+			"partial_failed_repos": resp.PartialFailedRepos,
+			"failed_repos":         resp.FailedRepos,
+			"skipped_repos":        resp.SkippedRepos,
+		})
+
+	c.JSON(http.StatusOK, resp)
 }

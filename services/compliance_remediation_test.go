@@ -747,3 +747,56 @@ func TestManagedApproval_InitBaselineOnCreateAndTwoStepProtectedBranch(t *testin
 			approvedWarnApp.ProvisionStatus, approvedWarnApp.ProvisionError)
 	}
 }
+
+func TestComplianceRemediation_BatchPlanAndApply(t *testing.T) {
+	db := testdb.SetupIsolatedDB(t, "pipeline_comp_batch_rem", testutil.PipelineModels()...)
+	store := repositories.NewStore(db)
+	ctx := context.Background()
+
+	grp := models.ManagedGroup{ID: 1, Name: "batch-grp", Path: "batch-grp", FullPath: "batch-grp"}
+	db.Create(&grp)
+	db.Create(&models.ManagedRepository{ID: 101, ManagedGroupID: 1, Name: "repo-101", DefaultBranch: "main", IsActive: true})
+	db.Create(&models.ManagedRepository{ID: 102, ManagedGroupID: 1, Name: "repo-102", DefaultBranch: "main", IsActive: true})
+
+	ch := newStatefulRemediationCodeHub()
+	cfg := &models.Config{}
+	cfg.CodeHub.BaseURL = "https://codehub.example.test"
+	cfg.Compliance.AuditConcurrency = 2
+
+	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, ch, nil, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	if _, err := compSvc.GetGlobalBaseline(ctx); err != nil {
+		t.Fatalf("GetGlobalBaseline failed: %v", err)
+	}
+	remSvc := NewComplianceRemediationService(compSvc, store.Compliance, store.ManagedRepos, ch, nil, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+
+	adminRoles := []string{commonAuth.RolePipelineAdmin}
+	planResp, err := remSvc.BatchPlan(ctx, 1, adminRoles, BatchRemediationPlanRequest{
+		RepoIDs: []uint{101, 102, 9999},
+	})
+	if err != nil {
+		t.Fatalf("BatchPlan failed: %v", err)
+	}
+	if planResp.TotalRepos != 3 || planResp.ReadyRepos != 2 || planResp.FailedRepos != 1 {
+		t.Fatalf("unexpected BatchPlan counts: %+v", planResp)
+	}
+	if planResp.TotalSafeItems == 0 {
+		t.Fatalf("expected non-zero TotalSafeItems, got %+v", planResp)
+	}
+
+	// 默认不传 CheckKeys 时：自动为每仓仅勾选 safe 项下发并生成独立修复流水
+	applyResp, err := remSvc.BatchApply(ctx, 1, "admin", adminRoles, BatchRemediationApplyRequest{
+		RepoIDs: []uint{101, 102, 9999},
+	})
+	if err != nil {
+		t.Fatalf("BatchApply failed: %v", err)
+	}
+	if applyResp.TotalRepos != 3 || applyResp.SucceededRepos != 2 || applyResp.FailedRepos != 1 {
+		t.Fatalf("unexpected BatchApply summary: %+v", applyResp)
+	}
+	for _, rID := range []uint{101, 102} {
+		logs, logErr := remSvc.ListLogs(ctx, rID, 10)
+		if logErr != nil || len(logs) == 0 {
+			t.Fatalf("expected remediation log for repo %d, err=%v, len=%d", rID, logErr, len(logs))
+		}
+	}
+}

@@ -490,3 +490,120 @@ func TestComplianceRemediationLog_CRUDAndList(t *testing.T) {
 		t.Fatalf("expected ErrNotFound, got %v", err)
 	}
 }
+
+func TestCompliancePhase3_BaselinesExemptionsAndPreviousSnapshot(t *testing.T) {
+	db := testdb.SetupIsolatedDB(t, "pipeline_comp_repo_p3", testutil.PipelineModels()...)
+	repo := NewGormComplianceRepository(db)
+	ctx := context.Background()
+
+	// 1. ListBaselines 按默认优先 + ID 升序返回
+	b1 := &models.ComplianceBaseline{Name: "custom-group-a", IsDefault: false, Rules: datatypes.JSON(`[]`), GroupIDs: datatypes.JSON(`[11,12]`)}
+	b2 := &models.ComplianceBaseline{Name: "global-default", IsDefault: true, Rules: datatypes.JSON(`[]`), GroupIDs: datatypes.JSON(`[]`)}
+	if err := repo.CreateBaseline(ctx, b1); err != nil {
+		t.Fatalf("CreateBaseline b1 failed: %v", err)
+	}
+	if err := repo.CreateBaseline(ctx, b2); err != nil {
+		t.Fatalf("CreateBaseline b2 failed: %v", err)
+	}
+	baselines, err := repo.ListBaselines(ctx)
+	if err != nil {
+		t.Fatalf("ListBaselines failed: %v", err)
+	}
+	if len(baselines) != 2 || baselines[0].ID != b2.ID || baselines[1].ID != b1.ID {
+		t.Fatalf("expected default baseline first, got %+v", baselines)
+	}
+
+	// 2. ComplianceExemption CRUD 与生效期过滤
+	now := time.Now().UTC()
+	activeEx := &models.ComplianceExemption{
+		ManagedRepositoryID: 701,
+		CheckKey:            "disable_merge_by_self",
+		Reason:              "紧急发布临时豁免",
+		ApplicantID:         1,
+		Status:              models.ExemptionStatusApproved,
+		ExpiresAt:           now.Add(48 * time.Hour),
+	}
+	expiredEx := &models.ComplianceExemption{
+		ManagedRepositoryID: 701,
+		CheckKey:            "require_merge_request",
+		Reason:              "已过期豁免",
+		ApplicantID:         1,
+		Status:              models.ExemptionStatusApproved,
+		ExpiresAt:           now.Add(-2 * time.Hour),
+	}
+	revokedEx := &models.ComplianceExemption{
+		ManagedRepositoryID: 701,
+		CheckKey:            "branch_protection_main",
+		Reason:              "已撤销豁免",
+		ApplicantID:         1,
+		Status:              models.ExemptionStatusRevoked,
+		ExpiresAt:           now.Add(24 * time.Hour),
+	}
+	for _, ex := range []*models.ComplianceExemption{activeEx, expiredEx, revokedEx} {
+		if err := repo.CreateExemption(ctx, ex); err != nil {
+			t.Fatalf("CreateExemption failed: %v", err)
+		}
+	}
+
+	allEx, err := repo.ListExemptionsByRepoID(ctx, 701)
+	if err != nil {
+		t.Fatalf("ListExemptionsByRepoID failed: %v", err)
+	}
+	if len(allEx) != 3 {
+		t.Fatalf("expected 3 exemptions, got %d", len(allEx))
+	}
+
+	activeList, err := repo.ListActiveExemptionsByRepoID(ctx, 701, now)
+	if err != nil {
+		t.Fatalf("ListActiveExemptionsByRepoID failed: %v", err)
+	}
+	if len(activeList) != 1 || activeList[0].ID != activeEx.ID {
+		t.Fatalf("expected only active exemption %d, got %+v", activeEx.ID, activeList)
+	}
+
+	if err := repo.UpdateExemptionFields(ctx, activeEx.ID, map[string]interface{}{"status": models.ExemptionStatusRevoked}); err != nil {
+		t.Fatalf("UpdateExemptionFields failed: %v", err)
+	}
+	loadedEx, err := repo.FindExemptionByID(ctx, activeEx.ID)
+	if err != nil || loadedEx.Status != models.ExemptionStatusRevoked {
+		t.Fatalf("expected revoked status, got %+v, err=%v", loadedEx, err)
+	}
+	if _, err := repo.FindExemptionByID(ctx, 999999); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+
+	// 3. FindPreviousSnapshotByRepoID 查询前一日快照
+	day1 := now.AddDate(0, 0, -2).Format("2006-01-02")
+	day2 := now.AddDate(0, 0, -1).Format("2006-01-02")
+	day3 := now.Format("2006-01-02")
+	for _, snap := range []struct {
+		date  string
+		score int
+	}{
+		{day1, 90},
+		{day2, 95},
+		{day3, 70},
+	} {
+		tDay, _ := time.Parse("2006-01-02", snap.date)
+		if err := repo.ReplaceRepoReport(ctx, 702, &models.RepoComplianceReport{
+			SnapshotDate: snap.date,
+			Score:        snap.score,
+			Grade:        "A",
+			Details:      datatypes.JSON(`[]`),
+			AuditedAt:    tDay,
+		}); err != nil {
+			t.Fatalf("ReplaceRepoReport %s failed: %v", snap.date, err)
+		}
+	}
+
+	prev, err := repo.FindPreviousSnapshotByRepoID(ctx, 702, day3)
+	if err != nil {
+		t.Fatalf("FindPreviousSnapshotByRepoID failed: %v", err)
+	}
+	if prev.SnapshotDate != day2 || prev.Score != 95 {
+		t.Fatalf("expected day2 (score 95), got %+v", prev)
+	}
+	if _, err := repo.FindPreviousSnapshotByRepoID(ctx, 702, day1); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound before earliest snapshot, got %v", err)
+	}
+}

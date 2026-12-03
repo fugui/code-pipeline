@@ -45,6 +45,7 @@ type ComplianceRepository interface {
 	FindDefaultBaseline(ctx context.Context) (*models.ComplianceBaseline, error)
 	FindFirstBaseline(ctx context.Context) (*models.ComplianceBaseline, error)
 	FindBaselineByID(ctx context.Context, id uint) (*models.ComplianceBaseline, error)
+	ListBaselines(ctx context.Context) ([]models.ComplianceBaseline, error)
 	CreateBaseline(ctx context.Context, baseline *models.ComplianceBaseline) error
 	UpdateBaselineFields(ctx context.Context, id uint, updates map[string]interface{}) error
 	ClearDefaultBaselines(ctx context.Context, excludeID uint) error
@@ -64,6 +65,12 @@ type ComplianceRepository interface {
 	UpdateRemediationLogFields(ctx context.Context, id uint, updates map[string]interface{}) error
 	FindRemediationLogByID(ctx context.Context, id uint) (*models.ComplianceRemediationLog, error)
 	ListRemediationLogsByRepoID(ctx context.Context, repoID uint, limit int) ([]models.ComplianceRemediationLog, error)
+	FindPreviousSnapshotByRepoID(ctx context.Context, repoID uint, beforeSnapshotDate string) (*models.RepoComplianceReport, error)
+	CreateExemption(ctx context.Context, entry *models.ComplianceExemption) error
+	FindExemptionByID(ctx context.Context, id uint) (*models.ComplianceExemption, error)
+	ListExemptionsByRepoID(ctx context.Context, repoID uint) ([]models.ComplianceExemption, error)
+	ListActiveExemptionsByRepoID(ctx context.Context, repoID uint, now time.Time) ([]models.ComplianceExemption, error)
+	UpdateExemptionFields(ctx context.Context, id uint, updates map[string]interface{}) error
 	GetComplianceDashboardStats(ctx context.Context) (ComplianceDashboardCounts, error)
 	ListComplianceBottom5(ctx context.Context) ([]ComplianceBottomItem, error)
 }
@@ -108,6 +115,16 @@ func (r *GormComplianceRepository) FindBaselineByID(ctx context.Context, id uint
 		return nil, mapNotFound(err)
 	}
 	return &baseline, nil
+}
+
+func (r *GormComplianceRepository) ListBaselines(ctx context.Context) ([]models.ComplianceBaseline, error) {
+	var items []models.ComplianceBaseline
+	if err := r.db.WithContext(ctx).
+		Order("is_default DESC, id ASC").
+		Find(&items).Error; err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 func (r *GormComplianceRepository) CreateBaseline(ctx context.Context, baseline *models.ComplianceBaseline) error {
@@ -402,4 +419,59 @@ func (r *GormComplianceRepository) ListComplianceBottom5(ctx context.Context) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+func (r *GormComplianceRepository) FindPreviousSnapshotByRepoID(ctx context.Context, repoID uint, beforeSnapshotDate string) (*models.RepoComplianceReport, error) {
+	var report models.RepoComplianceReport
+	if err := r.db.WithContext(ctx).
+		Where("managed_repository_id = ? AND snapshot_date < ?", repoID, strings.TrimSpace(beforeSnapshotDate)).
+		Order("snapshot_date DESC, id DESC").
+		First(&report).Error; err != nil {
+		return nil, mapNotFound(err)
+	}
+	return &report, nil
+}
+
+func (r *GormComplianceRepository) CreateExemption(ctx context.Context, entry *models.ComplianceExemption) error {
+	if entry == nil {
+		return errors.New("compliance exemption cannot be nil")
+	}
+	return r.db.WithContext(ctx).Create(entry).Error
+}
+
+func (r *GormComplianceRepository) FindExemptionByID(ctx context.Context, id uint) (*models.ComplianceExemption, error) {
+	var entry models.ComplianceExemption
+	if err := r.db.WithContext(ctx).First(&entry, id).Error; err != nil {
+		return nil, mapNotFound(err)
+	}
+	return &entry, nil
+}
+
+func (r *GormComplianceRepository) ListExemptionsByRepoID(ctx context.Context, repoID uint) ([]models.ComplianceExemption, error) {
+	var items []models.ComplianceExemption
+	if err := r.db.WithContext(ctx).
+		Where("managed_repository_id = ?", repoID).
+		Order("created_at DESC, id DESC").
+		Find(&items).Error; err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+func (r *GormComplianceRepository) ListActiveExemptionsByRepoID(ctx context.Context, repoID uint, now time.Time) ([]models.ComplianceExemption, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	var items []models.ComplianceExemption
+	if err := r.db.WithContext(ctx).
+		Where("managed_repository_id = ? AND status = ? AND expires_at > ?", repoID, models.ExemptionStatusApproved, now).
+		Order("expires_at DESC, id DESC").
+		Find(&items).Error; err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+func (r *GormComplianceRepository) UpdateExemptionFields(ctx context.Context, id uint, updates map[string]interface{}) error {
+	return r.db.WithContext(ctx).Model(&models.ComplianceExemption{}).Where("id = ?", id).Updates(updates).Error
 }

@@ -346,7 +346,7 @@ export interface ComplianceBaseline {
   description: string
   is_default: boolean
   rules: ComplianceRule[]
-  group_ids: number[]
+  group_ids: number[] | string
   creator_id: number
   created_at: string
   updated_at: string
@@ -687,6 +687,76 @@ export interface MessageResponse {
   message?: string
   error?: string
   [key: string]: unknown
+}
+
+// 单仓规则豁免记录
+export interface ComplianceExemption {
+  id: number
+  managed_repository_id: number
+  check_key: string
+  reason: string
+  applicant_id: number
+  approver_id?: number | null
+  status: 'pending' | 'approved' | 'rejected' | 'expired' | 'revoked'
+  expires_at: string
+  created_at: string
+  updated_at: string
+}
+
+export interface CreateComplianceExemptionRequest {
+  check_key: string
+  reason: string
+  expires_at: string
+}
+
+// 批量一键合格 Dry-Run 与执行契约
+export interface BatchRemediationPlanRequest {
+  repo_ids: number[]
+}
+
+export interface BatchRemediationPlanRepoItem {
+  repo_id: number
+  repo_name: string
+  status: 'ready' | 'failed'
+  can_apply: boolean
+  safe_keys: string[]
+  blocking_keys: string[]
+  manual_keys: string[]
+  error?: string
+}
+
+export interface BatchRemediationPlanResponse {
+  total_repos: number
+  ready_repos: number
+  failed_repos: number
+  total_safe_items: number
+  total_blocking_items: number
+  items: BatchRemediationPlanRepoItem[]
+}
+
+export interface BatchRemediationApplyRequest {
+  repo_ids: number[]
+  check_keys?: string[]
+  acknowledge_blocking?: boolean
+}
+
+export interface BatchRemediationApplyRepoResult {
+  repo_id: number
+  repo_name: string
+  status: 'success' | 'partial_failed' | 'failed' | 'skipped'
+  log_id?: number
+  score_after?: number
+  grade_after?: string
+  error?: string
+}
+
+export interface BatchRemediationApplyResponse {
+  total_repos: number
+  succeeded_repos: number
+  partial_failed_repos: number
+  failed_repos: number
+  skipped_repos: number
+  results: BatchRemediationApplyRepoResult[]
 }
 
 

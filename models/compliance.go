@@ -170,3 +170,30 @@ type ComplianceRemediationLog struct {
 func (ComplianceRemediationLog) TableName() string {
 	return "pipeline_compliance_remediation_logs"
 }
+
+// 合规豁免单状态常量
+const (
+	ExemptionStatusPending  = "pending"
+	ExemptionStatusApproved = "approved"
+	ExemptionStatusRejected = "rejected"
+	ExemptionStatusExpired  = "expired"
+	ExemptionStatusRevoked  = "revoked"
+)
+
+// ComplianceExemption 单仓规则豁免审批记录（支持有效期自动失效与撤销）
+type ComplianceExemption struct {
+	ID                  uint      `gorm:"primaryKey" json:"id"`
+	ManagedRepositoryID uint      `gorm:"index:idx_comp_exemptions_lookup;not null" json:"managed_repository_id"`
+	CheckKey            string    `gorm:"size:80;index:idx_comp_exemptions_lookup;not null" json:"check_key"`
+	Reason              string    `gorm:"type:text;not null" json:"reason"`
+	ApplicantID         uint      `gorm:"not null" json:"applicant_id"`
+	ApproverID          *uint     `json:"approver_id,omitempty"`
+	Status              string    `gorm:"size:20;index:idx_comp_exemptions_lookup;not null;default:'approved'" json:"status"`
+	ExpiresAt           time.Time `gorm:"not null" json:"expires_at"`
+	CreatedAt           time.Time `json:"created_at"`
+	UpdatedAt           time.Time `json:"updated_at"`
+}
+
+func (ComplianceExemption) TableName() string {
+	return "pipeline_compliance_exemptions"
+}

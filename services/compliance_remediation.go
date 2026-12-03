@@ -1822,3 +1822,292 @@ func summarizeItemResultsStatus(items []models.RemediationItemResult) string {
 	}
 	return models.RemediationStatusSuccess
 }
+
+// BatchRemediationPlanRequest 批量「一键合格」Dry-Run 预览请求
+type BatchRemediationPlanRequest struct {
+	RepoIDs []uint `json:"repo_ids" binding:"required"`
+}
+
+// BatchRemediationPlanRepoItem 批量预览汇总中的单仓结果
+type BatchRemediationPlanRepoItem struct {
+	RepoID       uint     `json:"repo_id"`
+	RepoName     string   `json:"repo_name"`
+	Status       string   `json:"status"` // ready | failed
+	CanApply     bool     `json:"can_apply"`
+	SafeKeys     []string `json:"safe_keys"`
+	BlockingKeys []string `json:"blocking_keys"`
+	ManualKeys   []string `json:"manual_keys"`
+	Error        string   `json:"error,omitempty"`
+}
+
+// BatchRemediationPlanResponse 批量「一键合格」Dry-Run 影响评估汇总响应
+type BatchRemediationPlanResponse struct {
+	TotalRepos         int                            `json:"total_repos"`
+	ReadyRepos         int                            `json:"ready_repos"`
+	FailedRepos        int                            `json:"failed_repos"`
+	TotalSafeItems     int                            `json:"total_safe_items"`
+	TotalBlockingItems int                            `json:"total_blocking_items"`
+	Items              []BatchRemediationPlanRepoItem `json:"items"`
+}
+
+// BatchRemediationApplyRequest 批量「一键合格」下发请求
+type BatchRemediationApplyRequest struct {
+	RepoIDs             []uint   `json:"repo_ids" binding:"required"`
+	CheckKeys           []string `json:"check_keys"`
+	AcknowledgeBlocking bool     `json:"acknowledge_blocking"`
+}
+
+// BatchRemediationApplyRepoResult 批量下发中的单仓执行结果
+type BatchRemediationApplyRepoResult struct {
+	RepoID     uint   `json:"repo_id"`
+	RepoName   string `json:"repo_name"`
+	Status     string `json:"status"` // success | partial_failed | failed | skipped
+	LogID      uint   `json:"log_id,omitempty"`
+	ScoreAfter *int   `json:"score_after,omitempty"`
+	GradeAfter string `json:"grade_after,omitempty"`
+	Error      string `json:"error,omitempty"`
+}
+
+// BatchRemediationApplyResponse 批量「一键合格」执行汇总响应
+type BatchRemediationApplyResponse struct {
+	TotalRepos         int                               `json:"total_repos"`
+	SucceededRepos     int                               `json:"succeeded_repos"`
+	PartialFailedRepos int                               `json:"partial_failed_repos"`
+	FailedRepos        int                               `json:"failed_repos"`
+	SkippedRepos       int                               `json:"skipped_repos"`
+	Results            []BatchRemediationApplyRepoResult `json:"results"`
+}
+
+func normalizeDistinctRepoIDs(ids []uint) []uint {
+	seen := make(map[uint]bool, len(ids))
+	out := make([]uint, 0, len(ids))
+	for _, id := range ids {
+		if id == 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
+}
+
+func (s *ComplianceRemediationService) batchConcurrency() int {
+	c := 5
+	if s.cfg != nil && s.cfg.Compliance.AuditConcurrency > 0 {
+		c = s.cfg.Compliance.AuditConcurrency
+	}
+	if c > 10 {
+		c = 10
+	}
+	return c
+}
+
+// BatchPlan 并发生成多个仓库的「一键合格」Dry-Run Diff 影响评估汇总（仅信号量限流，不写远端）
+func (s *ComplianceRemediationService) BatchPlan(
+	ctx context.Context,
+	userID uint,
+	roles []string,
+	req BatchRemediationPlanRequest,
+) (*BatchRemediationPlanResponse, error) {
+	repoIDs := normalizeDistinctRepoIDs(req.RepoIDs)
+	if len(repoIDs) == 0 {
+		return nil, NewServiceError(http.StatusBadRequest, "请至少选择一个代码仓")
+	}
+	if len(repoIDs) > 200 {
+		return nil, NewServiceError(http.StatusBadRequest, "单次批量预览最多支持 200 个代码仓")
+	}
+
+	items := make([]BatchRemediationPlanRepoItem, len(repoIDs))
+	sem := make(chan struct{}, s.batchConcurrency())
+	var wg sync.WaitGroup
+
+	for idx, rID := range repoIDs {
+		wg.Add(1)
+		go func(i int, repoID uint) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			plan, err := s.Plan(ctx, repoID, userID, roles)
+			if err != nil {
+				repoName := ""
+				if r, rErr := s.managedRepo.FindByID(ctx, repoID); rErr == nil && r != nil {
+					repoName = r.Name
+				}
+				items[i] = BatchRemediationPlanRepoItem{
+					RepoID:   repoID,
+					RepoName: repoName,
+					Status:   "failed",
+					Error:    err.Error(),
+				}
+				return
+			}
+
+			safeKeys := make([]string, 0)
+			blockingKeys := make([]string, 0)
+			manualKeys := make([]string, 0)
+			for _, p := range plan.Items {
+				if p.RemediationType == models.RemediationTypeAuto && p.RiskLevel == models.RiskLevelSafe {
+					safeKeys = append(safeKeys, p.CheckKey)
+				} else if p.RemediationType == models.RemediationTypeAuto && p.RiskLevel == models.RiskLevelBlocking {
+					blockingKeys = append(blockingKeys, p.CheckKey)
+				} else {
+					manualKeys = append(manualKeys, p.CheckKey)
+				}
+			}
+			items[i] = BatchRemediationPlanRepoItem{
+				RepoID:       repoID,
+				RepoName:     plan.RepoName,
+				Status:       "ready",
+				CanApply:     plan.CanApply,
+				SafeKeys:     safeKeys,
+				BlockingKeys: blockingKeys,
+				ManualKeys:   manualKeys,
+			}
+		}(idx, rID)
+	}
+	wg.Wait()
+
+	resp := &BatchRemediationPlanResponse{
+		TotalRepos: len(items),
+		Items:      items,
+	}
+	for _, it := range items {
+		if it.Status == "ready" {
+			resp.ReadyRepos++
+			resp.TotalSafeItems += len(it.SafeKeys)
+			resp.TotalBlockingItems += len(it.BlockingKeys)
+		} else {
+			resp.FailedRepos++
+		}
+	}
+	return resp, nil
+}
+
+// BatchApply 使用信号量限流并发执行多仓「一键合格」（未指定 CheckKeys 时默认仅自动执行 safe 项）
+func (s *ComplianceRemediationService) BatchApply(
+	ctx context.Context,
+	operatorID uint,
+	operatorName string,
+	roles []string,
+	req BatchRemediationApplyRequest,
+) (*BatchRemediationApplyResponse, error) {
+	repoIDs := normalizeDistinctRepoIDs(req.RepoIDs)
+	if len(repoIDs) == 0 {
+		return nil, NewServiceError(http.StatusBadRequest, "请至少选择一个代码仓")
+	}
+	if len(repoIDs) > 200 {
+		return nil, NewServiceError(http.StatusBadRequest, "单次批量修复最多支持 200 个代码仓")
+	}
+
+	explicitKeys := normalizeDistinctKeys(req.CheckKeys)
+	results := make([]BatchRemediationApplyRepoResult, len(repoIDs))
+	sem := make(chan struct{}, s.batchConcurrency())
+	var wg sync.WaitGroup
+
+	for idx, rID := range repoIDs {
+		wg.Add(1)
+		go func(i int, repoID uint) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			repo, err := s.managedRepo.FindByID(ctx, repoID)
+			if err != nil {
+				results[i] = BatchRemediationApplyRepoResult{
+					RepoID: repoID,
+					Status: "failed",
+					Error:  err.Error(),
+				}
+				return
+			}
+			if !s.complianceSvc.CanOperateRepoCompliance(operatorID, roles, repo) {
+				results[i] = BatchRemediationApplyRepoResult{
+					RepoID:   repoID,
+					RepoName: repo.Name,
+					Status:   "failed",
+					Error:    "无权操作该仓库合规修复",
+				}
+				return
+			}
+
+			var keysToApply []string
+			if len(explicitKeys) > 0 {
+				keysToApply = explicitKeys
+			} else {
+				plan, pErr := s.Plan(ctx, repoID, operatorID, roles)
+				if pErr != nil {
+					results[i] = BatchRemediationApplyRepoResult{
+						RepoID:   repoID,
+						RepoName: repo.Name,
+						Status:   "failed",
+						Error:    pErr.Error(),
+					}
+					return
+				}
+				for _, it := range plan.Items {
+					if it.RemediationType == models.RemediationTypeAuto && it.RiskLevel == models.RiskLevelSafe && it.PreflightPassed {
+						keysToApply = append(keysToApply, it.CheckKey)
+					}
+				}
+			}
+			if len(keysToApply) == 0 {
+				results[i] = BatchRemediationApplyRepoResult{
+					RepoID:   repoID,
+					RepoName: repo.Name,
+					Status:   "skipped",
+				}
+				return
+			}
+
+			execResp, applyErr := s.applyInternal(ctx, repo, operatorID, operatorName, ApplyRemediationRequest{
+				CheckKeys:           keysToApply,
+				AcknowledgeBlocking: req.AcknowledgeBlocking,
+			}, models.RemediationActionApply)
+			if applyErr != nil {
+				results[i] = BatchRemediationApplyRepoResult{
+					RepoID:   repoID,
+					RepoName: repo.Name,
+					Status:   "failed",
+					Error:    applyErr.Error(),
+				}
+				return
+			}
+
+			out := BatchRemediationApplyRepoResult{
+				RepoID:   repoID,
+				RepoName: repo.Name,
+				Status:   models.RemediationStatusSuccess,
+			}
+			if execResp.Log != nil {
+				out.LogID = execResp.Log.ID
+				out.Status = execResp.Log.Status
+			}
+			if execResp.Report != nil {
+				score := execResp.Report.Score
+				out.ScoreAfter = &score
+				out.GradeAfter = execResp.Report.Grade
+			}
+			results[i] = out
+		}(idx, rID)
+	}
+	wg.Wait()
+
+	resp := &BatchRemediationApplyResponse{
+		TotalRepos: len(results),
+		Results:    results,
+	}
+	for _, r := range results {
+		switch r.Status {
+		case models.RemediationStatusSuccess:
+			resp.SucceededRepos++
+		case models.RemediationStatusPartialFailed:
+			resp.PartialFailedRepos++
+		case "skipped":
+			resp.SkippedRepos++
+		default:
+			resp.FailedRepos++
+		}
+	}
+	return resp, nil
+}

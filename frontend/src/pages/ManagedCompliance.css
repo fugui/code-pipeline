@@ -264,3 +264,200 @@
   font-size: 11px;
   color: var(--color-text-muted);
 }
+
+/* ── 多基线切换栏与适用范围条 ── */
+.code-compliance-switcher {
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.code-compliance-switcher-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.code-compliance-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.code-compliance-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--color-border-primary);
+  background: var(--color-bg-surface);
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+}
+
+.code-compliance-tab:hover {
+  border-color: var(--color-primary);
+  color: var(--color-text-primary);
+  background: var(--color-bg-hover);
+}
+
+.code-compliance-tab--active {
+  border-color: var(--color-primary);
+  background: var(--color-primary-bg);
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+.code-compliance-tab-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--color-bg-muted);
+  color: var(--color-text-secondary);
+}
+
+.code-compliance-tab-badge--default {
+  background: var(--color-primary);
+  color: var(--color-text-white);
+}
+
+.code-compliance-switcher-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.code-compliance-scope-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--color-border-primary);
+  font-size: 12px;
+}
+
+.code-compliance-scope-label {
+  color: var(--color-text-secondary);
+  font-weight: 500;
+}
+
+.code-compliance-scope-hint {
+  color: var(--color-text-muted);
+}
+
+.code-compliance-scope-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.code-compliance-scope-pill {
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--color-border-primary);
+  background: var(--color-bg-muted);
+  color: var(--color-text-primary);
+  font-size: 12px;
+}
+
+/* ── 基线编辑弹窗 ── */
+.code-compliance-modal-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.code-compliance-modal-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.code-compliance-modal-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.code-compliance-modal-input,
+.code-compliance-modal-textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--color-border-primary);
+  background: var(--color-bg-input);
+  color: var(--color-text-primary);
+  font-size: 13px;
+  font-family: inherit;
+  box-sizing: border-box;
+}
+
+.code-compliance-modal-checkbox-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--color-text-primary);
+  cursor: pointer;
+}
+
+.code-compliance-group-list {
+  max-height: 220px;
+  overflow-y: auto;
+  border: 1px solid var(--color-border-primary);
+  border-radius: 6px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--color-bg-surface);
+}
+
+.code-compliance-group-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--color-text-primary);
+}
+
+.code-compliance-group-option:hover {
+  background: var(--color-bg-hover);
+}
+
+.code-compliance-group-option--selected {
+  background: var(--color-primary-bg);
+}
+
+.code-compliance-group-name {
+  word-break: break-all;
+}
+
+.code-compliance-modal-empty {
+  padding: 12px;
+  text-align: center;
+  border: 1px dashed var(--color-border-primary);
+  border-radius: 6px;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.code-compliance-modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--color-border-primary);
+}

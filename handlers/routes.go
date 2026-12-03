@@ -87,6 +87,7 @@ func RegisterRoutes(r *gin.Engine, h *Handlers) {
 			api.POST("/managed-repos/:id/compliance/remediate/apply", h.ApplyRepoComplianceRemediation)
 			api.POST("/managed-repos/:id/compliance/remediate/:log_id/rollback", h.RollbackRepoComplianceRemediation)
 			api.GET("/managed-repos/:id/compliance/remediate/logs", h.ListRepoComplianceRemediationLogs)
+			api.GET("/managed-repos/:id/compliance/exemptions", h.ListRepoComplianceExemptions)
 			api.GET("/managed-repos/dashboard/stats", h.GetManagedDashboardStats)
 
 			// 流水线配置与方案只读/触发接口
@@ -143,6 +144,10 @@ func RegisterRoutes(r *gin.Engine, h *Handlers) {
 				admin.POST("/managed-repos/compliance/audit", h.TriggerComplianceAudit)
 				admin.GET("/managed-repos/compliance/audit-jobs/:job_id", h.GetComplianceAuditJob)
 				admin.POST("/managed-repos/:id/compliance/remote-check", h.TriggerRepoRemoteProtectionCheck)
+				admin.POST("/managed-repos/:id/compliance/exemptions", h.CreateRepoComplianceExemption)
+				admin.DELETE("/managed-repos/:id/compliance/exemptions/:exemption_id", h.DeleteRepoComplianceExemption)
+				admin.POST("/managed-repos/compliance/batch-remediate/plan", h.BatchPlanComplianceRemediation)
+				admin.POST("/managed-repos/compliance/batch-remediate/apply", h.BatchApplyComplianceRemediation)
 
 				// Committer 个体管理写/管控接口
 				admin.POST("/managed-repos/committers", h.CreateCommitter)

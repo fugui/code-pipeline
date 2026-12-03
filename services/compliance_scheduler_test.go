@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -389,4 +390,93 @@ func TestComplianceScheduler_GracefulStopOnContextCancel(t *testing.T) {
 	}
 	// 防止未使用的 json 导入告警
 	_ = json.Valid
+}
+
+func TestComplianceScheduler_CriticalDriftAlert(t *testing.T) {
+	db := setupIsolatedTestDB(t, "pipeline_comp_drift")
+	store := repositories.NewStore(db)
+	ctx := context.Background()
+
+	// 昨日快照：critical 规则 disable_merge_by_self 为 passed；非 critical 规则 has_description 为 passed
+	yesterday := time.Now().AddDate(0, 0, -1).Format("2006-01-02")
+	prevDetails, _ := json.Marshal([]models.ComplianceCheckResult{
+		{CheckKey: "disable_merge_by_self", Label: "禁止自己合并自己的 MR", Severity: "critical", Status: models.ComplianceStatusPassed, Passed: true},
+		{CheckKey: "has_description", Label: "仓库有描述信息", Severity: "suggestion", Status: models.ComplianceStatusPassed, Passed: true},
+	})
+	currDetails, _ := json.Marshal([]models.ComplianceCheckResult{
+		{CheckKey: "disable_merge_by_self", Label: "禁止自己合并自己的 MR", Severity: "critical", Status: models.ComplianceStatusFailed, Passed: false},
+		{CheckKey: "has_description", Label: "仓库有描述信息", Severity: "suggestion", Status: models.ComplianceStatusFailed, Passed: false},
+	})
+	drifts := DetectCriticalDrift(
+		&models.RepoComplianceReport{Details: prevDetails},
+		&models.RepoComplianceReport{Details: currDetails},
+	)
+	if len(drifts) != 1 || drifts[0].CheckKey != "disable_merge_by_self" {
+		t.Fatalf("expected only critical rule drift, got %+v", drifts)
+	}
+
+	// 集成测试：定时/全量巡检中当昨日 passed 的 critical 规则变为 failed 时触发 SetDriftHandler
+	mg := models.ManagedGroup{ID: 1, Name: "drift-grp", Path: "drift-grp", FullPath: "drift-grp"}
+	db.Create(&mg)
+	repo := models.ManagedRepository{ID: 301, ManagedGroupID: 1, Name: "drift-repo", DefaultBranch: "master", IsActive: true}
+	db.Create(&repo)
+	tYesterday, _ := time.Parse("2006-01-02", yesterday)
+	if err := store.Compliance.ReplaceRepoReport(ctx, repo.ID, &models.RepoComplianceReport{
+		SnapshotDate: yesterday,
+		Score:        95,
+		Grade:        "A",
+		Details:      prevDetails,
+		AuditedAt:    tYesterday,
+	}); err != nil {
+		t.Fatalf("ReplaceRepoReport yesterday failed: %v", err)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		if strings.Contains(r.URL.Path, "mr_setting") || strings.Contains(r.URL.Path, "merge_request") {
+			_, _ = w.Write([]byte(`{"merge_request_setting":{"disable_merge_by_self":false}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":301,"description":""}`))
+	}))
+	defer server.Close()
+
+	cfg := &models.Config{}
+	cfg.CodeHub.BaseURL = server.URL
+	cfg.Compliance.AuditConcurrency = 1
+	chClient := codehub.NewHTTPClient(cfg.CodeHub, server.Client())
+	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, nil, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	sched := NewComplianceScheduler(store.Compliance, store.ManagedRepos, compSvc, &spyBranchAuditor{}, cfg).
+		WithTiming(5*time.Second, 5*time.Millisecond, 0)
+
+	var (
+		mu     sync.Mutex
+		alerts []ComplianceDriftAlert
+	)
+	sched.SetDriftHandler(func(_ context.Context, alert ComplianceDriftAlert) {
+		mu.Lock()
+		alerts = append(alerts, alert)
+		mu.Unlock()
+	})
+
+	if err := sched.auditSingleRepoWithRetry(ctx, &repo); err != nil {
+		t.Fatalf("auditSingleRepoWithRetry failed: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(alerts) != 1 || alerts[0].RepoID != repo.ID || len(alerts[0].Items) == 0 {
+		t.Fatalf("expected 1 critical drift alert for repo %d, got %+v", repo.ID, alerts)
+	}
+	foundSelfMerge := false
+	for _, it := range alerts[0].Items {
+		if it.CheckKey == "disable_merge_by_self" {
+			foundSelfMerge = true
+		}
+		if it.CheckKey == "has_description" {
+			t.Errorf("suggestion rule should not trigger critical drift alert: %+v", it)
+		}
+	}
+	if !foundSelfMerge {
+		t.Fatalf("expected disable_merge_by_self in drift alert items, got %+v", alerts[0].Items)
+	}
 }

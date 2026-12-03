@@ -565,3 +565,147 @@ func TestAuditRepoCompliance_StorageUnitMBAndBytes(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveBaselineForRepo_GroupPrecedence(t *testing.T) {
+	db := setupIsolatedTestDB(t, "pipeline_comp_multi_base")
+	store := repositories.NewStore(db)
+	ctx := context.Background()
+
+	rootGroup := models.ManagedGroup{ID: 10, Name: "root-org", FullPath: "root-org"}
+	childGroup := models.ManagedGroup{ID: 20, Name: "child-team", FullPath: "root-org/child-team", ParentID: &rootGroup.ID}
+	otherGroup := models.ManagedGroup{ID: 30, Name: "other-team", FullPath: "other-team"}
+	db.Create(&rootGroup)
+	db.Create(&childGroup)
+	db.Create(&otherGroup)
+
+	repoInChild := models.ManagedRepository{ID: 101, ManagedGroupID: childGroup.ID, Name: "svc-child", DefaultBranch: "master"}
+	repoInOther := models.ManagedRepository{ID: 102, ManagedGroupID: otherGroup.ID, Name: "svc-other", DefaultBranch: "master"}
+	db.Create(&repoInChild)
+	db.Create(&repoInOther)
+
+	svc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, nil, nil, store.CodeRepos, store.Pipelines, store.Committers, &models.Config{})
+	defBaseline, err := svc.GetGlobalBaseline(ctx)
+	if err != nil {
+		t.Fatalf("GetGlobalBaseline failed: %v", err)
+	}
+
+	parentBase, err := svc.CreateBaseline(ctx, ComplianceBaselineCreateInput{
+		Name:     "root-org-baseline",
+		GroupIDs: []uint{rootGroup.ID},
+	})
+	if err != nil {
+		t.Fatalf("CreateBaseline parent failed: %v", err)
+	}
+	childBase, err := svc.CreateBaseline(ctx, ComplianceBaselineCreateInput{
+		Name:     "child-team-baseline",
+		GroupIDs: []uint{childGroup.ID},
+	})
+	if err != nil {
+		t.Fatalf("CreateBaseline child failed: %v", err)
+	}
+
+	// 子组优先于父组和全局默认
+	resolvedChild, err := svc.ResolveBaselineForRepo(ctx, &repoInChild)
+	if err != nil {
+		t.Fatalf("ResolveBaselineForRepo child failed: %v", err)
+	}
+	if resolvedChild.ID != childBase.ID {
+		t.Fatalf("expected childBase ID=%d, got ID=%d (%s)", childBase.ID, resolvedChild.ID, resolvedChild.Name)
+	}
+
+	// 未匹配任何自定义基线的仓回退到全局默认基线
+	resolvedOther, err := svc.ResolveBaselineForRepo(ctx, &repoInOther)
+	if err != nil {
+		t.Fatalf("ResolveBaselineForRepo other failed: %v", err)
+	}
+	if resolvedOther.ID != defBaseline.ID {
+		t.Fatalf("expected default baseline ID=%d, got ID=%d", defBaseline.ID, resolvedOther.ID)
+	}
+
+	// 若删除子组基线，应自动继承父组基线
+	if _, err := svc.DeleteBaseline(ctx, childBase.ID); err != nil {
+		t.Fatalf("DeleteBaseline failed: %v", err)
+	}
+	resolvedFallbackParent, err := svc.ResolveBaselineForRepo(ctx, &repoInChild)
+	if err != nil {
+		t.Fatalf("ResolveBaselineForRepo parent fallback failed: %v", err)
+	}
+	if resolvedFallbackParent.ID != parentBase.ID {
+		t.Fatalf("expected parentBase ID=%d, got ID=%d", parentBase.ID, resolvedFallbackParent.ID)
+	}
+}
+
+func TestAuditRepoCompliance_ExemptionActiveAndExpired(t *testing.T) {
+	db := setupIsolatedTestDB(t, "pipeline_comp_exemption")
+	store := repositories.NewStore(db)
+	ctx := context.Background()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":201,"description":"","disable_merge_by_self":false,"require_merge_request":false}`))
+	}))
+	defer server.Close()
+
+	repo := models.ManagedRepository{ID: 201, Name: "exempt-repo", DefaultBranch: "master"}
+	db.Create(&repo)
+
+	cfg := &models.Config{}
+	cfg.CodeHub.BaseURL = server.URL
+	svc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, codehub.NewHTTPClient(cfg.CodeHub, server.Client()), nil, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	baseline, err := svc.GetGlobalBaseline(ctx)
+	if err != nil {
+		t.Fatalf("GetGlobalBaseline failed: %v", err)
+	}
+
+	// 新增有效豁免 (disable_merge_by_self) 与过期豁免 (has_description)
+	exActive, err := svc.CreateRepoExemption(ctx, repo.ID, ComplianceExemptionCreateInput{
+		CheckKey:    "disable_merge_by_self",
+		Reason:      "过渡期允许自合",
+		ExpiresAt:   time.Now().UTC().Add(72 * time.Hour),
+		ApplicantID: 9,
+	})
+	if err != nil {
+		t.Fatalf("CreateRepoExemption failed: %v", err)
+	}
+	// 直接插入过期豁免以验证过期不生效
+	_ = store.Compliance.CreateExemption(ctx, &models.ComplianceExemption{
+		ManagedRepositoryID: repo.ID,
+		CheckKey:            "has_description",
+		Reason:              "已过期豁免",
+		ApplicantID:         9,
+		Status:              models.ExemptionStatusApproved,
+		ExpiresAt:           time.Now().UTC().Add(-1 * time.Hour),
+	})
+
+	rep1, err := svc.AuditRepoCompliance(ctx, &repo, baseline)
+	if err != nil {
+		t.Fatalf("AuditRepoCompliance failed: %v", err)
+	}
+	if rep1.ExemptedChecks != 1 {
+		t.Fatalf("expected ExemptedChecks=1, got %d", rep1.ExemptedChecks)
+	}
+	var res1 []models.ComplianceCheckResult
+	_ = json.Unmarshal(rep1.Details, &res1)
+	for _, r := range res1 {
+		if r.CheckKey == "disable_merge_by_self" {
+			if r.Status != models.ComplianceStatusExempted || !r.Passed || r.ExemptionID == nil || *r.ExemptionID != exActive.ID {
+				t.Errorf("expected exempted status with ID %d, got %+v", exActive.ID, r)
+			}
+		}
+		if r.CheckKey == "has_description" && r.Status != models.ComplianceStatusFailed {
+			t.Errorf("expected expired exemption to stay failed, got %+v", r)
+		}
+	}
+
+	// 撤销豁免后再次巡检，应恢复为 failed
+	if _, err := svc.RevokeRepoExemption(ctx, repo.ID, exActive.ID); err != nil {
+		t.Fatalf("RevokeRepoExemption failed: %v", err)
+	}
+	rep2, err := svc.AuditRepoCompliance(ctx, &repo, baseline)
+	if err != nil {
+		t.Fatalf("AuditRepoCompliance after revoke failed: %v", err)
+	}
+	if rep2.ExemptedChecks != 0 {
+		t.Fatalf("expected ExemptedChecks=0 after revoke, got %d", rep2.ExemptedChecks)
+	}
+}

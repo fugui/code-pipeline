@@ -11,6 +11,7 @@ import {
   hasSelectedBlockingKey,
   matchesComplianceFilter,
   normalizeCheckStatus,
+  parseBaselineGroupIds,
   summarizeComplianceReport,
 } from './complianceHelpers.ts';
 import type {
@@ -324,5 +325,16 @@ describe('remediation helpers (M6)', () => {
     assert.equal(canRollbackRemediationLog({ ...applyLog, action_type: 'rollback' }), false);
     assert.equal(canRollbackRemediationLog({ ...applyLog, status: 'running' }), false);
     assert.equal(canRollbackRemediationLog({ ...applyLog, selected_keys: [] }), false);
+  });
+});
+
+describe('parseBaselineGroupIds', () => {
+  it('兼容数组、JSON 字符串、非法输入与去重', () => {
+    assert.deepEqual(parseBaselineGroupIds(undefined), []);
+    assert.deepEqual(parseBaselineGroupIds(null), []);
+    assert.deepEqual(parseBaselineGroupIds(''), []);
+    assert.deepEqual(parseBaselineGroupIds('not-json'), []);
+    assert.deepEqual(parseBaselineGroupIds([10, 20, 10, 0, -1]), [10, 20]);
+    assert.deepEqual(parseBaselineGroupIds('[3, 5, 3]'), [3, 5]);
   });
 });

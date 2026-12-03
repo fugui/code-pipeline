@@ -247,17 +247,10 @@ func calculateGrade(score int) string {
 	}
 }
 
-// GetGlobalBaseline 获取或创建全局统一的合规基线模板，并自动补齐缺失的新默认规则
-func (s *ComplianceService) GetGlobalBaseline(ctx context.Context) (*models.ComplianceBaseline, error) {
-	s.EnsureDefaultBaseline(ctx)
-	baseline, err := s.complianceRepo.FindDefaultBaseline(ctx)
-	if err != nil {
-		baseline, err = s.complianceRepo.FindFirstBaseline(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("未找到合规基线模板: %w", err)
-		}
+func (s *ComplianceService) syncBaselineDefaultRules(ctx context.Context, baseline *models.ComplianceBaseline) {
+	if baseline == nil {
+		return
 	}
-
 	var existingRules []models.ComplianceRule
 	if len(baseline.Rules) > 0 {
 		if unmarshalErr := json.Unmarshal(baseline.Rules, &existingRules); unmarshalErr != nil {
@@ -297,7 +290,45 @@ func (s *ComplianceService) GetGlobalBaseline(ctx context.Context) (*models.Comp
 			}
 		}
 	}
+}
 
+// GetGlobalBaseline 获取或创建全局统一的合规基线模板，并自动补齐缺失的新默认规则
+func (s *ComplianceService) GetGlobalBaseline(ctx context.Context) (*models.ComplianceBaseline, error) {
+	s.EnsureDefaultBaseline(ctx)
+	baseline, err := s.complianceRepo.FindDefaultBaseline(ctx)
+	if err != nil {
+		baseline, err = s.complianceRepo.FindFirstBaseline(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("未找到合规基线模板: %w", err)
+		}
+	}
+	s.syncBaselineDefaultRules(ctx, baseline)
+	return baseline, nil
+}
+
+// ListBaselines 查询全部合规基线模板（默认基线排首位）
+func (s *ComplianceService) ListBaselines(ctx context.Context) ([]models.ComplianceBaseline, error) {
+	s.EnsureDefaultBaseline(ctx)
+	items, err := s.complianceRepo.ListBaselines(ctx)
+	if err != nil {
+		return nil, WrapServiceError(http.StatusInternalServerError, "查询合规基线列表失败", err)
+	}
+	for i := range items {
+		s.syncBaselineDefaultRules(ctx, &items[i])
+	}
+	return items, nil
+}
+
+// GetBaselineByID 根据 ID 查询合规基线模板
+func (s *ComplianceService) GetBaselineByID(ctx context.Context, id uint) (*models.ComplianceBaseline, error) {
+	baseline, err := s.complianceRepo.FindBaselineByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			return nil, NewServiceError(http.StatusNotFound, "合规基线不存在")
+		}
+		return nil, WrapServiceError(http.StatusInternalServerError, "查询合规基线失败", err)
+	}
+	s.syncBaselineDefaultRules(ctx, baseline)
 	return baseline, nil
 }
 
@@ -451,9 +482,69 @@ func (s *ComplianceService) DeleteBaseline(ctx context.Context, id uint) (*model
 	return baseline, nil
 }
 
-// ResolveBaselineForRepo 找到仓库适用的合规基线模板（全局统一基线）
+// ResolveBaselineForRepo 按代码组祖先链由近及远匹配基线模板，未命中则回退到全局默认基线
 func (s *ComplianceService) ResolveBaselineForRepo(ctx context.Context, repo *models.ManagedRepository) (*models.ComplianceBaseline, error) {
+	s.EnsureDefaultBaseline(ctx)
+	if repo != nil && repo.ManagedGroupID > 0 && s.groupRepo != nil {
+		baselines, bErr := s.complianceRepo.ListBaselines(ctx)
+		if bErr == nil && len(baselines) > 0 {
+			groups, gErr := s.groupRepo.ListAllOrdered(ctx)
+			if gErr == nil {
+				groupByID := make(map[uint]models.ManagedGroup, len(groups))
+				for _, g := range groups {
+					groupByID[g.ID] = g
+				}
+				chain := buildGroupAncestorChain(groupByID, repo.ManagedGroupID)
+				for _, gid := range chain {
+					for i := range baselines {
+						if baselines[i].IsDefault {
+							continue
+						}
+						if baselineBindsGroup(&baselines[i], gid) {
+							s.syncBaselineDefaultRules(ctx, &baselines[i])
+							return &baselines[i], nil
+						}
+					}
+				}
+			}
+		}
+	}
 	return s.GetGlobalBaseline(ctx)
+}
+
+func buildGroupAncestorChain(groupByID map[uint]models.ManagedGroup, startGroupID uint) []uint {
+	chain := make([]uint, 0, 8)
+	visited := make(map[uint]bool, 8)
+	curr := startGroupID
+	for curr > 0 && len(chain) < 32 {
+		if visited[curr] {
+			break
+		}
+		visited[curr] = true
+		chain = append(chain, curr)
+		g, ok := groupByID[curr]
+		if !ok || g.ParentID == nil || *g.ParentID == 0 {
+			break
+		}
+		curr = *g.ParentID
+	}
+	return chain
+}
+
+func baselineBindsGroup(baseline *models.ComplianceBaseline, groupID uint) bool {
+	if baseline == nil || len(baseline.GroupIDs) == 0 || groupID == 0 {
+		return false
+	}
+	var ids []uint
+	if err := json.Unmarshal(baseline.GroupIDs, &ids); err != nil {
+		return false
+	}
+	for _, id := range ids {
+		if id == groupID {
+			return true
+		}
+	}
+	return false
 }
 
 // AuditRepoCompliance 对单个仓库执行 Fail-Closed 四态合规检查并生成按日快照报告
@@ -522,6 +613,18 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 	}
 
 	matchedProtected := findProtectedBranchMatch(remoteProtectedBranches, defaultBranch)
+
+	exemptionMap := make(map[string]models.ComplianceExemption)
+	activeExemptions, exErr := s.complianceRepo.ListActiveExemptionsByRepoID(ctx, repo.ID, time.Now().UTC())
+	if exErr != nil {
+		log.Printf("[Compliance] 查询仓库 %d 有效豁免失败: %v", repo.ID, exErr)
+	} else {
+		for _, ex := range activeExemptions {
+			if _, exists := exemptionMap[ex.CheckKey]; !exists {
+				exemptionMap[ex.CheckKey] = ex
+			}
+		}
+	}
 
 	var results []models.ComplianceCheckResult
 	totalWeight := 0
@@ -896,6 +999,21 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 			continue
 		}
 
+		if result.Status != models.ComplianceStatusPassed {
+			if ex, ok := exemptionMap[rule.CheckKey]; ok {
+				exID := ex.ID
+				result.Status = models.ComplianceStatusExempted
+				result.Passed = true
+				result.ExemptionID = &exID
+				expDate := ex.ExpiresAt.Format("2006-01-02")
+				if strings.TrimSpace(result.CurrentValue) != "" {
+					result.CurrentValue = fmt.Sprintf("%s (已豁免至 %s)", result.CurrentValue, expDate)
+				} else {
+					result.CurrentValue = fmt.Sprintf("已豁免至 %s", expDate)
+				}
+			}
+		}
+
 		if result.Status == models.ComplianceStatusPassed || result.Status == models.ComplianceStatusExempted {
 			passedWeight += weight
 		}
@@ -1016,6 +1134,108 @@ func (s *ComplianceService) CanOperateRepoCompliance(userID uint, roles []string
 		}
 	}
 	return repo != nil && userID > 0 && repo.OwnerID > 0 && repo.OwnerID == userID
+}
+
+// ComplianceExemptionCreateInput 定义新增单仓规则豁免入参
+type ComplianceExemptionCreateInput struct {
+	CheckKey    string
+	Reason      string
+	ExpiresAt   time.Time
+	ApplicantID uint
+	ApproverID  *uint
+}
+
+func isKnownComplianceCheckKey(checkKey string) bool {
+	for _, r := range DefaultComplianceRules() {
+		if r.CheckKey == checkKey {
+			return true
+		}
+	}
+	return false
+}
+
+// ListRepoExemptions 查询单仓的全部规则豁免记录
+func (s *ComplianceService) ListRepoExemptions(ctx context.Context, repoID uint) ([]models.ComplianceExemption, error) {
+	if _, err := s.managedRepo.FindByID(ctx, repoID); err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			return nil, NewServiceError(http.StatusNotFound, "仓库不存在")
+		}
+		return nil, WrapServiceError(http.StatusInternalServerError, "查询仓库失败", err)
+	}
+	items, err := s.complianceRepo.ListExemptionsByRepoID(ctx, repoID)
+	if err != nil {
+		return nil, WrapServiceError(http.StatusInternalServerError, "查询合规豁免失败", err)
+	}
+	return items, nil
+}
+
+// CreateRepoExemption 新增/审批单仓规则豁免，并自动触发单仓合规复检刷新状态
+func (s *ComplianceService) CreateRepoExemption(ctx context.Context, repoID uint, input ComplianceExemptionCreateInput) (*models.ComplianceExemption, error) {
+	repo, err := s.managedRepo.FindByID(ctx, repoID)
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			return nil, NewServiceError(http.StatusNotFound, "仓库不存在")
+		}
+		return nil, WrapServiceError(http.StatusInternalServerError, "查询仓库失败", err)
+	}
+	checkKey := strings.TrimSpace(input.CheckKey)
+	if !isKnownComplianceCheckKey(checkKey) {
+		return nil, NewServiceError(http.StatusBadRequest, "无效的合规检查项 check_key")
+	}
+	reason := strings.TrimSpace(input.Reason)
+	if reason == "" {
+		return nil, NewServiceError(http.StatusBadRequest, "豁免原因不能为空")
+	}
+	if !input.ExpiresAt.After(time.Now().UTC()) {
+		return nil, NewServiceError(http.StatusBadRequest, "豁免失效时间必须晚于当前时间")
+	}
+
+	approverID := input.ApproverID
+	if approverID == nil && input.ApplicantID > 0 {
+		uid := input.ApplicantID
+		approverID = &uid
+	}
+	entry := &models.ComplianceExemption{
+		ManagedRepositoryID: repo.ID,
+		CheckKey:            checkKey,
+		Reason:              reason,
+		ApplicantID:         input.ApplicantID,
+		ApproverID:          approverID,
+		Status:              models.ExemptionStatusApproved,
+		ExpiresAt:           input.ExpiresAt.UTC(),
+	}
+	if err := s.complianceRepo.CreateExemption(ctx, entry); err != nil {
+		return nil, WrapServiceError(http.StatusInternalServerError, "创建合规豁免失败", err)
+	}
+	return entry, nil
+}
+
+// RevokeRepoExemption 撤销单仓指定规则豁免
+func (s *ComplianceService) RevokeRepoExemption(ctx context.Context, repoID, exemptionID uint) (*models.ComplianceExemption, error) {
+	entry, err := s.complianceRepo.FindExemptionByID(ctx, exemptionID)
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			return nil, NewServiceError(http.StatusNotFound, "合规豁免记录不存在")
+		}
+		return nil, WrapServiceError(http.StatusInternalServerError, "查询合规豁免失败", err)
+	}
+	if entry.ManagedRepositoryID != repoID {
+		return nil, NewServiceError(http.StatusNotFound, "该豁免记录不属于当前仓库")
+	}
+	if entry.Status == models.ExemptionStatusRevoked {
+		return entry, nil
+	}
+	if err := s.complianceRepo.UpdateExemptionFields(ctx, entry.ID, map[string]interface{}{
+		"status":     models.ExemptionStatusRevoked,
+		"updated_at": time.Now().UTC(),
+	}); err != nil {
+		return nil, WrapServiceError(http.StatusInternalServerError, "撤销合规豁免失败", err)
+	}
+	updated, err := s.complianceRepo.FindExemptionByID(ctx, entry.ID)
+	if err != nil {
+		return entry, nil
+	}
+	return updated, nil
 }
 
 // AuditSingleRepoByIDAuthorized 校验 Owner/Admin 权限后触发单仓合规巡检

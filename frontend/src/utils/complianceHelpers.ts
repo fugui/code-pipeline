@@ -342,3 +342,39 @@ export function canRollbackRemediationLog(
   }
   return Array.isArray(log.selected_keys) && log.selected_keys.length > 0;
 }
+
+/**
+ * 解析基线模板绑定的代码组 ID 列表，兼容后端 JSON 数组与字符串形式。
+ */
+export function parseBaselineGroupIds(
+  raw: number[] | string | null | undefined,
+): number[] {
+  if (!raw) {
+    return [];
+  }
+  let parsed: unknown = raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      return [];
+    }
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(parsed)) {
+    return [];
+  }
+  const seen = new Set<number>();
+  const result: number[] = [];
+  for (const item of parsed) {
+    const num = typeof item === 'number' ? item : Number(item);
+    if (Number.isInteger(num) && num > 0 && !seen.has(num)) {
+      seen.add(num);
+      result.push(num);
+    }
+  }
+  return result;
+}

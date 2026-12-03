@@ -36,11 +36,75 @@ type ComplianceScheduler struct {
 	baseBackoff time.Duration
 	retryCount  int
 
-	mu      sync.Mutex
-	rootCtx context.Context
-	cancel  context.CancelFunc
-	started bool
-	wg      sync.WaitGroup
+	mu           sync.Mutex
+	rootCtx      context.Context
+	cancel       context.CancelFunc
+	started      bool
+	wg           sync.WaitGroup
+	driftHandler func(context.Context, ComplianceDriftAlert)
+}
+
+// ComplianceDriftItem 描述单条从 passed 劣化为 failed 的 critical 红线规则
+type ComplianceDriftItem struct {
+	CheckKey       string `json:"check_key"`
+	Label          string `json:"label"`
+	Severity       string `json:"severity"`
+	PreviousStatus string `json:"previous_status"`
+	CurrentStatus  string `json:"current_status"`
+	CurrentValue   string `json:"current_value"`
+}
+
+// ComplianceDriftAlert 描述单仓 critical 红线配置漂移劣化告警事件
+type ComplianceDriftAlert struct {
+	RepoID       uint                  `json:"repo_id"`
+	RepoName     string                `json:"repo_name"`
+	SnapshotDate string                `json:"snapshot_date"`
+	PreviousDate string                `json:"previous_date"`
+	Items        []ComplianceDriftItem `json:"items"`
+	DetectedAt   time.Time             `json:"detected_at"`
+}
+
+// SetDriftHandler 注册 critical 合规项漂移劣化告警回调函数
+func (s *ComplianceScheduler) SetDriftHandler(fn func(context.Context, ComplianceDriftAlert)) {
+	s.mu.Lock()
+	s.driftHandler = fn
+	s.mu.Unlock()
+}
+
+// DetectCriticalDrift 比对前后两份合规快照，筛选从 passed 劣化为 failed 的 critical 红线规则
+func DetectCriticalDrift(prev, curr *models.RepoComplianceReport) []ComplianceDriftItem {
+	if prev == nil || curr == nil || len(prev.Details) == 0 || len(curr.Details) == 0 {
+		return nil
+	}
+	var prevResults []models.ComplianceCheckResult
+	var currResults []models.ComplianceCheckResult
+	if err := json.Unmarshal(prev.Details, &prevResults); err != nil {
+		return nil
+	}
+	if err := json.Unmarshal(curr.Details, &currResults); err != nil {
+		return nil
+	}
+	prevStatusByKey := make(map[string]string, len(prevResults))
+	for _, r := range prevResults {
+		prevStatusByKey[r.CheckKey] = r.Status
+	}
+	var drifted []ComplianceDriftItem
+	for _, r := range currResults {
+		if r.Severity != "critical" {
+			continue
+		}
+		if prevStatusByKey[r.CheckKey] == models.ComplianceStatusPassed && r.Status == models.ComplianceStatusFailed {
+			drifted = append(drifted, ComplianceDriftItem{
+				CheckKey:       r.CheckKey,
+				Label:          r.Label,
+				Severity:       r.Severity,
+				PreviousStatus: models.ComplianceStatusPassed,
+				CurrentStatus:  r.Status,
+				CurrentValue:   r.CurrentValue,
+			})
+		}
+	}
+	return drifted
 }
 
 // NewComplianceScheduler 构造注入仓储、合规引擎、分支审计器与配置的调度器实例
@@ -399,9 +463,43 @@ func (s *ComplianceScheduler) auditSingleRepoWithRetry(ctx context.Context, repo
 		if reportHasRetryableUnknown(report) && attempt < s.retryCount {
 			continue
 		}
+		s.evaluateAndEmitDrift(ctx, repo, report)
 		return nil
 	}
 	return lastErr
+}
+
+func (s *ComplianceScheduler) evaluateAndEmitDrift(ctx context.Context, repo *models.ManagedRepository, curr *models.RepoComplianceReport) {
+	if repo == nil || curr == nil || s.complianceRepo == nil {
+		return
+	}
+	prev, err := s.complianceRepo.FindPreviousSnapshotByRepoID(ctx, repo.ID, curr.SnapshotDate)
+	if err != nil {
+		if !errors.Is(err, repositories.ErrNotFound) {
+			log.Printf("[ComplianceDrift] 查询仓库 %d 前一日快照失败: %v", repo.ID, err)
+		}
+		return
+	}
+	items := DetectCriticalDrift(prev, curr)
+	if len(items) == 0 {
+		return
+	}
+	log.Printf("[ComplianceDrift] 仓库 %s (ID=%d) 关键合规项发生配置漂移劣化 (%d 项, %s -> %s)",
+		repo.Name, repo.ID, len(items), prev.SnapshotDate, curr.SnapshotDate)
+
+	s.mu.Lock()
+	handler := s.driftHandler
+	s.mu.Unlock()
+	if handler != nil {
+		handler(ctx, ComplianceDriftAlert{
+			RepoID:       repo.ID,
+			RepoName:     repo.Name,
+			SnapshotDate: curr.SnapshotDate,
+			PreviousDate: prev.SnapshotDate,
+			Items:        items,
+			DetectedAt:   time.Now().UTC(),
+		})
+	}
 }
 
 func reportHasRetryableUnknown(report *models.RepoComplianceReport) bool {
