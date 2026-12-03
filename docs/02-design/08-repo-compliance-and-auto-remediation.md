@@ -57,10 +57,22 @@ flowchart TD
    - **MR 设置单数路径修正**：`codehub.HTTPClient.GetRemoteMrSetting` 将路径由 `/projects/{id}/merge_requests/settings` 修正为 **`GET /projects/{id}/merge_requests/setting`**（单数，修复现网必报 `400` 缺陷）。
    - **主语言 `FlexibleLanguage` 兼容解析**：将 `RemoteRepoDetail.MainRepositoryLanguage` 改为自定义 `FlexibleLanguage` 类型（实现 `UnmarshalJSON`），同时兼容现网返回的数组 `["Go", "#00ADD8"]`（取首元素）、字符串及 `null`。
    - **仓库容量单位定标**：现网 `GET /projects/{id}?statistics=true` 返回的 `statistics.storage_size` 实测单位为 **MB**。`models.CodeHubConfig` 新增 `storage_size_unit`（默认 `"mb"`，保留 `"bytes"` 兼容直连原生 GitLab），无需对现网值再除以 `1024^2`。
-   - **远端保护分支实时校验**：新增 `GetRemoteProtectedBranches(ctx, projectID)`，请求 `GET /projects/{id}/protected_branches`，解析 `{"total": N, "protected_branches": [...]}` 包装格式及内部权限布尔组（`developers/committer/master/maintainer/owner/no_one` × `can_push/can_merge`、`actions[]`）；远端报错时对应 3 条规则置为 `unknown`。
+   - **远端保护分支实时校验**：新增 `GetRemoteProtectedBranches(ctx, projectID)`，请求 `GET /projects/{id}/protected_branches`，解析 `{"total": N, "protected_branches": [...]}` 包装格式及内部权限布尔组（`developers/committer/master/maintainer/owner/no_one` × `can_push/can_merge`、`push_users[]`、`merge_users[]`、`actions[]`）；现网不存在独立 `allow_force_push` 字段，远端报错时对应 3 条规则置为 `unknown`。
    - **成员列表改调 `/members/all` 分页全量采集**：`GetRemoteRepoMembers` 路径改为 **`GET /projects/{id}/members/all?page={p}&per_page=100`**，严格按响应头 `x-next-page` 串行翻页（每次 `per_page <= 100`），解决 `/members` 漏掉组继承成员（大仓返回 0 条）的缺陷。
    - **Webhook 实时核验与防泄密**：`CheckWebhookRegistered` 改按 `x-next-page` 翻页解析裸数组 `[]struct{ID, URL}`（**丢弃明文 `token` 字段不存储不日志**），巡检发现远端与本地 `ManagedRepository.WebhookRegistered` 不一致时自动修正本地缓存；同步修复 `managed_approval_service.go` 注册失败仍写死 `true` 的缺陷。
-   - **Merge Gate 双重校验**：彻底移除 `compliance_engine.go` 中的 `Passed = true` 硬编码。新增 `CheckMergeGateRegistered(ctx, projectID)`：先读 `merge_requests/setting.evaluation_merge_gate == true`，再调 `GET /api/v4/projects/{id}/mr_verify_services` 核验存在匹配本平台 `merge_gate_callback_url` 且 `active == true` 的记录，二者同时满足方判 `passed`。
+   - **Merge Gate 双重校验**：彻底移除 `compliance_engine.go` 中的 `Passed = true` 硬编码。新增 `GetRemoteVerifyServices(ctx, projectID)`：先读 `merge_requests/setting.evaluation_merge_gate == true`，再调 `GET /api/v4/projects/{id}/mr_verify_services` 核验存在匹配本平台 `merge_gate_callback_url` 且 `active == true` 的记录，二者同时满足方判 `passed`。
+
+### 2.3 保护分支规则判定真值表（无独立 `allow_force_push` 语义）
+
+现网核实 CodeHub 保护分支响应中**不存在** `allow_force_push` 字段，推权限完全通过角色布尔组（`no_one_can_push`）与指定人名单（`push_users[]`）表达。针对目标默认分支（`default_branch` 或通配符 `*`）的判定真值表如下：
+
+| 远端保护分支状态 | `default_branch_protected` | `force_push_disabled` | `mr_audit_required` | 说明与诊断建议 |
+| :--- | :---: | :---: | :---: | :--- |
+| 未查询到匹配规则 | `failed` | `failed` | `failed` | 默认分支未受保护 |
+| 命中规则，但 `no_one_can_push=true && no_one_can_merge=true`（旧建仓空规则） | `passed` | `passed` | **`failed`** | 虽无人可推，但也无人能合入；提示「保护分支未配置可合并角色，请修复」 |
+| 命中规则，但 `no_one_can_push=false` 或 `len(push_users) > 0` | `passed` | **`failed`** | **`failed`** | 允许直接 Push / 强推绕过 MR；`current_value` 展示允许直推的角色/用户名单 |
+| 命中规则，且 `no_one_can_push=true && len(push_users)==0 && !no_one_can_merge` | `passed` | `passed` | `passed` | 严格禁止任何人直推，且存在受控可合并角色 |
+| 查询 `/protected_branches` 报错 / 超时 | `unknown` | `unknown` | `unknown` | 远端采集异常，严禁 fallback 判通过 |
 
 ---
 
@@ -124,20 +136,23 @@ sequenceDiagram
 
 ### 4.2 现网适配的写执行规范与 6 项安全护栏
 
-1. **MR 设置局部更新与外层字段核验**：
-   - `PUT /projects/{id}/merge_requests/setting`（单数路径，`PATCH` 返回 `404`）已实测为**局部更新语义**，可直接下发本次勾选的变更字段，未传字段保持原值不覆写；
-   - 对 `GET /merge_requests/setting` 响应中的 4 个外层项目级字段（`only_allow_merge_if_all_discussions_are_resolved`、`only_allow_merge_if_pipeline_succeeds`、`merge_method`、`only_allow_merge_if_vote_bigger_than`），在 M4 联调时显式确认通过 `PUT /merge_requests/setting` 还是 `PUT /projects/{id}` 下发并固化至适配器。
+1. **MR 设置与项目级外层字段统一局部更新**：
+   - `PUT /projects/{id}/merge_requests/setting`（单数路径，`PATCH` 返回 `404`）已实测为**局部更新语义**，全部 11 条 MR/质量/追溯/Merge Gate 开关（含外层 `only_allow_merge_if_pipeline_succeeds`、`only_allow_merge_if_all_discussions_are_resolved`）**统一收敛至 `PUT /projects/{id}/merge_requests/setting`** 单一端点下发，不与要求成对传参的 `PUT /projects/{id}` 混用。
 2. **项目安全属性成对下发**：
    - `PUT /projects/{id}` 修改 `visibility` 或 `security` 时**必须成对传递两个合法字段**（例如 `{"visibility": "private", "security": "confidential"}`），禁止单传 `visibility`（报 `400`）或单传 `security`（被静默忽略）；合法枚举锁定为 `visibility` ∈ `{private, internal}`、`security` ∈ `{confidential, open_source}`。
    - `request_access_enabled` 可独立下发 `false`。
 3. **保护分支两步新建与原地幂等更新**：
-   - **新建规则**（当前未保护）：先 `POST /projects/{id}/protected_branches`（仅传 `{"name": defaultBranch}`，返回 `201`），再立即 `PUT /projects/{id}/repository/branches/protect` 写入 `access_level_string`（返回 `200`）；
+   - **新建规则**（当前未保护）：先 `POST /projects/{id}/protected_branches`（仅传 `{"name": defaultBranch}`，返回 `201`），再立即 `PUT /projects/{id}/repository/branches/protect` 写入 `access_level_string` 与 `push_user=""`（返回 `200`）；
    - **更新已有规则**：直接调用 `PUT /projects/{id}/repository/branches/protect` 原地局部更新，**无需 `DELETE + POST`**（彻底消除无保护时间窗口与 `409 CH.00404001` 冲突）；
-   - 目标角色配置化：`codehub.protect_push_levels`（默认 `""` 即禁止直推）与 `codehub.protect_merge_levels`（默认 `"35,40,50"` 即 Committer + Maintainer + Owner，映射 `30=Developer, 35=Committer, 40=Maintainer, 50=Owner`），并在 `Plan` 中向用户明确展示目标权限；
+   - 目标角色配置化（D-5 已锁定）：`codehub.protect_push_levels`（默认 `""` 即禁止直推）与 `codehub.protect_merge_levels`（默认 `"35,40,50"` 即 Committer + Maintainer + Owner，映射 `30=Developer, 35=Committer, 40=Maintainer, 50=Owner`），同时清零 `push_user=""`，并在 `Plan` 中向用户明确展示目标权限；
    - **空仓预检**：当 `remoteDetail.EmptyRepo == true` 时，`default_branch_protected` 等保护分支修复项在 Pre-flight 标明“空仓尚无分支，请先初始化代码后再保护”，避免远端报错。
-4. **Merge Gate 两步组合修复**：
-   - 第一步：若 `GET /api/v4/projects/{id}/mr_verify_services` 中尚无匹配 `pipeline_system.merge_gate_callback_url` 且 `active == true` 的服务记录，则调用 `POST /api/v4/projects/{id}/mr_verify_services` 创建（若已存在 `active == false` 记录则在 M4 验证更新或重建方式）；`verify_url` 必须从配置项读取且为 CodeHub 可达地址（否则返回 `422 CH.00408040 url is invalid`）。
-   - 第二步：调用 `PUT /projects/{id}/merge_requests/setting` 开启 `{"evaluation_merge_gate": true}`。
+4. **Merge Gate 两步组合修复与探活契约**：
+   - **回调服务与探活对齐**：`pipeline_system.merge_gate_callback_url` 指向本服务已有的门禁根前缀（例如 `http://<host>:8082/api/merge-gate`），本服务已实现免密探活端点 `GET /api/merge-gate/verify`（`handlers/merge_gate.go` 返回 HTTP `200` `{"Status":"success","Message":""}`），**严禁把回调路径指向外部不可达或回环地址**；生产部署必须保证先启动本服务（含 `/verify`），再开启 `active: true`。
+   - **修复决策树**：
+     - 查 `GET /api/v4/projects/{id}/mr_verify_services`：若**不存在**匹配 `merge_gate_callback_url` 的记录 → `POST /api/v4/projects/{id}/mr_verify_services` 全量创建（`name:"default"`, `active:true`, `verify_url`, `applied_branches: defaultBranch` 或 `"main,master"`, `private_key:""`, `auth_user:""`）；
+     - 若**已存在**匹配记录但 `active == false` 或 `applied_branches` 未覆盖 `default_branch` → **`PUT /api/v4/projects/{id}/mr_verify_services/{service_id}` 全量原地更新**（必须传全 `name/active/verify_url/applied_branches/private_key/auth_user`，合并保留已有分支并补齐 `default_branch`，避免缺 `applied_branches` 触发 `400 CH.00401999`）；
+     - 最后调用 `PUT /projects/{id}/merge_requests/setting` 开启 `{"evaluation_merge_gate": true}`；
+     - 回滚分支：若为本次新建记录则 `DELETE .../mr_verify_services/{id}`，若为原地更新则 `PUT` 还原原 `active`/`applied_branches`，并还原 `evaluation_merge_gate`。
 5. **并发互斥锁、`plan_hash` 防漂移与精准字段级回滚**：
    - 引入按 `repo_id` 维度的互斥锁（单机 `sync.Map` 锁或 DB `running` 状态占位），防止同一仓库同时触发多个 `Apply`/`Rollback`；
    - `Plan` 基于当前远端配置状态生成 `plan_hash`；`Apply` 传入 `plan_hash`（可选校验），若期间远端关键配置已被他处修改则提示重新 `Plan`；
@@ -176,8 +191,52 @@ sequenceDiagram
      - 支持 **`GET/PUT /api/v1/projects/:id/merge_requests/setting`**（单数路径，局部合并更新并内存持久化）；
      - 兼容 `GET /projects/:id` 的 `main_repository_language` 数组返回格式，以及 `statistics.storage_size` Bytes → MB 换算；
      - 支持 `GET /projects/:id/protected_branches` 返回 `{total, protected_branches[]}` 包装 + `PUT /projects/:id/repository/branches/protect` 局部更新角色；
-     - 新增 `GET/POST/DELETE /projects/:id/mr_verify_services` 内存模拟（含不可达 URL 返回 `422 CH.00408040` 校验）；
+     - 新增 `GET/POST/PUT/DELETE /projects/:id/mr_verify_services` 内存模拟（支持 `PUT` 全量字段校验缺失 `applied_branches` 返 `400 CH.00401999`，以及 `active=true` 时不可达地址返 `422 CH.00408040` / 探活失败返 `422 CH.00405174`）；
      - 完善 `GET /projects/:id/members/all` 分页响应头（`x-total`、`x-next-page`、`x-per-page <= 100`）。
+
+### 6.3 CodeHub 业务错误码统一映射与后端接口/DI 装配设计
+
+#### 1) 实测 CodeHub 业务错误码处理策略
+
+`codehub` 客户端定义统一错误结构 `CodeHubAPIError{HTTPStatus int, Code string, Title string, Message string}`，供上层巡检与修复引擎精准识别：
+
+| HTTP 状态码 | 业务码 `code` | 触发场景 | 引擎处理策略 |
+| :---: | :--- | :--- | :--- |
+| `403` | `CH.00401008` | 平台账号无该仓写权限 | 巡检读不受影响；修复项标 `failed` 并提示「平台服务账号缺少写权限，请联系管理员授权 `<SERVICE_ACCOUNT>`」 |
+| `400` | `CH.00401999` | `PUT /mr_verify_services/{id}` 缺少 `applied_branches` 等必填参 | 客户端封装全量 DTO 强制填全参数，防御性捕获并标记前置参数错误 |
+| `409` | `CH.00404001` | 保护分支规则已存在时误调 `POST /protected_branches` | 修复引擎自动降级/切换为 `PUT /repository/branches/protect` 原地更新 |
+| `422` | `CH.00405174` | 注册/启用 Merge Gate 时 `{verify_url}/verify` 服务端探活失败 | 标失败并提示运维核查 `pipeline_system.merge_gate_callback_url` 从 CodeHub 侧可达性及 `/api/merge-gate/verify` 状态 |
+| `422` | `CH.00408040` | `mr_verify_services.verify_url` 为 `127.0.0.1` 等非法/不可达地址 | 拒绝写入并提示检查回调 URL 配置 |
+
+#### 2) `codehub.Client` 增量接口签名与 DTO
+
+- `services/clients/codehub/repo.go`：
+  - `FlexibleLanguage`（实现 `UnmarshalJSON`，兼容 `["Go","#00ADD8"]` / `"Go"` / `null`）；
+  - `UpdateRemoteRepoSecurity(ctx context.Context, projectID string, payload RepoSecurityUpdatePayload) error`（`PUT /projects/{id}`，强制同时校验 `Visibility` 与 `Security` 成对或单独 `RequestAccessEnabled`）；
+  - `UpdateRemoteMrSetting(ctx context.Context, projectID string, patch map[string]interface{}) error`（`PUT /projects/{id}/merge_requests/setting` 局部更新）；
+  - `GetRemoteVerifyServices(ctx context.Context, projectID string) ([]RemoteVerifyService, error)`、`CreateRemoteVerifyService`、`UpdateRemoteVerifyService`、`DeleteRemoteVerifyService`。
+- `services/clients/codehub/branch.go`：
+  - `GetRemoteProtectedBranches(ctx context.Context, projectID string) ([]RemoteProtectedBranch, error)`；
+  - `CreateEmptyProtectedBranch(ctx context.Context, projectID, branchName string) error`（`POST /projects/{id}/protected_branches`）；
+  - `UpdateProtectedBranch(ctx context.Context, projectID string, req UpdateProtectedBranchInput) error`（`PUT /projects/{id}/repository/branches/protect`）。
+- `services/clients/codehub/acl.go`：
+  - `GetRemoteRepoMembers` 内部实现按 `x-next-page` 串行翻页（`GET /projects/{id}/members/all?page=%d&per_page=100`）。
+
+#### 3) `services/container.go` 依赖注入升级
+
+```text
+Container
+ ├── Compliance (ComplianceService)
+ │    ├── 现有: complianceRepo, managedRepo, groupRepo, approvalRepo, codehubClient, cfg
+ │    └── 增量: pipelineClient (Webhook实时校验), codeRepoRepo & pipelineRepo (Pre-flight查流水线/CodeCheck), committerRepo (Pre-flight查Active Committer数)
+ ├── ComplianceScheduler (后台定时 + 异步任务池)
+ │    └── 注入: complianceRepo, complianceSvc, branchAuditor, cfg (在 main.go OnShutdown 优雅停机)
+ ├── ComplianceRemediation (ComplianceRemediationService)
+ │    ├── 注入: complianceSvc, complianceRepo, managedRepo, codehubClient, pipelineClient, codeRepoRepo, pipelineRepo, committerRepo, cfg
+ │    └── 内置: repoLocks sync.Map (单仓并发互斥) + ComputePlanHash()
+ └── Approvals (ManagedApprovalService)
+      └── 注入轻量接口 BaselineInitializer (由 ComplianceRemediation 实现，避免循环依赖)
+```
 
 ---
 

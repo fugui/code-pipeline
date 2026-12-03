@@ -1,6 +1,6 @@
 # 代码仓合规检查与一键合格需求规格 (`02-repo-compliance-and-auto-remediation`)
 
-- **状态**：已定稿 (Accepted — Phase 0 现网实测完成，D-1~D-4 已拍板)
+- **状态**：已定稿 (Accepted — Phase 0 全部技术契约与 D-1~D-5 已锁定)
 - **日期**：2026-12-03
 - **关联文档**：
   - [系统技术设计](../02-design/08-repo-compliance-and-auto-remediation.md)
@@ -87,18 +87,18 @@
 | 7 | `disable_merge_by_self` | `mr_review_security` | 禁止自己合并自己的 MR | `critical` | `GET /merge_requests/setting` (`disable_merge_by_self`) | `auto` | `safe` | 无 | `PUT /merge_requests/setting` 局部更新为 `true` |
 | 8 | `can_force_merge_disabled` | `mr_review_security` | 严禁开启特权强制合并 | `critical` | `GET /merge_requests/setting` (`can_force_merge`) | `auto` | `safe` | 无 | `PUT /merge_requests/setting` 局部更新为 `false` |
 | 9 | `reset_approvals_on_push` | `mr_review_security` | 新代码推送重置 Approvals | `important` | `GET /merge_requests/setting` (`reset_approvals_on_push`) | `auto` | `safe` | 无 | `PUT /merge_requests/setting` 局部更新为 `true` |
-| 10 | `discussions_resolved_required` | `mr_review_security` | 合入前解决所有评审意见 | `important` | `GET /merge_requests/setting` (`only_allow_merge_if_all_discussions_are_resolved`) | `auto` | `safe` | 无 | 局部更新 `only_allow_merge_if_all_discussions_are_resolved=true` |
+| 10 | `discussions_resolved_required` | `mr_review_security` | 合入前解决所有评审意见 | `important` | `GET /merge_requests/setting` (`only_allow_merge_if_all_discussions_are_resolved`) | `auto` | `safe` | 无 | 统一走 `PUT /merge_requests/setting` 局部更新为 `true` |
 | 11 | `approval_min_approvers` | `mr_review_security` | 法定审核人门槛 ≥ 阈值 | `important` | `GET /merge_requests/setting` (`approval_required_approvers`) | `auto` | `blocking` | 通过 `/members/all` 分页核验 Active Committer 数 ≥ 阈值 | `PUT /merge_requests/setting` 局部更新 `approval_required_approvers` |
-| 12 | `pipeline_succeed_required` | `quality_gate` | 流水线成功才允许合入 | `critical` | `GET /merge_requests/setting` (`only_allow_merge_if_pipeline_succeeds`) | `auto` | `blocking` | 检查本平台是否已关联有效流水线及 MR 绑定方案 | 预检通过后更新 `only_allow_merge_if_pipeline_succeeds=true` |
+| 12 | `pipeline_succeed_required` | `quality_gate` | 流水线成功才允许合入 | `critical` | `GET /merge_requests/setting` (`only_allow_merge_if_pipeline_succeeds`) | `auto` | `blocking` | 检查本平台是否已关联有效流水线及 MR 绑定方案 | 预检通过后统一走 `PUT /merge_requests/setting` 更新为 `true` |
 | 13 | `must_pass_quality_gate` | `quality_gate` | 必须通过质量门禁 | `important` | `GET /merge_requests/setting` (`must_pass_quality_gate`) | `auto` | `blocking` | 检查关联流水线/质量门禁配置是否存在 | `PUT /merge_requests/setting` 局部更新 `must_pass_quality_gate=true` |
 | 14 | `mr_codecheck_enabled` | `quality_gate` | 必须开启代码静态检查 | `important` | `GET /merge_requests/setting` (`mr_codecheck`) | `auto` | `blocking` | 检查是否已创建并关联 CodeCheck 任务 | `PUT /merge_requests/setting` 局部更新 `mr_codecheck=true` |
 | 15 | `forced_rebuild_required` | `quality_gate` | 合并前强制重新触发构建 | `suggestion` | `GET /merge_requests/setting` (`forced_rebuild_pipeline_before_merge`) | `auto` | `blocking` | 检查是否已绑定 CI 构建流水线 | `PUT /merge_requests/setting` 局部更新 `forced_rebuild_pipeline_before_merge=true` |
 | 16 | `must_relate_issue` | `traceability` | MR 必须关联需求/缺陷工作项 | `important` | `GET /merge_requests/setting` (`must_relate_issue`) | `auto` | `blocking` | 提示确认项目已在平台绑定需求/缺陷工作项空间 | `PUT /merge_requests/setting` 局部更新 `must_relate_issue=true` |
 | 17 | `issues_check_passed_required` | `traceability` | 关联工作项必须状态校验通过 | `suggestion` | `GET /merge_requests/setting` (`need_all_issues_check_passed`) | `auto` | `blocking` | 检查 `must_relate_issue` 已开启且工作项校验可用 | `PUT /merge_requests/setting` 局部更新 `need_all_issues_check_passed=true` |
 | 18 | `auto_delete_source_branch` | `traceability` | 合入后自动删除源特性分支 | `suggestion` | `GET /merge_requests/setting` (`delete_source_branch_when_merged`) | `auto` | `safe` | 无 | `PUT /merge_requests/setting` 局部更新为 `true` |
-| 19 | `default_branch_protected` | `branch_protection` | 默认分支已设置保护 | `critical` | `GET /protected_branches`（`{total, protected_branches[]}`） | `auto` | `safe` | 检查非空仓（`!empty_repo`）且 `default_branch` 在远端存在 | **两步建规**：`POST /protected_branches`（201）+ `PUT /repository/branches/protect`（200 写角色） |
-| 20 | `force_push_disabled` | `branch_protection` | 禁止 Force Push | `critical` | `GET /protected_branches`（布尔权限组） | `auto` | `safe` | 确认默认分支已存在 | `PUT /repository/branches/protect` 原地局部更新直推限制 |
-| 21 | `mr_audit_required` | `branch_protection` | 强制 MR 审核 | `important` | `GET /protected_branches`（`no_one_can_push` / `*_can_merge`） | `auto` | `safe` | 确认默认分支已存在 | `PUT /repository/branches/protect` 置 `push_access_levels=""`、可合并等级（如 `"35,40,50"`） |
+| 19 | `default_branch_protected` | `branch_protection` | 默认分支已设置保护 | `critical` | `GET /protected_branches`（`{total, protected_branches[]}`） | `auto` | `safe` | 检查非空仓（`!empty_repo`）且 `default_branch` 在远端存在 | **两步建规**：`POST /protected_branches`（201）+ `PUT /repository/branches/protect`（200 写角色 `push=""`, `merge="35,40,50"`） |
+| 20 | `force_push_disabled` | `branch_protection` | 禁止 Force Push / 禁直推 | `critical` | `GET /protected_branches`（无独立 `allow_force_push`，基于 `no_one_can_push==true && len(push_users)==0` 判定） | `auto` | `safe` | 确认默认分支已存在 | `PUT /repository/branches/protect` 原地局部更新：`push_access_levels=""` 且 `push_user=""` |
+| 21 | `mr_audit_required` | `branch_protection` | 强制 MR 审核 | `important` | `GET /protected_branches`（`no_one_can_push==true && len(push_users)==0 && !no_one_can_merge`） | `auto` | `safe` | 确认默认分支已存在；防旧建仓“全员无权空规则”被误判合格 | `PUT /repository/branches/protect` 置 `push_access_levels=""`、`merge_access_levels="35,40,50"` |
 | 22 | `stale_unmerged_limit` | `branch_hygiene` | 僵死未合并分支数 ≤ 阈值 | `important` | `managed_branch_monitors` + 远端分支审计 | `manual` | `high_risk` | 绝不可自动删除未合并代码 | 引导进入「分支审计」Tab 通知作者确认或手工清理 |
 | 23 | `stale_merged_limit` | `branch_hygiene` | 已合并待清理分支数 ≤ 阈值 | `suggestion` | `managed_branch_monitors` + 远端分支审计 | `guided` | `safe` | 剔除保护分支与默认分支，展示待删列表二次确认 | 弹窗确认后调用现有 `POST .../branches/cleanup` 清理 |
 | 24 | `has_owner` | `ownership` | 有明确负责人 | `critical` | 本地 `managed_repositories.owner_id` | `guided` | `safe` | 需选定在职有效用户 | 引导编辑元数据设置 `owner_id` 并同步 `code-bench` |
@@ -106,7 +106,7 @@
 | 26 | `has_subsystem` | `ownership` | 已归属子系统 | `suggestion` | 本地 `managed_repositories.subsystem_id` | `guided` | `safe` | 可从已绑定的 `architecture_elements` 自动反推 | 引导绑定架构元素或编辑元数据填充子系统 |
 | 27 | `committer_group_required` | `ownership` | Committer 必须来自群组受控 | `important` | `GET /members/all` 分页全量成员（`per_page<=100`） | `manual` | `high_risk` | 直接移除个人 Committer 会阻断合入 | 仅列出非群组 Committer 名单与引导转入受控群组 |
 | 28 | `webhook_registered` | `engineering` | Webhook 已注册 | `important` | `GET /hooks`（裸数组 + `x-next-page` 分页） | `auto` | `safe` | 确认 `webhook_callback_url` 已配置 | 调用 `RegisterWebhook` 幂等补注册并回写本地缓存 |
-| 29 | `merge_gate_registered` | `engineering` | Merge Gate 已注册 | `important` | **双重校验**：`evaluation_merge_gate==true` 且 `GET /mr_verify_services` 存在匹配回调且 `active==true` | `auto` | `safe` | 确认 `merge_gate_callback_url` 为 CodeHub 可达地址（防 `422 CH.00408040`） | **两步修复**：注册/启用 `POST /mr_verify_services` + `PUT /merge_requests/setting {"evaluation_merge_gate":true}` |
+| 29 | `merge_gate_registered` | `engineering` | Merge Gate 已注册 | `important` | **双重校验**：`evaluation_merge_gate==true` 且 `GET /mr_verify_services` 存在匹配回调且 `active==true` | `auto` | `safe` | 确认 `merge_gate_callback_url` 可被 CodeHub 回调 `{verify_url}/verify` 探活（防 `422 CH.00405174` / `CH.00408040`） | **两步修复**：无则 `POST`、已有则 `PUT /mr_verify_services/{id}` 全量原地更新（必传 `applied_branches` 且 `active=true`）+ `PUT /merge_requests/setting {"evaluation_merge_gate":true}` |
 
 ---
 
@@ -129,7 +129,7 @@
 
 ### 5.1 演进路线（Phase 0 ~ Phase 3）
 
-- **Phase 0（现网契约摸底与定标）**：✅ 6 大采集项及 D-1 ~ D-4 决策已全部实测拍板（待归档脱敏 JSON 样本与 4 项非阻塞小细项复核，见接口文档）。
+- **Phase 0（现网契约摸底与定标）**：✅ 6 大采集项、全部技术细项及 D-1 ~ D-5 决策已 100% 锁定（历史 JSON 样本缺失不影响推进，单测直接按实测 Schema 构造 Mock Fixture）。
 - **Phase 1（把合规检查做真、做准、做可见 — MVP 1）**：修复 4 项存量对接缺陷 + 四态 Fail-Closed 引擎 + 后台 Worker 池异步巡检与定时调度 + 90 天按日历史快照 + 前端「合规诊断」Tab 与大盘列/筛选闭环。
 - **Phase 2（上线安全可控的「单仓一键合格」+「建仓即合规」— MVP 2）**：远端写客户端 + `gitlab-proxy` 适配 + `Plan -> Apply -> Verify` 修复引擎 + Before 快照精准回滚 + 仓库 Owner 自助化 + 审批建仓修复空保护分支缺陷并默认注入安全基线。
 - **Phase 3（规模化治理与长效运营）**：多套分层基线（按组/标签绑定）+ 带审批有效期的单仓规则豁免 + 批量一键合格 + 定时巡检配置漂移（Drift）主动预警。

@@ -1,6 +1,6 @@
 # 代码仓合规检查与一键合格 HTTP API 契约及现网实测归档 (`05-repo-compliance-and-remediation-api`)
 
-- **状态**：已定稿 (Accepted — Phase 0 现网实测闭环，D-1~D-4 已拍板)
+- **状态**：已定稿 (Accepted — Phase 0 全部技术契约与 D-1~D-5 已锁定)
 - **日期**：2026-12-03
 - **关联文档**：
   - [需求规格与 29 条规则治理矩阵](../01-features/02-repo-compliance-and-auto-remediation.md)
@@ -137,7 +137,7 @@
 | `codehub.protect_push_levels` | `""` | 默认保护分支允许直推的角色等级串（`""` 表示禁止任何人直推） |
 | `codehub.protect_merge_levels` | `"35,40,50"` | 默认保护分支允许合入的角色等级串（`30=Developer, 35=Committer, 40=Maintainer, 50=Owner`） |
 | `codehub.service_account_name` | `""` | 仅用于 `403 CH.00401008` 无权写仓时前端提示加权的账号名（不含密钥） |
-| `pipeline_system.merge_gate_callback_url` | `""` | 本平台对外暴露的 Merge Gate 回调前缀（用于注册 `mr_verify_services.verify_url`） |
+| `pipeline_system.merge_gate_callback_url` | `""` | 本平台对外暴露的 Merge Gate 回调根前缀（如 `http://<host>:8082/api/merge-gate`，CodeHub 启用时会自动回调 `{verify_url}/verify` 探活） |
 | `compliance.audit_concurrency` | `10` | 全量巡检 Worker 池并发信号量上限（对齐 `mr_fetcher`） |
 | `compliance.snapshot_retention_days` | `90` | 合规报告按日历史快照保留天数（遵循 D-4） |
 
@@ -152,11 +152,11 @@
 | **项目详情读取** | `GET /projects/:id?statistics=true` | `GET /projects/{id}?statistics=true`（裸 JSON） | `statistics.storage_size` 现网实测单位为 **MB**（非 Bytes）；`main_repository_language` 为数组 `["Go", "#00ADD8"]`；含 `security` 字段 | ✅ 已实测确认 |
 | **项目基础安全修改** | `PUT /projects/:id` | `PUT /projects/{id}`（200） | **必须 `visibility` + `security` 成对传递**（单传 `visibility` 报 400，单传 `security` 被忽略）；合法枚举：`visibility` ∈ `{private, internal}`（`public` 非法），`security` ∈ `{confidential, open_source}`（`inner_source` 非法）；`request_access_enabled` 可单独改 | ✅ 已实测确认 |
 | **MR 设置读取** | 仅基础开关在 `/projects/:id` | **`GET /projects/{id}/merge_requests/setting`（单数）** | 复数 `settings` 必报 `400`；返回 `merge_request_setting`（72 个字段）及 4 个外层项目级字段 | ✅ 已实测确认 |
-| **MR 设置修改** | `PUT /projects/:id` + `/approvals` | **`PUT /projects/{id}/merge_requests/setting`**（`PATCH` 报 404） | **局部更新语义，无全量覆盖风险**；`must_relate_issue`、`approval_required_approvers`、`evaluation_merge_gate` 等均可独立开启无需伴随字段 | ✅ 已实测确认 |
-| **保护分支读取** | `GET /projects/:id/protected_branches`（裸数组） | `GET /projects/{id}/protected_branches`（单条：`GET .../protected_branches/{name}`） | 返回 `{"total": N, "protected_branches": [...]}` 包装；权限采用布尔组（`developers/committer/master/maintainer/owner/no_one` × `can_push/can_merge`）与 `actions[]` | ✅ 已实测确认 |
-| **保护分支创建与更新** | `POST` + `PATCH /protected_branches/:name` | 新建：`POST /protected_branches`（`{"name":...}` 201）→ `PUT /repository/branches/protect`（200）；修改：直接 `PUT /repository/branches/protect` | 重复 `POST` 报 `409 CH.00404001`；`PUT /repository/branches/protect` 支持局部更新且无需先删后建；等级为 `30/35(Committer)/40/50`；`actions[].levels` 细粒度待确认，不影响 push/merge 主线 | ✅ 已实测确认 |
+| **MR 设置修改** | `PUT /projects/:id` + `/approvals` | **`PUT /projects/{id}/merge_requests/setting`**（`PATCH` 报 404） | **局部更新语义，无全量覆盖风险**；实测确认 72 个内层字段及外层 `only_allow_merge_if_pipeline_succeeds` / `only_allow_merge_if_all_discussions_are_resolved` 均可在该端点单独局部更新 | ✅ 已实测确认 |
+| **保护分支读取** | `GET /projects/:id/protected_branches`（裸数组） | `GET /projects/{id}/protected_branches`（单条：`GET .../protected_branches/{name}`） | 返回 `{"total": N, "protected_branches": [...]}` 包装；**无独立 `allow_force_push` 字段**，基于布尔组（`no_one_can_push` + `push_users[]`）与 `*_can_merge` 判定 | ✅ 已实测确认 |
+| **保护分支创建与更新** | `POST` + `PATCH /protected_branches/:name` | 新建：`POST /protected_branches`（`{"name":...}` 201）→ `PUT /repository/branches/protect`（200）；修改：直接 `PUT /repository/branches/protect` | 重复 `POST` 报 `409 CH.00404001`；`PUT /repository/branches/protect` 支持局部更新且无需先删后建；等级为 `30/35(Committer)/40/50`（默认保护 `push=""`、`merge="35,40,50"`） | ✅ 已实测确认 |
 | **Webhook 读写** | `GET/POST /projects/:id/hooks` | `GET /projects/{id}/hooks`（裸数组 + `x-total`/`x-page`/`x-next-page`）；`POST .../hooks`（201）；`DELETE .../hooks/{id}`（204） | URL 字段名为 `url`（无 `status/result` 包装）；`GET` 返回明文 `token`，解析时需立即丢弃防泄漏 | ✅ 已实测确认 |
-| **Merge Gate 查与配** | GitLab 原生无此能力 | 读：`GET /projects/{id}/mr_verify_services` + `merge_requests/setting.evaluation_merge_gate`；写：`POST /projects/{id}/mr_verify_services`（201）+ `PUT .../setting` | 两者为「服务注册 + 总开关」组合；`verify_url` 不可达/回环地址会被拒（`422 CH.00408040 url is invalid`）；删为 `DELETE .../mr_verify_services/{id}`（204） | ✅ 已实测确认 |
+| **Merge Gate 查与配** | GitLab 原生无此能力 | 读：`GET /projects/{id}/mr_verify_services` + `evaluation_merge_gate`；写：`POST` 或 **`PUT /mr_verify_services/{id}`** + `PUT .../setting` | 两者为「服务注册 + 总开关」组合；**`PUT` 必须全量传参（缺 `applied_branches` 报 `400 CH.00401999`）**；`active:true` 时实时回调 `{verify_url}/verify` 探活（失败返 `422 CH.00405174` / URL 非法返 `422 CH.00408040`） | ✅ 已实测确认 |
 | **成员与 Committer 列表** | `GET /projects/:id/members/all` | **`GET /projects/{id}/members/all?page={p}&per_page=100`** | 原 `/members` 只返直加成员（大仓返 0 条）；必须用 `/members/all`，`per_page` 上限 `100`（超限静默截断），按 `x-next-page` 翻页 | ✅ 已实测确认 |
 | **鉴权与业务错误码** | `PRIVATE-TOKEN` + 429 | 读接口全部 `200` 开放；无写权限仓统一 `403 CH.00401008`；`429`/5xx 退避重试 | 合规巡检（纯读）不受成员关系限制；一键合格遇到 `CH.00401008` 精准识别为缺写权限 | ✅ 已实测确认 |
 
@@ -173,18 +173,21 @@
 5. **成员/Committer 分页**：必须使用 `GET /projects/{id}/members/all` + 分页循环（`per_page <= 100`，依据 `x-next-page` 终止），修复原 `/members` 漏掉组继承成员的问题。
 6. **权限与限流边界**：当前 `config.yaml` Token 为个人账号（建议后续运维替换为专用服务机器人账号）；无成员关系的仓读全 `200`、写统一返回 `403`（`code: "CH.00401008"`）；无公开 QPS 文档，并发采用信号量 `10`、`retry_count: 2`、`timeout: 10s` 与 `429`/5xx 指数退避，分页接口严格串行翻页。
 
-### 3.2 进入 Phase 1 / Phase 2 编码前建议顺手补充确认的 4 项非阻塞细项
+### 3.2 技术未决项清零声明与部署期运维前置清单
 
-> 以下细项不阻塞 Phase 1 立即启动，可在编码与 M4 联调同步补齐：
+**技术契约已 100% 锁定，零编码阻塞项**（此前复审提出的所有技术细项已全部实测确认；历史 JSON 样本文件未落盘不影响研发，单元与契约测试直接按照已确认 Schema 构造 Mock Fixtures 即可）：
 
-1. **脱敏测试样本（Golden Fixtures）入库**：将已采集的 5 份脱敏 JSON（`project_detail.json`、`mr_setting.json`、`protected_branches.json`、`hooks.json`、`list_member_paginated_sample.json`）核查去敏后提交到 `docs/07-references/codehub/`，直接作为单元与契约测试基线。
-2. **保护分支 `force_push` 与默认合入等级核对**：结合 `protected_branches.json` 核实是否存在独立 `allow_force_push` 字段（或由 `no_one_can_push` / 角色推权限控制），并确认业务默认保护分支的 `merge_access_levels` 目标值（当前设计默认 `"35,40,50"`）。
-3. **MR 外层 4 个项目级字段写入口确认**：核实 `only_allow_merge_if_pipeline_succeeds`、`only_allow_merge_if_all_discussions_are_resolved` 两个外层字段在写操作时是通过 `PUT /merge_requests/setting` 还是 `PUT /projects/{id}` 生效。
-4. **Merge Gate 更新态与回调地址约定**：确认 `mr_verify_services` 已存在一条 `active: false` 的记录时，是否支持 `PUT /mr_verify_services/{id}` 原地启用，还是需 `DELETE` + `POST`；并确定现网 `pipeline_system.merge_gate_callback_url` 的正式地址（以及规划申请专用机器人 Token 替换个人账号）。
+1. **保护分支已确认无独立 `allow_force_push` 字段**：严格按 `no_one_can_push == true && len(push_users) == 0` 判定，修复目标锁定 `push_access_levels=""`、`merge_access_levels="35,40,50"`。
+2. **MR 外层项目级字段已确认收敛至 `PUT /merge_requests/setting`**：与内层 72 个字段统一走单数局部更新端点。
+3. **Merge Gate 原地更新与探活机制已闭环**：已存在记录时走 `PUT /mr_verify_services/{id}` 全量传参（必含 `applied_branches`），且 `active:true` 触发 CodeHub 回调 `{verify_url}/verify`（对接本服务 `GET /api/merge-gate/verify`）。
+
+上线阶段仅需运维配合以下 **2 项部署配置**（与代码实现解耦）：
+- **O-1 正式回调地址**：确定生产环境 `pipeline_system.merge_gate_callback_url`，保证 CodeHub 服务端内网可达 `{verify_url}/verify`，且发布顺序为「先上线 `code-pipeline`（含 `/verify` 端点）→ 再对仓库启用 Merge Gate」。
+- **O-2 专用服务机器人 Token**：申请专用服务机器人账号 Token 替换现网 `config.yaml` 中个人账号 Token（仅修改配置，无需改代码），避免人员变动失效及跨组写 `403 CH.00401008`。
 
 ---
 
-## 4. 业务决策（D-1 ~ D-4）拍板归档
+## 4. 业务决策（D-1 ~ D-5）拍板归档
 
 | 编号 | 决策项 | 约定方案 | 拍板结果 |
 | :--- | :--- | :--- | :--- |
@@ -192,3 +195,4 @@
 | **D-2** | **基线粒度演进顺序** | Phase 1~2 先用**全局统一基线**快速跑通检查与一键合格闭环；Phase 3 再开启多套基线模板（按 Group 绑定）+ 带审批有效期的单仓豁免 | ✅ 已确认同意（2026-12-03） |
 | **D-3** | **业务自助操作权限** | 放开**代码仓第一责任人（Owner）**执行单仓复检与单仓「一键合格」/回滚（操作全量进 P1/P2 审计），批量治理与基线配置保留给管理员 | ✅ 已确认同意（2026-12-03） |
 | **D-4** | **合规历史快照保留周期** | 每日巡检保留按日快照（保留最近 **90 天**），单仓同一天内多次手工复检仅覆盖当天最新记录 | ✅ 已确认同意（2026-12-03） |
+| **D-5** | **默认保护分支目标权限** | 默认保护规则设定 `push_access_levels=""`（严禁直推/强推）、`merge_access_levels="35,40,50"`（Committer+Maintainer+Owner），支持在 `config.yaml` 中覆写 | ✅ 依现网实测锁定（2026-12-03） |
