@@ -28,25 +28,10 @@ type BenchExistingArchBind struct {
 	BuildDir     string `json:"build_dir,omitempty"`
 }
 
-// BenchCreateArchSpec 表示单向同步时新建架构节点规格。
-type BenchCreateArchSpec struct {
-	ParentID     uint   `json:"parent_id"`
-	Type         string `json:"type"`
-	Identifier   string `json:"identifier"`
-	NameCn       string `json:"name_cn"`
-	NameEn       string `json:"name_en"`
-	FDCode       string `json:"fd_code,omitempty"`
-	Subdirectory string `json:"subdirectory,omitempty"`
-	BuildDir     string `json:"build_dir,omitempty"`
-	Artifacts    string `json:"artifacts,omitempty"`
-	Description  string `json:"description,omitempty"`
-}
-
-// BenchArchBindingInput 表示推送至 code-bench 时附带的架构绑定指令。
+// BenchArchBindingInput 表示推送至 code-bench 时附带的架构绑定指令（仅支持已有节点）。
 type BenchArchBindingInput struct {
-	Mode       string                  `json:"mode"` // "existing" | "create"
-	Bindings   []BenchExistingArchBind `json:"bindings,omitempty"`
-	CreateSpec *BenchCreateArchSpec    `json:"create_spec,omitempty"`
+	Mode     string                  `json:"mode"` // "existing"
+	Bindings []BenchExistingArchBind `json:"bindings,omitempty"`
 }
 
 // BenchSyncItem 对应 code-bench POST /api/repos/sync-from-managed 的单条请求结构。

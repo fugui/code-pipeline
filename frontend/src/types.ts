@@ -235,20 +235,6 @@ export interface ApprovalArchBindingItem {
   fd_code?: string
 }
 
-export interface ApprovalArchCreateSpec {
-  parent_id: number
-  parent_path_snapshot?: string
-  type: 'module' | 'group' | string
-  identifier: string
-  name_cn: string
-  name_en: string
-  fd_code?: string
-  subdirectory?: string
-  build_dir?: string
-  artifacts?: string
-  description?: string
-}
-
 export interface ArchTreeNodeOption {
   id: number
   identifier: string
@@ -257,6 +243,7 @@ export interface ArchTreeNodeOption {
   type: 'product' | 'subsystem' | 'group' | 'module' | string
   parent_id: number | null
   repo_id: number | null
+  repo_name?: string
   fd_code?: string
   subdirectory?: string
   build_dir?: string
@@ -316,9 +303,8 @@ export interface ManagedRepoApproval {
   description?: string
   default_branch?: string
   sync_to_bench?: boolean
-  arch_bind_mode?: 'existing' | 'create' | ''
+  arch_bind_mode?: 'existing' | ''
   arch_bindings?: ApprovalArchBindingItem[]
-  arch_create_spec?: ApprovalArchCreateSpec
   bench_repo_id?: number
   bound_arch_element_ids?: number[]
   provision_status?: '' | 'running' | 'completed' | 'partial_failed'

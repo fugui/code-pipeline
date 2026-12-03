@@ -20,9 +20,11 @@
 2. **代码仓创建强制绑定架构元素**：
    - 统一收口建仓入口：**下线 `POST /api/managed-repos` 管理员直建接口**，所有新代码仓一律通过审批制创建。
    - 强制纳管 CodeBench：`repo_create` 申请单强制 `sync_to_bench = true`，前端改为不可取消的锁定说明，后端拦截 `sync_to_bench = false`。
-   - 双绑定模式并行：
-     - **模式 A（`existing`，默认）**：选择 1~N 个架构树中未绑仓的 `group`（功能组）或 `module`（功能模块）节点（支持 Monorepo 单仓多模块），必须归属同一个子系统并自动反推锁定 `subsystem_id`。
-     - **模式 B（`create`）**：提单时同步申报新建 `module` 或 `group` 节点（挂载于既有 `subsystem` 或 `group` 下），提单即做层级、格式与唯一性前置校验，审批通过后随仓原子创建并绑定。
+   - **先建架构、后申建仓（仅支持 `existing` 模式）**：
+     - 不允许在建仓申请时同步新建架构元素，必须先在「架构元素管理（`/admin/teams/architecture`）」创建节点后再申请建仓；前端提供「刷新列表」与新标签页跳转链接以保留当前表单输入。
+     - 绑定规则：采用**上选下配双表结构**（候选架构元素勾选表 + 已选绑定明细表），选择 1~20 个架构树中未绑仓且无在途审批占用的 `group`（功能组）或 `module`（功能模块）节点（支持 Monorepo 单仓多模块），必须归属同一个子系统并自动反推锁定 `subsystem_id`。
+     - **父子互斥校验**：同一代码仓不允许同时勾选某功能组及其下属功能模块/子组，前后端及 `code-bench` 同步端均强校验拦截。
+     - 候选列表返回已绑仓节点关联的 `repo_name`，便于取消「仅看可绑定」时快速识别占用归属。
 3. **跨服务权限穿透与可靠性保障**：
    - 非 admin 审核人核准申请单后，`code-pipeline` 调用 `code-bench` 的 `POST /api/repos/sync-from-managed` 时**严禁透传审核人 Token**，必须使用内部服务 JWT（含 `pipeline_admin` 角色），从根源避免 `403`。
    - `code-bench` 在单个数据库事务内原子执行 `repositories` Upsert + `architecture_elements` 绑定/新建，禁止 `code-pipeline` 越权直写共享表 `architecture_elements` / `repositories`。
@@ -55,9 +57,9 @@ CREATE UNIQUE INDEX idx_reviewer_scope ON pipeline_approval_reviewers (user_id, 
 
 | 字段 | 类型 | 说明 |
 | :--- | :--- | :--- |
-| `arch_bind_mode` | `varchar(20)` | `"existing"` \| `"create"`（历史老数据为空） |
-| `arch_bindings` | `jsonb` | `existing` 模式明细：`[{element_id, subdirectory, build_dir, path_snapshot}]` |
-| `arch_create_spec` | `jsonb` | `create` 模式申报规格：`{parent_id, type, identifier, name_cn, name_en, fd_code, subdirectory, build_dir, artifacts, description, parent_path_snapshot}` |
+| `arch_bind_mode` | `varchar(20)` | 固定 `"existing"`（历史老数据为空；已下线 `"create"`） |
+| `arch_bindings` | `jsonb` | `existing` 模式明细：`[{element_id, subdirectory, build_dir, path_snapshot, identifier, name_cn, type, fd_code}]` |
+| `arch_create_spec` | `jsonb` | 历史兼容列（保留列定义，不再写入或消费） |
 | `bench_repo_id` | `bigint` (nullable) | `code-bench` `repositories.id` 落地回写值 |
 | `bound_arch_element_ids` | `jsonb` | 实际绑定/创建的 `architecture_elements.id` 数组 |
 | `provision_status` | `varchar(20)` | `""` \| `"running"` \| `"completed"` \| `"partial_failed"` |
@@ -112,8 +114,7 @@ sequenceDiagram
 1. **提单前置校验（`repo_create`）**：
    - 代码组存在且未隐藏；仓库名符合 `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`；组内无同名仓库且无在途（`pending`/`approving` 或 `partial_failed`）同名申请。
    - `department_id` 必填且有效；`owner_id` 默认申请人并校验存在；`sync_to_bench` 禁止为 `false`。
-   - `existing` 模式：选 1~20 个节点，均为 `group`/`module`，`repo_id` 必须为空，未被其他在途审批单占用，全部属于同一个 `subsystem`；自动填充 `approval.subsystem_id`。
-   - `create` 模式：父节点存在且为 `subsystem` 或 `group`；校验 `identifier` 格式、层级合法性、同产品/同父节点不与存量 `architecture_elements` 或在途 `create` 申请重名；自动反推并填充 `approval.subsystem_id`。
+   - `existing` 模式（唯一支持）：选 1~20 个节点，均为 `group`/`module`，`repo_id` 必须为空，未被其他在途审批单占用，全部属于同一个 `subsystem` 且不存在父子包含关系；自动填充 `approval.subsystem_id`。若请求传入 `arch_bind_mode = "create"`，后端直接返回 `400` 拒绝。
 2. **撤回与占位释放**：
    - 仅申请人本人可对 `pending` 单据执行 `withdraw`，乐观锁转为 `withdrawn` 后立即释放仓库名与架构节点占位。
 3. **审批权限判定优先级**：

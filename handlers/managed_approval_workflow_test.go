@@ -39,6 +39,8 @@ type approvalWorkflowEnv struct {
 	prod2          models.Subsystem
 	sub1           models.Subsystem
 	sub2           models.Subsystem
+	grp1           models.Subsystem
+	modInGrp1      models.Subsystem
 	modFree1       models.Subsystem
 	modFree2       models.Subsystem
 	modSub2        models.Subsystem
@@ -152,10 +154,14 @@ func setupApprovalWorkflowEnv(t *testing.T) *approvalWorkflowEnv {
 	existingBenchRepo := models.Repository{Name: "occupied-repo", ProjectID: "9001", URL: "git@example.com:o/occ.git", OwnerID: applicant.ID, IsActive: true}
 	db.Create(&existingBenchRepo)
 
+	grp1 := models.Subsystem{Identifier: "GRP_1", NameCn: "功能组1", NameEn: "Grp1", Type: "group", ParentID: &sub1.ID}
+	db.Create(&grp1)
+	modInGrp1 := models.Subsystem{Identifier: "MOD_IN_GRP1", NameCn: "组内模块1", NameEn: "ModInGrp1", Type: "module", ParentID: &grp1.ID}
 	modFree1 := models.Subsystem{Identifier: "MOD_F1", NameCn: "自由模块1", NameEn: "FreeMod1", Type: "module", ParentID: &sub1.ID}
 	modFree2 := models.Subsystem{Identifier: "MOD_F2", NameCn: "自由模块2", NameEn: "FreeMod2", Type: "module", ParentID: &sub1.ID}
 	modSub2 := models.Subsystem{Identifier: "MOD_S2", NameCn: "子系统2模块", NameEn: "Sub2Mod", Type: "module", ParentID: &sub2.ID}
 	modOccupied := models.Subsystem{Identifier: "MOD_OCC", NameCn: "已绑模块", NameEn: "OccMod", Type: "module", ParentID: &sub1.ID, RepoID: &existingBenchRepo.ID}
+	db.Create(&modInGrp1)
 	db.Create(&modFree1)
 	db.Create(&modFree2)
 	db.Create(&modSub2)
@@ -183,6 +189,8 @@ func setupApprovalWorkflowEnv(t *testing.T) *approvalWorkflowEnv {
 		prod2:          prod2,
 		sub1:           sub1,
 		sub2:           sub2,
+		grp1:           grp1,
+		modInGrp1:      modInGrp1,
 		modFree1:       modFree1,
 		modFree2:       modFree2,
 		modSub2:        modSub2,
@@ -311,6 +319,20 @@ func TestRepoApproval_ArchValidation_Withdraw_And_Permissions(t *testing.T) {
 		t.Fatalf("expected 400 for cross-subsystem arch bindings, got %d: %s", wCrossSub.Code, wCrossSub.Body.String())
 	}
 
+	// 4.1 禁止同步新建架构元素模式 (create) -> 400
+	wCreateMode := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals", appTok,
+		[]byte(`{"type":"repo_create","managed_group_id":`+strconv.Itoa(int(env.group1.ID))+`,"repo_name":"create-mode-deny","department_id":`+strconv.Itoa(int(env.dept.ID))+`,"arch_bind_mode":"create","arch_bindings":[{"element_id":`+strconv.Itoa(int(env.modFree1.ID))+`}]}`))
+	if wCreateMode.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when arch_bind_mode=create, got %d: %s", wCreateMode.Code, wCreateMode.Body.String())
+	}
+
+	// 4.2 父子互斥：功能组与下属模块不可同时绑定 -> 400
+	wParentChild := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals", appTok,
+		[]byte(`{"type":"repo_create","managed_group_id":`+strconv.Itoa(int(env.group1.ID))+`,"repo_name":"parent-child-deny","department_id":`+strconv.Itoa(int(env.dept.ID))+`,"arch_bind_mode":"existing","arch_bindings":[{"element_id":`+strconv.Itoa(int(env.grp1.ID))+`},{"element_id":`+strconv.Itoa(int(env.modInGrp1.ID))+`}]}`))
+	if wParentChild.Code != http.StatusBadRequest || !strings.Contains(wParentChild.Body.String(), "父级功能组") {
+		t.Fatalf("expected 400 with parent-child conflict error, got %d: %s", wParentChild.Code, wParentChild.Body.String())
+	}
+
 	// 5. 正常提交 Monorepo 多模块绑定申请（自动反推 subsystem_id = sub1）
 	wCreate := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals", appTok,
 		[]byte(`{"type":"repo_create","managed_group_id":`+strconv.Itoa(int(env.group1.ID))+`,"repo_name":"svc-mono","department_id":`+strconv.Itoa(int(env.dept.ID))+`,"arch_bind_mode":"existing","arch_bindings":[{"element_id":`+strconv.Itoa(int(env.modFree1.ID))+`,"subdirectory":"svc/a"},{"element_id":`+strconv.Itoa(int(env.modFree2.ID))+`,"subdirectory":"svc/b"}]}`))
@@ -323,7 +345,7 @@ func TestRepoApproval_ArchValidation_Withdraw_And_Permissions(t *testing.T) {
 		t.Fatalf("expected auto-derived subsystem_id=%d and sync_to_bench=true, got %+v", env.sub1.ID, app1)
 	}
 
-	// 6. GET /api/managed-repos/arch-tree 显示在途占用
+	// 6. GET /api/managed-repos/arch-tree 显示在途占用与已绑仓名
 	wTree := performBaselineRequest(env.r, http.MethodGet, "/api/managed-repos/arch-tree", appTok, nil)
 	if wTree.Code != http.StatusOK {
 		t.Fatalf("GET arch-tree failed: %d", wTree.Code)
@@ -331,13 +353,20 @@ func TestRepoApproval_ArchValidation_Withdraw_And_Permissions(t *testing.T) {
 	var treeNodes []map[string]interface{}
 	_ = json.Unmarshal(wTree.Body.Bytes(), &treeNodes)
 	foundPending := false
+	foundRepoName := false
 	for _, n := range treeNodes {
 		if uint(n["id"].(float64)) == env.modFree1.ID && n["pending_approval_id"] != nil {
 			foundPending = true
 		}
+		if uint(n["id"].(float64)) == env.modOccupied.ID && n["repo_name"] == "occupied-repo" {
+			foundRepoName = true
+		}
 	}
 	if !foundPending {
 		t.Fatalf("expected modFree1 marked with pending_approval_id in arch-tree")
+	}
+	if !foundRepoName {
+		t.Fatalf("expected modOccupied marked with repo_name=occupied-repo in arch-tree")
 	}
 
 	// 7. 重复占位同一节点被拦截
@@ -440,7 +469,7 @@ func TestRepoApproval_ArchValidation_Withdraw_And_Permissions(t *testing.T) {
 	}
 }
 
-func TestRepoApproval_CreateArchSpec_PartialFailure_And_RetryProvision(t *testing.T) {
+func TestRepoApproval_ExistingArchBinding_PartialFailure_And_RetryProvision(t *testing.T) {
 	env := setupApprovalWorkflowEnv(t)
 	adminTok := env.tokenFor(t, env.pipelineAdmin, []string{commonAuth.RolePipelineAdmin})
 	appTok := env.tokenFor(t, env.applicant, nil)
@@ -449,11 +478,11 @@ func TestRepoApproval_CreateArchSpec_PartialFailure_And_RetryProvision(t *testin
 	performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals/reviewers", adminTok,
 		[]byte(`{"user_id":`+strconv.Itoa(int(env.globalReviewer.ID))+`,"approval_type":"all","scope_type":"global"}`))
 
-	// 1. create 模式提单（自动反推 sub1）
+	// 1. 绑定已有组内模块提单（自动反推 sub1）
 	wCreate := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals", appTok,
-		[]byte(`{"type":"repo_create","managed_group_id":`+strconv.Itoa(int(env.group1.ID))+`,"repo_name":"svc-create-arch","department_id":`+strconv.Itoa(int(env.dept.ID))+`,"arch_bind_mode":"create","arch_create_spec":{"parent_id":`+strconv.Itoa(int(env.sub1.ID))+`,"type":"module","identifier":"MOD_CREATED_1","name_cn":"新建模块一","name_en":"Created Mod 1","fd_code":"FD0102","subdirectory":"src/mod1","build_dir":"build/mod1"}}`))
+		[]byte(`{"type":"repo_create","managed_group_id":`+strconv.Itoa(int(env.group1.ID))+`,"repo_name":"svc-existing-arch","department_id":`+strconv.Itoa(int(env.dept.ID))+`,"arch_bind_mode":"existing","arch_bindings":[{"element_id":`+strconv.Itoa(int(env.modInGrp1.ID))+`,"subdirectory":"src/mod1","build_dir":"build/mod1"}]}`))
 	if wCreate.Code != http.StatusCreated {
-		t.Fatalf("create approval with arch_create_spec failed: %d %s", wCreate.Code, wCreate.Body.String())
+		t.Fatalf("create approval with existing arch_bindings failed: %d %s", wCreate.Code, wCreate.Body.String())
 	}
 	var app models.ManagedRepoApproval
 	_ = json.Unmarshal(wCreate.Body.Bytes(), &app)
@@ -461,11 +490,11 @@ func TestRepoApproval_CreateArchSpec_PartialFailure_And_RetryProvision(t *testin
 		t.Fatalf("expected auto-derived subsystem_id=%d, got %+v", env.sub1.ID, app.SubsystemID)
 	}
 
-	// 同标识在途重复申请被拒
+	// 同节点在途重复申请被拒
 	wDupSpec := performBaselineRequest(env.r, http.MethodPost, "/api/managed-approvals", appTok,
-		[]byte(`{"type":"repo_create","managed_group_id":`+strconv.Itoa(int(env.group1.ID))+`,"repo_name":"svc-create-arch-2","department_id":`+strconv.Itoa(int(env.dept.ID))+`,"arch_bind_mode":"create","arch_create_spec":{"parent_id":`+strconv.Itoa(int(env.sub1.ID))+`,"type":"module","identifier":"mod_created_1","name_cn":"冲突","name_en":"Dup"}}`))
+		[]byte(`{"type":"repo_create","managed_group_id":`+strconv.Itoa(int(env.group1.ID))+`,"repo_name":"svc-existing-arch-2","department_id":`+strconv.Itoa(int(env.dept.ID))+`,"arch_bind_mode":"existing","arch_bindings":[{"element_id":`+strconv.Itoa(int(env.modInGrp1.ID))+`}]}`))
 	if wDupSpec.Code != http.StatusBadRequest && wDupSpec.Code != http.StatusConflict {
-		t.Fatalf("expected 400/409 for pending duplicate identifier, got %d", wDupSpec.Code)
+		t.Fatalf("expected 400/409 for pending occupied node, got %d", wDupSpec.Code)
 	}
 
 	// 2. 模拟 code-bench 首次同步失败 -> approved + partial_failed + 保留 repo_id

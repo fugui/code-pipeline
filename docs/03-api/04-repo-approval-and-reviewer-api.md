@@ -43,25 +43,7 @@
 }
 ```
 
-当 `arch_binding.mode == "create"` 时：
-
-```json
-"arch_binding": {
-  "mode": "create",
-  "create_spec": {
-    "parent_id": 8,
-    "type": "module",
-    "identifier": "MOD_AUTH",
-    "name_cn": "认证模块",
-    "name_en": "Auth Module",
-    "fd_code": "FD0102",
-    "subdirectory": "src/auth",
-    "build_dir": "build/auth",
-    "artifacts": "auth.so:SCH",
-    "description": "统一认证模块"
-  }
-}
-```
+`arch_binding` 仅支持 `mode: "existing"`（传入 `"create"` 等其他值时返回 `action = "error"` 并整体回滚仓库变更）。
 
 #### 响应体 `results[]` 增量字段
 
@@ -79,7 +61,7 @@
 }
 ```
 
-事务语义：传入 `arch_binding` 时，台账 Upsert 与架构元素绑定/新建在单数据库事务中执行；任一步失败（节点已绑其他仓、标识重名、父级非法等）整体回滚 `repositories` 变更并返回 `action = "conflict"` 或 `"error"`。
+事务语义：传入 `arch_binding` 时，台账 Upsert 与架构元素绑定在单数据库事务中执行；任一步失败（节点已绑其他仓、存在父子包含冲突、节点不存在或绑定模式非 `existing` 等）整体回滚 `repositories` 变更并返回 `action = "conflict"` 或 `"error"`。
 
 ---
 
@@ -89,7 +71,7 @@
 
 | 方法 | 路径 | 权限 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/managed-repos/arch-tree` | 登录全员 | 返回 `architecture_elements` 全量节点，附带 `full_path`、`product_id`、`subsystem_id`、`pending_approval_id`（在途审批占用标识） |
+| `GET` | `/api/managed-repos/arch-tree` | 登录全员 | 返回 `architecture_elements` 全量节点，附带 `full_path`、`product_id`、`subsystem_id`、`repo_name`（已绑仓名称）、`pending_approval_id`（在途审批占用标识） |
 
 ### 2.2 审批能力与单据操作
 
@@ -97,7 +79,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | `GET` | `/api/managed-approvals/capabilities` | 登录全员 | 只读 | 返回 `{is_reviewer, is_super_admin, can_manage_reviewers, pending_review_count, review_rules}` |
 | `GET` | `/api/managed-approvals` | 登录全员 | 只读 | 支持 `?status=&type=&view=pending_my_review\|mine\|all`；每条单据附带 `can_review`、`can_withdraw`、`can_retry_provision` |
-| `POST` | `/api/managed-approvals` | 登录全员 | P1 | 提交建仓或保护分支审批；`repo_create` 强制校验 `sync_to_bench!=false`、部门/责任人、架构绑定必填（`existing`/`create`）与占位冲突 |
+| `POST` | `/api/managed-approvals` | 登录全员 | P1 | 提交建仓或保护分支审批；`repo_create` 强制校验 `sync_to_bench!=false`、部门/责任人、已有架构绑定（仅允许 `existing`，拒收 `create`）、同子系统、父子互斥与占位冲突 |
 | `POST` | `/api/managed-approvals/:id/withdraw` | 申请人本人 | P1 | 撤回 `pending` 申请单，状态转为 `withdrawn`，释放占位 |
 | `POST` | `/api/managed-approvals/:id/approve` | 独立审核人或 `super_admin`（禁自审） | P1 | 乐观锁流转并自动建仓/Sync+绑定架构元素；`code-bench` 同步失败时进入 `approved + partial_failed` |
 | `POST` | `/api/managed-approvals/:id/reject` | 独立审核人或 `super_admin`（禁自审） | P1 | 必须提供非空 `comment` 驳回理由 |

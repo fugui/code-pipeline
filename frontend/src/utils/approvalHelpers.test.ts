@@ -4,6 +4,8 @@ import type { ArchTreeNodeOption, ManagedRepoApproval } from '../types.ts';
 import {
   buildRepoCreateApprovalPayload,
   extractRepoCreateDraftFromApproval,
+  findArchParentChildConflict,
+  getArchCandidateState,
   getArchNodeDisableReason,
   resolveSubsystemForSelection,
   type RepoCreateArchFormInput,
@@ -46,6 +48,30 @@ const sampleTree: ArchTreeNodeOption[] = [
     subsystem_id: 20,
   },
   {
+    id: 50,
+    identifier: 'GRP_CORE',
+    name_cn: '核心功能组',
+    name_en: 'CoreGroup',
+    type: 'group',
+    parent_id: 10,
+    repo_id: null,
+    full_path: '产品A / 子系统1 / 核心功能组',
+    product_id: 1,
+    subsystem_id: 10,
+  },
+  {
+    id: 51,
+    identifier: 'MOD_IN_GRP',
+    name_cn: '组内认证模块',
+    name_en: 'AuthInGrp',
+    type: 'module',
+    parent_id: 50,
+    repo_id: null,
+    full_path: '产品A / 子系统1 / 核心功能组 / 组内认证模块',
+    product_id: 1,
+    subsystem_id: 10,
+  },
+  {
     id: 101,
     identifier: 'MOD_FREE_1',
     name_cn: '自由模块1',
@@ -77,6 +103,7 @@ const sampleTree: ArchTreeNodeOption[] = [
     type: 'module',
     parent_id: 10,
     repo_id: 888,
+    repo_name: 'legacy-auth',
     full_path: '产品A / 子系统1 / 已绑仓模块',
     product_id: 1,
     subsystem_id: 10,
@@ -109,10 +136,13 @@ const sampleTree: ArchTreeNodeOption[] = [
 ];
 
 describe('approvalHelpers', () => {
-  it('identifies disabled reason for bound and pending-occupied arch nodes', () => {
-    assert.equal(getArchNodeDisableReason(sampleTree[3]), '');
-    assert.match(getArchNodeDisableReason(sampleTree[5]), /已绑仓/);
-    assert.match(getArchNodeDisableReason(sampleTree[6]), /#45/);
+  it('identifies disabled reason with repo_name for bound and pending-occupied arch nodes', () => {
+    const freeNode = sampleTree.find((n) => n.id === 101)!;
+    const boundNode = sampleTree.find((n) => n.id === 103)!;
+    const pendingNode = sampleTree.find((n) => n.id === 104)!;
+    assert.equal(getArchNodeDisableReason(freeNode), '');
+    assert.equal(getArchNodeDisableReason(boundNode), '已绑仓 (legacy-auth)');
+    assert.match(getArchNodeDisableReason(pendingNode), /#45/);
   });
 
   it('derives common product and subsystem and rejects cross-subsystem selection', () => {
@@ -123,6 +153,40 @@ describe('approvalHelpers', () => {
 
     const crossRes = resolveSubsystemForSelection([101, 201], sampleTree);
     assert.match(crossRes.error || '', /同一个子系统/);
+  });
+
+  it('enforces parent-child mutual exclusion in both directions and cross-subsystem lock', () => {
+    const grpNode = sampleTree.find((n) => n.id === 50)!;
+    const childMod = sampleTree.find((n) => n.id === 51)!;
+    const sub2Mod = sampleTree.find((n) => n.id === 201)!;
+    const freeMod = sampleTree.find((n) => n.id === 101)!;
+
+    // 选中功能组 -> 下属模块置灰，跨子系统置灰，同子系统平级自由模块可选
+    const childWhenGrpSelected = getArchCandidateState(childMod, [50], sampleTree);
+    assert.equal(childWhenGrpSelected.selectable, false);
+    assert.equal(childWhenGrpSelected.statusType, 'ancestor_selected');
+
+    const sub2WhenGrpSelected = getArchCandidateState(sub2Mod, [50], sampleTree);
+    assert.equal(sub2WhenGrpSelected.selectable, false);
+    assert.equal(sub2WhenGrpSelected.statusType, 'cross_subsystem');
+
+    const freeWhenGrpSelected = getArchCandidateState(freeMod, [50], sampleTree);
+    assert.equal(freeWhenGrpSelected.selectable, true);
+    assert.equal(freeWhenGrpSelected.statusType, 'available');
+
+    // 选中子模块 -> 父功能组置灰
+    const grpWhenChildSelected = getArchCandidateState(grpNode, [51], sampleTree);
+    assert.equal(grpWhenChildSelected.selectable, false);
+    assert.equal(grpWhenChildSelected.statusType, 'descendant_selected');
+
+    // 达到上限时拦截新选，已选仍可取消
+    const freeWhenLimit = getArchCandidateState(freeMod, [51, 102], sampleTree, 2);
+    assert.equal(freeWhenLimit.selectable, false);
+    assert.equal(freeWhenLimit.statusType, 'limit');
+
+    // 提交兜底冲突检查
+    assert.match(findArchParentChildConflict([50, 51], sampleTree), /不能同时绑定/);
+    assert.equal(findArchParentChildConflict([101, 102], sampleTree), '');
   });
 
   it('validates and builds existing-mode repo_create payload with forced sync_to_bench=true', () => {
@@ -136,7 +200,6 @@ describe('approvalHelpers', () => {
       machine_types: ['SCH', 'DHH'],
       tags: 'core,auth',
       description: '统一认证服务',
-      arch_bind_mode: 'existing',
       arch_bindings: [
         { element_id: 101, subdirectory: 'cmd/a', build_dir: 'build/a' },
         { element_id: 102, subdirectory: 'cmd/b', build_dir: 'build/b' },
@@ -153,51 +216,15 @@ describe('approvalHelpers', () => {
 
     const missingArch = buildRepoCreateApprovalPayload({ ...baseInput, arch_bindings: [] }, sampleTree);
     assert.match(missingArch.error || '', /至少选择/);
-  });
 
-  it('validates and builds create-mode repo_create payload', () => {
-    const input: RepoCreateArchFormInput = {
-      managed_group_id: 3,
-      repo_name: 'pay-service',
-      default_branch: 'master',
-      owner_id: 12,
-      department_id: 5,
-      language: 'Go',
-      machine_types: ['SCH'],
-      tags: '',
-      description: '支付服务',
-      arch_bind_mode: 'create',
-      arch_bindings: [],
-      arch_create_spec: {
-        parent_id: 10,
-        type: 'module',
-        identifier: 'mod_pay_core',
-        name_cn: '支付核心',
-        name_en: 'Pay Core',
-        fd_code: 'fd0102',
-        subdirectory: 'src/pay',
-        build_dir: 'build/pay',
-        artifacts: 'pay.so:SCH',
-      },
-    };
-
-    const built = buildRepoCreateApprovalPayload(input, sampleTree);
-    assert.equal(built.error, undefined);
-    assert.ok(built.payload);
-    assert.equal(built.payload.sync_to_bench, true);
-    assert.equal(built.payload.subsystem_id, 10);
-    const spec = built.payload.arch_create_spec as Record<string, unknown>;
-    assert.equal(spec.identifier, 'MOD_PAY_CORE');
-    assert.equal(spec.fd_code, 'FD0102');
-
-    const badIdent = buildRepoCreateApprovalPayload(
+    const parentChildErr = buildRepoCreateApprovalPayload(
       {
-        ...input,
-        arch_create_spec: { ...input.arch_create_spec!, identifier: 'bad name!' },
+        ...baseInput,
+        arch_bindings: [{ element_id: 50 }, { element_id: 51 }],
       },
       sampleTree,
     );
-    assert.match(badIdent.error || '', /大写英文字母/);
+    assert.match(parentChildErr.error || '', /不能同时绑定/);
   });
 
   it('extracts resubmit draft from rejected repo_create approval', () => {
@@ -229,7 +256,6 @@ describe('approvalHelpers', () => {
     assert.equal(draft.product_id, 1);
     assert.equal(draft.subsystem_id, 10);
     assert.deepEqual(draft.machine_types, ['SCH', 'LCH']);
-    assert.equal(draft.arch_bind_mode, 'existing');
     assert.equal(draft.arch_bindings.length, 1);
   });
 });

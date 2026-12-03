@@ -41,6 +41,7 @@ type UserDeptRepository interface {
 	FindSubsystemByIDAndType(ctx context.Context, id uint, typ string) (*models.Subsystem, error)
 	ListSubsystemIDsByProductID(ctx context.Context, productID uint) ([]uint, error)
 	ListAllArchNodes(ctx context.Context) ([]models.Subsystem, error)
+	ListBenchRepoNamesByIDs(ctx context.Context, ids []uint) (map[uint]string, error)
 }
 
 // GormUserDeptRepository 为 UserDeptRepository 的 GORM 实现
@@ -239,4 +240,28 @@ func (r *GormUserDeptRepository) ListAllArchNodes(ctx context.Context) ([]models
 		return nil, err
 	}
 	return nodes, nil
+}
+
+func (r *GormUserDeptRepository) ListBenchRepoNamesByIDs(ctx context.Context, ids []uint) (map[uint]string, error) {
+	out := make(map[uint]string)
+	if len(ids) == 0 || !r.db.WithContext(ctx).Migrator().HasTable(&models.Repository{}) {
+		return out, nil
+	}
+	var rows []struct {
+		ID   uint   `gorm:"column:id"`
+		Name string `gorm:"column:name"`
+	}
+	if err := r.db.WithContext(ctx).
+		Model(&models.Repository{}).
+		Select("id, name").
+		Where("id IN ?", ids).
+		Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		if row.ID > 0 && row.Name != "" {
+			out[row.ID] = row.Name
+		}
+	}
+	return out, nil
 }

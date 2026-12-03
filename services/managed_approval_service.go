@@ -21,10 +21,7 @@ import (
 )
 
 var (
-	managedRepoNameRegex    = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
-	archElemIdentifierRegex = regexp.MustCompile(`^[A-Z0-9_-]+$`)
-	archElemFDCodeRegex     = regexp.MustCompile(`^FD\d{4}$`)
-	archElemArtifactSegRe   = regexp.MustCompile(`^[A-Za-z0-9_.\-]+:(SCH|LCH|MCH|DHH)(,(SCH|LCH|MCH|DHH))*$`)
+	managedRepoNameRegex = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
 )
 
 // ArchTreeNodeVO 表示供代码仓申请与审批展示的四级架构树节点视图
@@ -36,6 +33,7 @@ type ArchTreeNodeVO struct {
 	Type              string `json:"type"`
 	ParentID          *uint  `json:"parent_id"`
 	RepoID            *uint  `json:"repo_id"`
+	RepoName          string `json:"repo_name,omitempty"`
 	FDCode            string `json:"fd_code,omitempty"`
 	Subdirectory      string `json:"subdirectory,omitempty"`
 	BuildDir          string `json:"build_dir,omitempty"`
@@ -66,7 +64,6 @@ type CreateApprovalInput struct {
 	SyncToBench    *bool                            `json:"sync_to_bench"`
 	ArchBindMode   string                           `json:"arch_bind_mode"`
 	ArchBindings   []models.ApprovalArchBindingItem `json:"arch_bindings"`
-	ArchCreateSpec *models.ApprovalArchCreateSpec   `json:"arch_create_spec"`
 }
 
 // ManagedApprovalService 封装代码仓/保护分支审批单流转服务
@@ -145,26 +142,6 @@ func cleanApprovalBuildDir(raw string) (string, error) {
 	return out, nil
 }
 
-func cleanApprovalArtifacts(raw string) (string, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return "", nil
-	}
-	parts := strings.Split(raw, ";")
-	cleaned := make([]string, 0, len(parts))
-	for _, p := range parts {
-		seg := strings.TrimSpace(p)
-		if seg == "" {
-			continue
-		}
-		if !archElemArtifactSegRe.MatchString(seg) {
-			return "", fmt.Errorf("构建产物格式非法，应为 名称:SCH/LCH/MCH/DHH（多项以分号分隔）")
-		}
-		cleaned = append(cleaned, seg)
-	}
-	return strings.Join(cleaned, ";"), nil
-}
-
 func (s *ManagedApprovalService) loadArchNodeMap(ctx context.Context) (map[uint]models.Subsystem, []models.Subsystem, error) {
 	if s.userRepo == nil || !s.userRepo.HasSubsystemTable(ctx) {
 		return map[uint]models.Subsystem{}, nil, nil
@@ -225,11 +202,6 @@ func resolveArchAncestors(startID uint, nodeMap map[uint]models.Subsystem) (prod
 	return productID, subsystemID
 }
 
-func resolveRootProductID(startID uint, nodeMap map[uint]models.Subsystem) uint {
-	prodID, _ := resolveArchAncestors(startID, nodeMap)
-	return prodID
-}
-
 // ListArchTreeForApproval 查询四级架构元素树及在途审批占用状态（兼容独立与嵌入模式）
 func (s *ManagedApprovalService) ListArchTreeForApproval(ctx context.Context) ([]ArchTreeNodeVO, error) {
 	nodeMap, nodes, err := s.loadArchNodeMap(ctx)
@@ -254,6 +226,23 @@ func (s *ManagedApprovalService) ListArchTreeForApproval(ctx context.Context) ([
 		}
 	}
 
+	repoIDSet := make(map[uint]bool)
+	repoIDs := make([]uint, 0)
+	for _, n := range nodes {
+		if n.RepoID != nil && *n.RepoID > 0 && !repoIDSet[*n.RepoID] {
+			repoIDSet[*n.RepoID] = true
+			repoIDs = append(repoIDs, *n.RepoID)
+		}
+	}
+	repoNameMap := make(map[uint]string)
+	if s.userRepo != nil && len(repoIDs) > 0 {
+		if names, nameErr := s.userRepo.ListBenchRepoNamesByIDs(ctx, repoIDs); nameErr == nil {
+			repoNameMap = names
+		} else {
+			log.Printf("[ListArchTreeForApproval] Warning: failed resolving bench repo names: %v", nameErr)
+		}
+	}
+
 	out := make([]ArchTreeNodeVO, 0, len(nodes))
 	for _, n := range nodes {
 		prodID, subID := resolveArchAncestors(n.ID, nodeMap)
@@ -270,6 +259,10 @@ func (s *ManagedApprovalService) ListArchTreeForApproval(ctx context.Context) ([
 			a := aid
 			pendPtr = &a
 		}
+		var repoName string
+		if n.RepoID != nil && *n.RepoID > 0 {
+			repoName = repoNameMap[*n.RepoID]
+		}
 		out = append(out, ArchTreeNodeVO{
 			ID:                n.ID,
 			Identifier:        n.Identifier,
@@ -278,6 +271,7 @@ func (s *ManagedApprovalService) ListArchTreeForApproval(ctx context.Context) ([
 			Type:              n.Type,
 			ParentID:          n.ParentID,
 			RepoID:            n.RepoID,
+			RepoName:          repoName,
 			FDCode:            n.FDCode,
 			Subdirectory:      n.Subdirectory,
 			BuildDir:          n.BuildDir,
@@ -511,7 +505,7 @@ func (s *ManagedApprovalService) CreateApproval(ctx context.Context, applicantID
 		}
 	}
 
-	nodeMap, allNodes, err := s.loadArchNodeMap(ctx)
+	nodeMap, _, err := s.loadArchNodeMap(ctx)
 	if err != nil {
 		return nil, WrapServiceError(http.StatusInternalServerError, "加载架构元素字典失败", err)
 	}
@@ -519,12 +513,10 @@ func (s *ManagedApprovalService) CreateApproval(ctx context.Context, applicantID
 		return nil, NewServiceError(http.StatusBadRequest, "系统尚未初始化架构元素树，无法提交建仓申请")
 	}
 
-	archBindMode, archBindingsJSON, archCreateSpecJSON, resolvedSubsystemID, err := validateAndBuildRepoArchBinding(
+	archBindMode, archBindingsJSON, resolvedSubsystemID, err := validateAndBuildRepoArchBinding(
 		req.ArchBindMode,
 		req.ArchBindings,
-		req.ArchCreateSpec,
 		nodeMap,
-		allNodes,
 		activeApps,
 		0,
 	)
@@ -552,7 +544,6 @@ func (s *ManagedApprovalService) CreateApproval(ctx context.Context, applicantID
 		SyncToBench:    true,
 		ArchBindMode:   archBindMode,
 		ArchBindings:   archBindingsJSON,
-		ArchCreateSpec: archCreateSpecJSON,
 		Status:         "pending",
 		CreatedAt:      time.Now(),
 		UpdatedAt:      time.Now(),
@@ -573,15 +564,19 @@ func (s *ManagedApprovalService) CreateApproval(ctx context.Context, applicantID
 func validateAndBuildRepoArchBinding(
 	rawMode string,
 	rawBindings []models.ApprovalArchBindingItem,
-	rawSpec *models.ApprovalArchCreateSpec,
 	nodeMap map[uint]models.Subsystem,
-	allNodes []models.Subsystem,
 	activeApps []models.ManagedRepoApproval,
 	excludeApprovalID uint,
-) (string, datatypes.JSON, datatypes.JSON, uint, error) {
+) (string, datatypes.JSON, uint, error) {
 	mode := strings.TrimSpace(rawMode)
-	if mode != "existing" && mode != "create" {
-		return "", nil, nil, 0, NewServiceError(http.StatusBadRequest, "必须选择架构元素绑定模式（existing 或 create）")
+	if mode == "" {
+		mode = "existing"
+	}
+	if mode == "create" {
+		return "", nil, 0, NewServiceError(http.StatusBadRequest, "不允许在建仓申请时同步新建架构元素，请先在「架构元素管理」中创建节点后再申请建仓")
+	}
+	if mode != "existing" {
+		return "", nil, 0, NewServiceError(http.StatusBadRequest, "仅支持绑定已有架构元素（arch_bind_mode=existing）")
 	}
 
 	occupiedByPending := make(map[uint]uint)
@@ -599,187 +594,99 @@ func validateAndBuildRepoArchBinding(
 		}
 	}
 
-	if mode == "existing" {
-		if len(rawBindings) == 0 {
-			return "", nil, nil, 0, NewServiceError(http.StatusBadRequest, "请至少选择一个未绑定的架构功能组或功能模块")
+	if len(rawBindings) == 0 {
+		return "", nil, 0, NewServiceError(http.StatusBadRequest, "请至少选择一个未绑定的架构功能组或功能模块")
+	}
+	if len(rawBindings) > 20 {
+		return "", nil, 0, NewServiceError(http.StatusBadRequest, "单次建仓最多绑定 20 个架构元素")
+	}
+
+	seen := make(map[uint]bool, len(rawBindings))
+	selectedNodes := make(map[uint]models.Subsystem, len(rawBindings))
+	normalized := make([]models.ApprovalArchBindingItem, 0, len(rawBindings))
+	var commonSubsystemID uint
+
+	for _, item := range rawBindings {
+		if item.ElementID == 0 {
+			return "", nil, 0, NewServiceError(http.StatusBadRequest, "架构元素 ID 不能为空")
 		}
-		if len(rawBindings) > 20 {
-			return "", nil, nil, 0, NewServiceError(http.StatusBadRequest, "单次建仓最多绑定 20 个架构元素")
+		if seen[item.ElementID] {
+			continue
 		}
+		seen[item.ElementID] = true
 
-		seen := make(map[uint]bool, len(rawBindings))
-		normalized := make([]models.ApprovalArchBindingItem, 0, len(rawBindings))
-		var commonSubsystemID uint
-
-		for _, item := range rawBindings {
-			if item.ElementID == 0 {
-				return "", nil, nil, 0, NewServiceError(http.StatusBadRequest, "架构元素 ID 不能为空")
-			}
-			if seen[item.ElementID] {
-				continue
-			}
-			seen[item.ElementID] = true
-
-			node, ok := nodeMap[item.ElementID]
-			if !ok {
-				return "", nil, nil, 0, NewServiceError(http.StatusBadRequest, fmt.Sprintf("架构元素 ID %d 不存在", item.ElementID))
-			}
-			if node.Type != "group" && node.Type != "module" {
-				return "", nil, nil, 0, NewServiceError(http.StatusBadRequest, fmt.Sprintf("架构元素 %s [%s] 类型为 %s，仅允许绑定功能组或功能模块", archNodeLabel(node), node.Identifier, node.Type))
-			}
-			if node.RepoID != nil && *node.RepoID != 0 {
-				return "", nil, nil, 0, NewServiceError(http.StatusBadRequest, fmt.Sprintf("架构元素 %s [%s] 已绑定其他代码仓", archNodeLabel(node), node.Identifier))
-			}
-			if occAppID, occ := occupiedByPending[item.ElementID]; occ {
-				return "", nil, nil, 0, NewServiceError(http.StatusConflict, fmt.Sprintf("架构元素 %s [%s] 已被在途审批单 #%d 占用", archNodeLabel(node), node.Identifier, occAppID))
-			}
-
-			_, subID := resolveArchAncestors(node.ID, nodeMap)
-			if subID == 0 {
-				return "", nil, nil, 0, NewServiceError(http.StatusBadRequest, fmt.Sprintf("架构元素 %s [%s] 无法解析所属子系统", archNodeLabel(node), node.Identifier))
-			}
-			if commonSubsystemID == 0 {
-				commonSubsystemID = subID
-			} else if commonSubsystemID != subID {
-				return "", nil, nil, 0, NewServiceError(http.StatusBadRequest, "单仓绑定的多个架构元素必须归属同一个子系统")
-			}
-
-			subdir, err := cleanApprovalRelPath(item.Subdirectory)
-			if err != nil {
-				return "", nil, nil, 0, NewServiceError(http.StatusBadRequest, err.Error())
-			}
-			buildDir, err := cleanApprovalBuildDir(item.BuildDir)
-			if err != nil {
-				return "", nil, nil, 0, NewServiceError(http.StatusBadRequest, err.Error())
-			}
-
-			normalized = append(normalized, models.ApprovalArchBindingItem{
-				ElementID:    node.ID,
-				Subdirectory: subdir,
-				BuildDir:     buildDir,
-				PathSnapshot: buildArchNodeFullPath(node.ID, nodeMap),
-				Identifier:   node.Identifier,
-				NameCn:       archNodeLabel(node),
-				Type:         node.Type,
-				FDCode:       node.FDCode,
-			})
+		node, ok := nodeMap[item.ElementID]
+		if !ok {
+			return "", nil, 0, NewServiceError(http.StatusBadRequest, fmt.Sprintf("架构元素 ID %d 不存在", item.ElementID))
+		}
+		if node.Type != "group" && node.Type != "module" {
+			return "", nil, 0, NewServiceError(http.StatusBadRequest, fmt.Sprintf("架构元素 %s [%s] 类型为 %s，仅允许绑定功能组或功能模块", archNodeLabel(node), node.Identifier, node.Type))
+		}
+		if node.RepoID != nil && *node.RepoID != 0 {
+			return "", nil, 0, NewServiceError(http.StatusBadRequest, fmt.Sprintf("架构元素 %s [%s] 已绑定其他代码仓", archNodeLabel(node), node.Identifier))
+		}
+		if occAppID, occ := occupiedByPending[item.ElementID]; occ {
+			return "", nil, 0, NewServiceError(http.StatusConflict, fmt.Sprintf("架构元素 %s [%s] 已被在途审批单 #%d 占用", archNodeLabel(node), node.Identifier, occAppID))
 		}
 
-		rawJSON, err := json.Marshal(normalized)
+		_, subID := resolveArchAncestors(node.ID, nodeMap)
+		if subID == 0 {
+			return "", nil, 0, NewServiceError(http.StatusBadRequest, fmt.Sprintf("架构元素 %s [%s] 无法解析所属子系统", archNodeLabel(node), node.Identifier))
+		}
+		if commonSubsystemID == 0 {
+			commonSubsystemID = subID
+		} else if commonSubsystemID != subID {
+			return "", nil, 0, NewServiceError(http.StatusBadRequest, "单仓绑定的多个架构元素必须归属同一个子系统")
+		}
+
+		subdir, err := cleanApprovalRelPath(item.Subdirectory)
 		if err != nil {
-			return "", nil, nil, 0, WrapServiceError(http.StatusInternalServerError, "序列化架构绑定信息失败", err)
+			return "", nil, 0, NewServiceError(http.StatusBadRequest, err.Error())
 		}
-		return mode, datatypes.JSON(rawJSON), nil, commonSubsystemID, nil
-	}
-
-	// mode == "create"
-	if rawSpec == nil {
-		return "", nil, nil, 0, NewServiceError(http.StatusBadRequest, "同步新建架构元素模式必须提供节点规格")
-	}
-	nodeType := strings.TrimSpace(rawSpec.Type)
-	if nodeType != "module" && nodeType != "group" {
-		return "", nil, nil, 0, NewServiceError(http.StatusBadRequest, "新建架构元素仅支持 module（功能模块）或 group（功能组）")
-	}
-	identifier := strings.ToUpper(strings.TrimSpace(rawSpec.Identifier))
-	if identifier == "" || !archElemIdentifierRegex.MatchString(identifier) {
-		return "", nil, nil, 0, NewServiceError(http.StatusBadRequest, "架构元素标识必须由大写英文字母、数字、下划线或连字符组成")
-	}
-	nameCn := strings.TrimSpace(rawSpec.NameCn)
-	nameEn := strings.TrimSpace(rawSpec.NameEn)
-	if nameCn == "" || nameEn == "" {
-		return "", nil, nil, 0, NewServiceError(http.StatusBadRequest, "新建架构元素的中英文名称均不能为空")
-	}
-	if rawSpec.ParentID == 0 {
-		return "", nil, nil, 0, NewServiceError(http.StatusBadRequest, "必须选择新建架构元素的父级节点")
-	}
-	parentNode, ok := nodeMap[rawSpec.ParentID]
-	if !ok {
-		return "", nil, nil, 0, NewServiceError(http.StatusBadRequest, "所选父级架构节点不存在")
-	}
-	if parentNode.Type != "subsystem" && parentNode.Type != "group" {
-		return "", nil, nil, 0, NewServiceError(http.StatusBadRequest, "新建功能组或模块的父级节点必须为子系统或功能组")
-	}
-
-	fdCode := strings.ToUpper(strings.TrimSpace(rawSpec.FDCode))
-	if fdCode != "" && !archElemFDCodeRegex.MatchString(fdCode) {
-		return "", nil, nil, 0, NewServiceError(http.StatusBadRequest, "所属 FD 格式非法，应为 FD 加 4 位数字（如 FD0102）")
-	}
-	subdir, err := cleanApprovalRelPath(rawSpec.Subdirectory)
-	if err != nil {
-		return "", nil, nil, 0, NewServiceError(http.StatusBadRequest, err.Error())
-	}
-	buildDir, err := cleanApprovalBuildDir(rawSpec.BuildDir)
-	if err != nil {
-		return "", nil, nil, 0, NewServiceError(http.StatusBadRequest, err.Error())
-	}
-	artifacts, err := cleanApprovalArtifacts(rawSpec.Artifacts)
-	if err != nil {
-		return "", nil, nil, 0, NewServiceError(http.StatusBadRequest, err.Error())
-	}
-	if nodeType == "module" && subdir == "" && buildDir != "" && !strings.Contains(buildDir, ";") {
-		subdir = buildDir
-	}
-
-	rootProductID, subID := resolveArchAncestors(parentNode.ID, nodeMap)
-	if subID == 0 {
-		return "", nil, nil, 0, NewServiceError(http.StatusBadRequest, "无法从所选父级节点解析所属子系统")
-	}
-
-	for _, n := range allNodes {
-		if !strings.EqualFold(n.Identifier, identifier) {
-			continue
+		buildDir, err := cleanApprovalBuildDir(item.BuildDir)
+		if err != nil {
+			return "", nil, 0, NewServiceError(http.StatusBadRequest, err.Error())
 		}
-		if nodeType == "group" && n.Type == "group" && n.ParentID != nil && *n.ParentID == parentNode.ID {
-			return "", nil, nil, 0, NewServiceError(http.StatusConflict, fmt.Sprintf("同一父节点下已存在相同标识的功能组 %q", identifier))
-		}
-		if nodeType == "module" && n.Type == "module" {
-			nProdID := resolveRootProductID(n.ID, nodeMap)
-			if nProdID == rootProductID {
-				return "", nil, nil, 0, NewServiceError(http.StatusConflict, fmt.Sprintf("同一产品下已存在相同标识的功能模块 %q", identifier))
+
+		selectedNodes[node.ID] = node
+		normalized = append(normalized, models.ApprovalArchBindingItem{
+			ElementID:    node.ID,
+			Subdirectory: subdir,
+			BuildDir:     buildDir,
+			PathSnapshot: buildArchNodeFullPath(node.ID, nodeMap),
+			Identifier:   node.Identifier,
+			NameCn:       archNodeLabel(node),
+			Type:         node.Type,
+			FDCode:       node.FDCode,
+		})
+	}
+
+	// 父子互斥校验：同一代码仓不允许同时勾选功能组及其下属节点
+	for _, node := range selectedNodes {
+		visited := map[uint]bool{node.ID: true}
+		curr := node.ParentID
+		for curr != nil && *curr > 0 && !visited[*curr] {
+			visited[*curr] = true
+			if ancestor, ok := selectedNodes[*curr]; ok {
+				return "", nil, 0, NewServiceError(
+					http.StatusBadRequest,
+					fmt.Sprintf("架构元素 %s [%s] 与其父级功能组 %s [%s] 不能同时绑定到同一代码仓",
+						archNodeLabel(node), node.Identifier, archNodeLabel(ancestor), ancestor.Identifier),
+				)
 			}
-		}
-	}
-
-	for _, act := range activeApps {
-		if act.ID == excludeApprovalID || act.ArchBindMode != "create" || len(act.ArchCreateSpec) == 0 {
-			continue
-		}
-		var other models.ApprovalArchCreateSpec
-		if uErr := json.Unmarshal(act.ArchCreateSpec, &other); uErr != nil {
-			continue
-		}
-		if !strings.EqualFold(other.Identifier, identifier) {
-			continue
-		}
-		if nodeType == "group" && other.Type == "group" && other.ParentID == parentNode.ID {
-			return "", nil, nil, 0, NewServiceError(http.StatusConflict, fmt.Sprintf("在途审批单 #%d 已申报同父节点下的功能组 %q", act.ID, identifier))
-		}
-		if nodeType == "module" && other.Type == "module" {
-			otherProdID := resolveRootProductID(other.ParentID, nodeMap)
-			if otherProdID == rootProductID {
-				return "", nil, nil, 0, NewServiceError(http.StatusConflict, fmt.Sprintf("在途审批单 #%d 已申报同产品下的功能模块 %q", act.ID, identifier))
+			parentNode, ok := nodeMap[*curr]
+			if !ok {
+				break
 			}
+			curr = parentNode.ParentID
 		}
 	}
 
-	normalizedSpec := models.ApprovalArchCreateSpec{
-		ParentID:           parentNode.ID,
-		ParentPathSnapshot: buildArchNodeFullPath(parentNode.ID, nodeMap),
-		Type:               nodeType,
-		Identifier:         identifier,
-		NameCn:             nameCn,
-		NameEn:             nameEn,
-		FDCode:             fdCode,
-		Subdirectory:       subdir,
-		BuildDir:           buildDir,
-		Artifacts:          artifacts,
-		Description:        strings.TrimSpace(rawSpec.Description),
-	}
-	rawJSON, err := json.Marshal(normalizedSpec)
+	rawJSON, err := json.Marshal(normalized)
 	if err != nil {
-		return "", nil, nil, 0, WrapServiceError(http.StatusInternalServerError, "序列化新建架构节点规格失败", err)
+		return "", nil, 0, WrapServiceError(http.StatusInternalServerError, "序列化架构绑定信息失败", err)
 	}
-	return mode, nil, datatypes.JSON(rawJSON), subID, nil
+	return mode, datatypes.JSON(rawJSON), commonSubsystemID, nil
 }
 
 // Withdraw 申请人撤回待审批单据，释放架构节点与仓名占位
@@ -840,28 +747,8 @@ func buildBenchArchBindingFromApproval(approval *models.ManagedRepoApproval) (*B
 			Mode:     "existing",
 			Bindings: bindings,
 		}, nil
-	case "create":
-		var spec models.ApprovalArchCreateSpec
-		if err := json.Unmarshal(approval.ArchCreateSpec, &spec); err != nil {
-			return nil, fmt.Errorf("审批单缺少有效的新建架构节点规格")
-		}
-		return &BenchArchBindingInput{
-			Mode: "create",
-			CreateSpec: &BenchCreateArchSpec{
-				ParentID:     spec.ParentID,
-				Type:         spec.Type,
-				Identifier:   spec.Identifier,
-				NameCn:       spec.NameCn,
-				NameEn:       spec.NameEn,
-				FDCode:       spec.FDCode,
-				Subdirectory: spec.Subdirectory,
-				BuildDir:     spec.BuildDir,
-				Artifacts:    spec.Artifacts,
-				Description:  spec.Description,
-			},
-		}, nil
 	default:
-		return nil, fmt.Errorf("未知的架构绑定模式: %s", approval.ArchBindMode)
+		return nil, fmt.Errorf("不支持的架构绑定模式 %q：请先在架构元素管理中创建节点后再绑定", approval.ArchBindMode)
 	}
 }
 
@@ -890,7 +777,7 @@ func (s *ManagedApprovalService) Approve(ctx context.Context, id uint, approverI
 	if err != nil {
 		return nil, nil, WrapServiceError(http.StatusInternalServerError, "查询审核人员配置失败", err)
 	}
-	nodeMap, allNodes, err := s.loadArchNodeMap(ctx)
+	nodeMap, _, err := s.loadArchNodeMap(ctx)
 	if err != nil {
 		return nil, nil, WrapServiceError(http.StatusInternalServerError, "加载架构元素字典失败", err)
 	}
@@ -948,22 +835,13 @@ func (s *ManagedApprovalService) Approve(ctx context.Context, id uint, approverI
 					return nil, nil, NewServiceError(http.StatusBadRequest, "架构绑定明细数据损坏")
 				}
 			}
-			var curSpec *models.ApprovalArchCreateSpec
-			if len(approval.ArchCreateSpec) > 0 {
-				var parsed models.ApprovalArchCreateSpec
-				if uErr := json.Unmarshal(approval.ArchCreateSpec, &parsed); uErr != nil {
-					rollbackToPending()
-					return nil, nil, NewServiceError(http.StatusBadRequest, "新建架构节点规格数据损坏")
-				}
-				curSpec = &parsed
-			}
 			activeApps, actErr := s.approvalRepo.ListActiveByType(ctx, "repo_create")
 			if actErr != nil {
 				rollbackToPending()
 				return nil, nil, WrapServiceError(http.StatusInternalServerError, "复检在途架构占位失败", actErr)
 			}
-			if _, _, _, _, valErr := validateAndBuildRepoArchBinding(
-				approval.ArchBindMode, curBindings, curSpec, nodeMap, allNodes, activeApps, approval.ID,
+			if _, _, _, valErr := validateAndBuildRepoArchBinding(
+				approval.ArchBindMode, curBindings, nodeMap, activeApps, approval.ID,
 			); valErr != nil {
 				rollbackToPending()
 				return nil, nil, valErr

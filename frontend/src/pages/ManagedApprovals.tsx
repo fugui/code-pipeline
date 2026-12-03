@@ -211,13 +211,6 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
         </span>
       )
     }
-    if (app.arch_bind_mode === 'create' && app.arch_create_spec) {
-      return (
-        <span className="badge code-approvals-pill code-approvals-pill--arch">
-          <Layers size={11} /> 申报新建: {app.arch_create_spec.identifier}
-        </span>
-      )
-    }
     return null
   }
 
@@ -622,62 +615,55 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
                 <div className="code-approvals-panel-heading code-approvals-panel-heading--tight">
                   架构元素绑定信息
                 </div>
-                {selectedApproval.arch_bind_mode === 'existing' && Array.isArray(selectedApproval.arch_bindings) ? (
-                  <div className="code-approvals-arch-list">
-                    {selectedApproval.arch_bindings.map((b, idx) => (
-                      <div key={`${b.element_id}-${idx}`} className="code-approvals-arch-item">
-                        <div className="code-approvals-arch-item-title">
-                          <span>{b.path_snapshot || `节点 #${b.element_id}`}</span>
-                          {b.identifier && (
-                            <span className="code-approvals-pill code-approvals-pill--arch">{b.identifier}</span>
-                          )}
-                          {b.type && (
-                            <span className="code-approvals-pill code-approvals-pill--branch">
-                              {b.type === 'group' ? '功能组' : '功能模块'}
-                            </span>
-                          )}
-                        </div>
-                        {(b.subdirectory || b.build_dir) && (
-                          <div className="code-approvals-subtext">
-                            {b.subdirectory ? `子目录: ${b.subdirectory}` : ''}
-                            {b.subdirectory && b.build_dir ? ' | ' : ''}
-                            {b.build_dir ? `构建目录: ${b.build_dir}` : ''}
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                ) : selectedApproval.arch_bind_mode === 'create' && selectedApproval.arch_create_spec ? (
-                  <div className="code-approvals-arch-item">
-                    <div className="code-approvals-arch-item-title">
-                      <span>
-                        {selectedApproval.arch_create_spec.parent_path_snapshot
-                          ? `${selectedApproval.arch_create_spec.parent_path_snapshot} / `
-                          : ''}
-                        {selectedApproval.arch_create_spec.name_cn} ({selectedApproval.arch_create_spec.name_en})
-                      </span>
-                      <span className="code-approvals-pill code-approvals-pill--arch">
-                        同步新建: {selectedApproval.arch_create_spec.identifier}
-                      </span>
-                      {selectedApproval.arch_create_spec.fd_code && (
-                        <span className="code-approvals-pill code-approvals-pill--branch">
-                          {selectedApproval.arch_create_spec.fd_code}
-                        </span>
-                      )}
-                    </div>
-                    {(selectedApproval.arch_create_spec.subdirectory || selectedApproval.arch_create_spec.build_dir) && (
-                      <div className="code-approvals-subtext">
-                        {selectedApproval.arch_create_spec.subdirectory
-                          ? `子目录: ${selectedApproval.arch_create_spec.subdirectory}`
-                          : ''}
-                        {selectedApproval.arch_create_spec.subdirectory && selectedApproval.arch_create_spec.build_dir
-                          ? ' | '
-                          : ''}
-                        {selectedApproval.arch_create_spec.build_dir
-                          ? `构建目录: ${selectedApproval.arch_create_spec.build_dir}`
-                          : ''}
-                      </div>
-                    )}
+                {selectedApproval.arch_bind_mode === 'existing' &&
+                Array.isArray(selectedApproval.arch_bindings) &&
+                selectedApproval.arch_bindings.length > 0 ? (
+                  <div className="code-approvals-arch-table-wrap">
+                    <table className="code-approvals-arch-table">
+                      <thead>
+                        <tr>
+                          <th>架构元素</th>
+                          <th>类型</th>
+                          <th>所属路径</th>
+                          <th>代码子目录</th>
+                          <th>构建目录</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {selectedApproval.arch_bindings.map((b, idx) => (
+                          <tr key={`${b.element_id}-${idx}`}>
+                            <td>
+                              <div className="code-approvals-arch-cell-name">
+                                <span className="code-approvals-arch-name-main">
+                                  {b.name_cn || b.identifier || `节点 #${b.element_id}`}
+                                </span>
+                                {b.identifier && (
+                                  <span className="code-approvals-arch-code">{b.identifier}</span>
+                                )}
+                              </div>
+                            </td>
+                            <td>
+                              {b.type ? (
+                                <span className="code-approvals-pill code-approvals-pill--branch">
+                                  {b.type === 'group' ? '功能组' : '功能模块'}
+                                </span>
+                              ) : (
+                                '—'
+                              )}
+                            </td>
+                            <td className="code-approvals-arch-path-cell" title={b.path_snapshot || ''}>
+                              {b.path_snapshot || '—'}
+                            </td>
+                            <td>
+                              <span className="code-approvals-arch-code">{b.subdirectory || '—'}</span>
+                            </td>
+                            <td>
+                              <span className="code-approvals-arch-code">{b.build_dir || '—'}</span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
                 ) : (
                   <div className="code-approvals-subtext">历史单据（未登记架构元素绑定明细）</div>

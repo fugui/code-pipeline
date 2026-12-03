@@ -420,9 +420,7 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         newRepoTags={actions.newRepoTags}
         newRepoDescription={actions.newRepoDescription}
         newRepoDefaultBranch={actions.newRepoDefaultBranch}
-        archBindMode={actions.newRepoArchBindMode}
         archBindings={actions.newRepoArchBindings}
-        archCreateSpec={actions.newRepoArchCreateSpec}
         isSubmitting={actions.isSubmittingCreateRepo}
         onClose={actions.resetRepoForm}
         onSubmit={actions.handleCreateRepo}
@@ -439,9 +437,8 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         onRepoTagsChange={actions.setNewRepoTags}
         onRepoDescriptionChange={actions.setNewRepoDescription}
         onRepoDefaultBranchChange={actions.setNewRepoDefaultBranch}
-        onArchBindModeChange={actions.setNewRepoArchBindMode}
         onArchBindingsChange={actions.setNewRepoArchBindings}
-        onArchCreateSpecChange={actions.setNewRepoArchCreateSpec}
+        onRefreshArchTree={data.fetchArchTree}
       />
 
       <EditRepoModal

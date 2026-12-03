@@ -18,21 +18,6 @@ type ApprovalArchBindingItem struct {
 	FDCode       string `json:"fd_code,omitempty"`
 }
 
-// ApprovalArchCreateSpec 表示提单时同步申报新建的架构元素规格
-type ApprovalArchCreateSpec struct {
-	ParentID           uint   `json:"parent_id"`
-	ParentPathSnapshot string `json:"parent_path_snapshot,omitempty"`
-	Type               string `json:"type"` // "module" | "group"
-	Identifier         string `json:"identifier"`
-	NameCn             string `json:"name_cn"`
-	NameEn             string `json:"name_en"`
-	FDCode             string `json:"fd_code,omitempty"`
-	Subdirectory       string `json:"subdirectory,omitempty"`
-	BuildDir           string `json:"build_dir,omitempty"`
-	Artifacts          string `json:"artifacts,omitempty"`
-	Description        string `json:"description,omitempty"`
-}
-
 // ManagedRepoApproval 被管代码仓与保护分支审批单
 type ManagedRepoApproval struct {
 	ID                  uint               `gorm:"primaryKey" json:"id"`
@@ -59,9 +44,9 @@ type ManagedRepoApproval struct {
 	Description         string             `gorm:"type:text" json:"description"`
 	DefaultBranch       string             `gorm:"size:50;default:'master'" json:"default_branch"`
 	SyncToBench         bool               `gorm:"default:true" json:"sync_to_bench"`
-	ArchBindMode        string             `gorm:"size:20;default:''" json:"arch_bind_mode"` // "existing" | "create"
+	ArchBindMode        string             `gorm:"size:20;default:''" json:"arch_bind_mode"` // "existing"
 	ArchBindings        datatypes.JSON     `json:"arch_bindings,omitempty"`
-	ArchCreateSpec      datatypes.JSON     `json:"arch_create_spec,omitempty"`
+	ArchCreateSpec      datatypes.JSON     `json:"arch_create_spec,omitempty"` // 历史兼容列（已下线同步新建）
 	BenchRepoID         *uint              `json:"bench_repo_id,omitempty"`
 	BoundArchElementIDs datatypes.JSON     `json:"bound_arch_element_ids,omitempty"`
 	ProvisionStatus     string             `gorm:"size:20;default:''" json:"provision_status"` // "" | "running" | "completed" | "partial_failed"

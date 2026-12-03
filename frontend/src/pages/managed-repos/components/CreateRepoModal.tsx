@@ -6,15 +6,26 @@ import {
   useOutsideClick,
   type Department,
 } from '@code/common'
-import { AlertCircle, Layers, Lock, Plus, Search, Trash2, X } from 'lucide-react'
+import {
+  AlertCircle,
+  ExternalLink,
+  Layers,
+  Lock,
+  Plus,
+  RefreshCw,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react'
 import type {
   ApprovalArchBindingItem,
-  ApprovalArchCreateSpec,
   ArchTreeNodeOption,
 } from '../../../types'
 import {
-  getArchNodeDisableReason,
+  MAX_ARCH_BINDINGS_PER_REPO,
+  getArchCandidateState,
   resolveSubsystemForSelection,
+  type ArchCandidateState,
 } from '../../../utils/approvalHelpers'
 import {
   CREATE_LANGUAGE_OPTIONS,
@@ -49,9 +60,7 @@ export interface CreateRepoModalProps {
   newRepoTags: string
   newRepoDescription: string
   newRepoDefaultBranch: string
-  archBindMode: 'existing' | 'create'
   archBindings: ApprovalArchBindingItem[]
-  archCreateSpec: ApprovalArchCreateSpec
   isSubmitting: boolean
   onClose: () => void
   onSubmit: (e: React.FormEvent) => void
@@ -68,9 +77,28 @@ export interface CreateRepoModalProps {
   onRepoTagsChange: (val: string) => void
   onRepoDescriptionChange: (val: string) => void
   onRepoDefaultBranchChange: (val: string) => void
-  onArchBindModeChange: (mode: 'existing' | 'create') => void
   onArchBindingsChange: React.Dispatch<React.SetStateAction<ApprovalArchBindingItem[]>>
-  onArchCreateSpecChange: React.Dispatch<React.SetStateAction<ApprovalArchCreateSpec>>
+  onRefreshArchTree: () => void
+}
+
+function getArchParentPath(fullPath?: string): string {
+  if (!fullPath) return '—'
+  const parts = fullPath.split(' / ').filter(Boolean)
+  if (parts.length <= 1) return fullPath
+  return parts.slice(0, -1).join(' / ')
+}
+
+function getCandidateStatusPillClass(statusType: ArchCandidateState['statusType']): string {
+  switch (statusType) {
+    case 'selected':
+      return 'code-mrepo-pill code-mrepo-pill--primary'
+    case 'available':
+      return 'code-mrepo-pill code-mrepo-pill--success'
+    case 'pending':
+      return 'code-mrepo-pill code-mrepo-pill--warning'
+    default:
+      return 'code-mrepo-pill code-mrepo-pill--muted'
+  }
 }
 
 export const CreateRepoModal: React.FC<CreateRepoModalProps> = ({
@@ -95,9 +123,7 @@ export const CreateRepoModal: React.FC<CreateRepoModalProps> = ({
   newRepoTags,
   newRepoDescription,
   newRepoDefaultBranch,
-  archBindMode,
   archBindings,
-  archCreateSpec,
   isSubmitting,
   onClose,
   onSubmit,
@@ -114,14 +140,16 @@ export const CreateRepoModal: React.FC<CreateRepoModalProps> = ({
   onRepoTagsChange,
   onRepoDescriptionChange,
   onRepoDefaultBranchChange,
-  onArchBindModeChange,
   onArchBindingsChange,
-  onArchCreateSpecChange,
+  onRefreshArchTree,
 }) => {
   const ownerPickerRef = useRef<HTMLDivElement>(null)
   useOutsideClick(ownerPickerRef, () => onShowOwnerDropdownChange(false))
 
-  const [pendingPickNodeID, setPendingPickNodeID] = useState<number | ''>('')
+  const [archTypeFilter, setArchTypeFilter] = useState<'all' | 'group' | 'module'>('all')
+  const [archSearchQuery, setArchSearchQuery] = useState('')
+  const [onlyBindable, setOnlyBindable] = useState(true)
+  const [isRefreshingTree, setIsRefreshingTree] = useState(false)
 
   const selectedOwner =
     newRepoOwnerID !== '' ? systemUsers.find(u => u.id === newRepoOwnerID) : undefined
@@ -148,82 +176,109 @@ export const CreateRepoModal: React.FC<CreateRepoModalProps> = ({
     return map
   }, [archTree])
 
-  // 根据模式自动反推所属子系统
-  const derivedSubInfo = useMemo(() => {
-    if (archBindMode === 'existing') {
-      const ids = archBindings.map(b => b.element_id)
-      return resolveSubsystemForSelection(ids, archTree)
-    }
-    if (archCreateSpec.parent_id) {
-      const parent = archNodeMap.get(archCreateSpec.parent_id)
-      if (parent) {
-        return { productId: parent.product_id, subsystemId: parent.subsystem_id }
-      }
-    }
-    return {}
-  }, [archBindMode, archBindings, archCreateSpec.parent_id, archTree, archNodeMap])
+  const selectedIds = useMemo(() => archBindings.map(b => b.element_id), [archBindings])
+
+  // 自动反推所属子系统
+  const derivedSubInfo = useMemo(
+    () => resolveSubsystemForSelection(selectedIds, archTree),
+    [selectedIds, archTree],
+  )
 
   const derivedSubLabel = useMemo(() => {
-    if (!derivedSubInfo.subsystemId) return '请先选择绑定架构元素或父级节点后自动识别'
+    if (!derivedSubInfo.subsystemId) return '请先从上方架构表格勾选需要绑定的架构元素'
     const sub = archNodeMap.get(derivedSubInfo.subsystemId)
     if (!sub) return `子系统 #${derivedSubInfo.subsystemId}`
     return sub.full_path || sub.name_cn || sub.identifier
   }, [derivedSubInfo.subsystemId, archNodeMap])
 
-  const bindableCandidates = useMemo(() => {
+  const scopedNodes = useMemo(() => {
+    const q = archSearchQuery.trim().toLowerCase()
     return archTree.filter(node => {
       if (node.type !== 'group' && node.type !== 'module') return false
       if (newRepoProductID && node.product_id !== Number(newRepoProductID)) return false
       if (newRepoSubsystemID && node.subsystem_id !== Number(newRepoSubsystemID)) return false
+      if (archTypeFilter !== 'all' && node.type !== archTypeFilter) return false
+      if (q) {
+        const haystacks = [
+          node.name_cn,
+          node.name_en,
+          node.identifier,
+          node.fd_code,
+          node.full_path,
+          node.repo_name,
+        ]
+        const hit = haystacks.some(v => v && v.toLowerCase().includes(q))
+        if (!hit) return false
+      }
       return true
     })
-  }, [archTree, newRepoProductID, newRepoSubsystemID])
+  }, [archTree, newRepoProductID, newRepoSubsystemID, archTypeFilter, archSearchQuery])
 
-  const parentCandidates = useMemo(() => {
-    return archTree.filter(node => {
-      if (node.type !== 'subsystem' && node.type !== 'group') return false
-      if (newRepoProductID && node.product_id !== Number(newRepoProductID)) return false
-      if (newRepoSubsystemID && node.subsystem_id !== Number(newRepoSubsystemID)) return false
-      return true
-    })
-  }, [archTree, newRepoProductID, newRepoSubsystemID])
-
-  const selectedIdsSet = useMemo(
-    () => new Set(archBindings.map(b => b.element_id)),
-    [archBindings],
+  const candidateRows = useMemo(
+    () =>
+      scopedNodes.map(node => ({
+        node,
+        state: getArchCandidateState(node, selectedIds, archTree, MAX_ARCH_BINDINGS_PER_REPO),
+      })),
+    [scopedNodes, selectedIds, archTree],
   )
 
-  const handleAddArchBinding = (elementId: number) => {
-    if (!elementId || selectedIdsSet.has(elementId)) return
-    const node = archNodeMap.get(elementId)
-    if (!node) return
-    onArchBindingsChange(prev => [
-      ...prev,
-      {
-        element_id: node.id,
-        subdirectory: node.subdirectory || '',
-        build_dir: node.build_dir || '',
-        path_snapshot: node.full_path,
-        identifier: node.identifier,
-        name_cn: node.name_cn,
-        type: node.type,
-        fd_code: node.fd_code,
-      },
-    ])
-    setPendingPickNodeID('')
-    if (node.product_id) {
-      onRepoProductIDChange(node.product_id)
+  const bindableCount = useMemo(
+    () => candidateRows.filter(r => r.state.selectable || r.state.selected).length,
+    [candidateRows],
+  )
+
+  const visibleCandidateRows = useMemo(() => {
+    if (!onlyBindable) return candidateRows
+    return candidateRows.filter(r => r.state.selectable || r.state.selected)
+  }, [candidateRows, onlyBindable])
+
+  const handleToggleArchNode = (node: ArchTreeNodeOption, state: ArchCandidateState) => {
+    if (state.selected) {
+      onArchBindingsChange(prev => prev.filter(item => item.element_id !== node.id))
+      return
     }
-    if (node.subsystem_id) {
-      onRepoSubsystemIDChange(node.subsystem_id)
-    }
+    if (!state.selectable) return
+    onArchBindingsChange(prev => {
+      if (prev.some(item => item.element_id === node.id)) return prev
+      return [
+        ...prev,
+        {
+          element_id: node.id,
+          subdirectory: node.subdirectory || '',
+          build_dir: node.build_dir || '',
+          path_snapshot: node.full_path,
+          identifier: node.identifier,
+          name_cn: node.name_cn,
+          type: node.type,
+          fd_code: node.fd_code,
+        },
+      ]
+    })
+  }
+
+  const handleRefreshTreeClick = () => {
+    onRefreshArchTree()
+    setIsRefreshingTree(true)
+    window.setTimeout(() => setIsRefreshingTree(false), 500)
+  }
+
+  const hasArchSearchFilters = Boolean(
+    newRepoProductID || newRepoSubsystemID || archTypeFilter !== 'all' || archSearchQuery.trim(),
+  )
+
+  const handleResetArchFilters = () => {
+    onRepoProductIDChange(systemProducts.length === 1 ? systemProducts[0].id : '')
+    onRepoSubsystemIDChange('')
+    setArchTypeFilter('all')
+    setArchSearchQuery('')
   }
 
   return (
     <Drawer
       open={open}
       onClose={onClose}
-      width="min(680px, 92vw)"
+      width="min(860px, 94vw)"
       title="申请新建被管代码仓"
       subtitle="标准化远程仓库配置、独立审核流程与架构元素强制绑定"
       className="code-mrepo-create-drawer"
@@ -454,37 +509,48 @@ export const CreateRepoModal: React.FC<CreateRepoModalProps> = ({
               </div>
             </div>
 
-            {/* 架构元素强制绑定面板 */}
+            {/* 架构元素强制绑定面板（上选下配双表结构） */}
             <div className="code-mrepo-arch-panel">
               <div className="code-mrepo-arch-panel-header">
                 <div className="code-mrepo-arch-panel-title">
                   <Layers size={15} />
                   <span>绑定架构元素</span>
                   <span className="code-mrepo-required">*</span>
+                  <span className="code-mrepo-arch-panel-hint">
+                    须先在架构元素管理中创建，再勾选绑定
+                  </span>
                 </div>
-                <div className="code-mrepo-mode-switch">
+                <div className="code-mrepo-arch-panel-actions">
                   <button
                     type="button"
-                    onClick={() => onArchBindModeChange('existing')}
-                    className={`btn btn-small ${archBindMode === 'existing' ? 'btn-primary' : 'btn-secondary'}`}
+                    onClick={handleRefreshTreeClick}
+                    className="btn btn-secondary btn-small"
+                    title="重新拉取最新架构树"
                   >
-                    绑定已有架构元素
+                    <RefreshCw
+                      size={13}
+                      className={isRefreshingTree ? 'code-mrepo-spin' : undefined}
+                    />
+                    <span>刷新列表</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => onArchBindModeChange('create')}
-                    className={`btn btn-small ${archBindMode === 'create' ? 'btn-primary' : 'btn-secondary'}`}
+                  <a
+                    href="/admin/teams/architecture"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn btn-secondary btn-small code-mrepo-arch-manage-link"
+                    title="在新标签页打开架构元素管理（不丢失当前表单填写）"
                   >
-                    同步申报新建节点
-                  </button>
+                    <span>架构元素管理</span>
+                    <ExternalLink size={12} />
+                  </a>
                 </div>
               </div>
 
-              {/* 辅助筛选：产品与子系统联动过滤 */}
-              <div className="code-mrepo-form-grid-2">
-                <div className="code-mrepo-field-group">
-                  <label className="code-mrepo-label">筛选产品 / 系统</label>
+              {/* 筛选工具栏 */}
+              <div className="code-mrepo-arch-toolbar">
+                <div className="code-mrepo-arch-filter-grid">
                   <select
+                    aria-label="筛选产品或系统"
                     value={newRepoProductID}
                     onChange={(e) => {
                       const nextProd = e.target.value ? Number(e.target.value) : ''
@@ -505,11 +571,9 @@ export const CreateRepoModal: React.FC<CreateRepoModalProps> = ({
                       </option>
                     ))}
                   </select>
-                </div>
 
-                <div className="code-mrepo-field-group">
-                  <label className="code-mrepo-label">筛选子系统</label>
                   <select
+                    aria-label="筛选子系统"
                     value={newRepoSubsystemID}
                     onChange={(e) => {
                       const nextSubId = e.target.value ? Number(e.target.value) : ''
@@ -534,248 +598,291 @@ export const CreateRepoModal: React.FC<CreateRepoModalProps> = ({
                         </option>
                       ))}
                   </select>
+
+                  <select
+                    aria-label="筛选节点类型"
+                    value={archTypeFilter}
+                    onChange={(e) => setArchTypeFilter(e.target.value as 'all' | 'group' | 'module')}
+                    className="code-mrepo-input"
+                  >
+                    <option value="all">全部类型</option>
+                    <option value="module">功能模块</option>
+                    <option value="group">功能组</option>
+                  </select>
+
+                  <div className="code-mrepo-arch-search-wrap">
+                    <Search size={13} className="code-mrepo-arch-search-icon" />
+                    <input
+                      type="text"
+                      placeholder="搜名称 / 标识 / FD / 路径..."
+                      value={archSearchQuery}
+                      onChange={(e) => setArchSearchQuery(e.target.value)}
+                      className="code-mrepo-arch-search-input"
+                    />
+                    {archSearchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setArchSearchQuery('')}
+                        className="code-mrepo-arch-search-clear"
+                        title="清空搜索"
+                      >
+                        <X size={12} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="code-mrepo-arch-toolbar-meta">
+                  <label className="code-mrepo-checkbox-label">
+                    <input
+                      type="checkbox"
+                      checked={onlyBindable}
+                      onChange={(e) => setOnlyBindable(e.target.checked)}
+                      className="code-mrepo-checkbox-auto"
+                    />
+                    <span>仅看可绑定</span>
+                  </label>
+                  <div className="code-mrepo-arch-stats">
+                    <span>
+                      显示 {visibleCandidateRows.length} / {candidateRows.length} 项（可绑 {bindableCount} 项）
+                    </span>
+                    <span className="code-mrepo-arch-stats-sep">·</span>
+                    <span>
+                      已选 <strong>{archBindings.length}</strong> / {MAX_ARCH_BINDINGS_PER_REPO}
+                    </span>
+                  </div>
                 </div>
               </div>
 
-              {archBindMode === 'existing' ? (
-                <>
-                  <div className="code-mrepo-field-group">
-                    <label className="code-mrepo-label">
-                      选择未绑仓的功能组 / 功能模块（支持多选以兼容 Monorepo）
-                    </label>
-                    <div className="code-mrepo-arch-picker-row">
-                      <select
-                        value={pendingPickNodeID}
-                        onChange={(e) => {
-                          const id = e.target.value ? Number(e.target.value) : ''
-                          setPendingPickNodeID(id)
-                          if (id) {
-                            handleAddArchBinding(id)
-                          }
-                        }}
-                        className="code-mrepo-input"
-                      >
-                        <option value="">请选择并添加架构功能组或模块...</option>
-                        {bindableCandidates.map(node => {
-                          const disableReason = getArchNodeDisableReason(node)
-                          const alreadyPicked = selectedIdsSet.has(node.id)
-                          return (
-                            <option
-                              key={node.id}
-                              value={node.id}
-                              disabled={Boolean(disableReason) || alreadyPicked}
-                            >
-                              {node.full_path} [{node.identifier}] ({node.type === 'group' ? '功能组' : '模块'})
-                              {disableReason ? ` [${disableReason}]` : alreadyPicked ? ' [已添加]' : ''}
-                            </option>
-                          )
-                        })}
-                      </select>
-                    </div>
-                  </div>
-
-                  {archBindings.length === 0 ? (
-                    <div className="code-mrepo-arch-empty">
-                      尚未添加任何架构元素；若架构树尚无对应节点，可切换至右上角「同步申报新建节点」。
-                    </div>
-                  ) : (
-                    <div className="code-mrepo-arch-selected-list">
-                      {archBindings.map((item, idx) => {
-                        const node = archNodeMap.get(item.element_id)
-                        const title = node?.full_path || item.path_snapshot || `架构元素 #${item.element_id}`
-                        const code = node?.identifier || item.identifier || ''
-                        return (
-                          <div key={item.element_id} className="code-mrepo-arch-selected-item">
-                            <div className="code-mrepo-arch-selected-head">
-                              <div className="code-mrepo-arch-selected-title">
-                                <span>{title}</span>
-                                {code && <span className="code-mrepo-pill code-mrepo-pill--primary">{code}</span>}
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onArchBindingsChange(prev => prev.filter((_, i) => i !== idx))
-                                }
-                                className="btn btn-secondary btn-small"
-                                title="移除此节点"
-                              >
-                                <Trash2 size={13} />
-                              </button>
-                            </div>
-                            <div className="code-mrepo-form-grid-2">
-                              <input
-                                type="text"
-                                placeholder="代码子目录（可选，如 src/auth）"
-                                value={item.subdirectory || ''}
-                                onChange={(e) => {
-                                  const val = e.target.value
-                                  onArchBindingsChange(prev =>
-                                    prev.map((row, i) => (i === idx ? { ...row, subdirectory: val } : row)),
-                                  )
-                                }}
-                                className="code-mrepo-input"
-                              />
-                              <input
-                                type="text"
-                                placeholder="构建目录（可选，如 build/auth）"
-                                value={item.build_dir || ''}
-                                onChange={(e) => {
-                                  const val = e.target.value
-                                  onArchBindingsChange(prev =>
-                                    prev.map((row, i) => (i === idx ? { ...row, build_dir: val } : row)),
-                                  )
-                                }}
-                                className="code-mrepo-input"
-                              />
+              {/* 上半区：候选架构元素表 */}
+              <div className="code-mrepo-arch-table-scroll">
+                <table className="code-mrepo-arch-table">
+                  <thead>
+                    <tr>
+                      <th className="code-mrepo-arch-col-check">选择</th>
+                      <th>架构元素</th>
+                      <th className="code-mrepo-arch-col-type">类型</th>
+                      <th>所属路径</th>
+                      <th className="code-mrepo-arch-col-fd">FD 编码</th>
+                      <th className="code-mrepo-arch-col-status">状态</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleCandidateRows.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="code-mrepo-arch-table-empty">
+                          <div className="code-mrepo-arch-empty-body">
+                            <span>
+                              {candidateRows.length === 0
+                                ? '暂无匹配的架构元素节点；如尚未创建，请先前往「架构元素管理」新建后再点击刷新。'
+                                : '当前过滤条件下无可绑定节点，可取消「仅看可绑定」查看已占/跨子系统节点。'}
+                            </span>
+                            <div className="code-mrepo-arch-empty-actions">
+                              {onlyBindable && candidateRows.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setOnlyBindable(false)}
+                                  className="btn btn-secondary btn-small"
+                                >
+                                  显示全部节点
+                                </button>
+                              )}
+                              {hasArchSearchFilters && (
+                                <button
+                                  type="button"
+                                  onClick={handleResetArchFilters}
+                                  className="btn btn-secondary btn-small"
+                                >
+                                  重置筛选
+                                </button>
+                              )}
                             </div>
                           </div>
+                        </td>
+                      </tr>
+                    ) : (
+                      visibleCandidateRows.map(({ node, state }) => {
+                        const disabled = !state.selectable && !state.selected
+                        const parentPath = getArchParentPath(node.full_path)
+                        return (
+                          <tr
+                            key={node.id}
+                            onClick={() => {
+                              if (!disabled) handleToggleArchNode(node, state)
+                            }}
+                            title={disabled ? state.reason : node.full_path}
+                            className={`code-mrepo-arch-row${state.selected ? ' code-mrepo-arch-row--selected' : ''}${disabled ? ' code-mrepo-arch-row--disabled' : ''}`}
+                          >
+                            <td className="code-mrepo-arch-col-check">
+                              <input
+                                type="checkbox"
+                                checked={state.selected}
+                                disabled={disabled}
+                                onClick={(e) => e.stopPropagation()}
+                                onChange={() => handleToggleArchNode(node, state)}
+                                className="code-mrepo-checkbox-auto"
+                                aria-label={`选择 ${node.name_cn || node.identifier}`}
+                              />
+                            </td>
+                            <td>
+                              <div className="code-mrepo-arch-cell-name">
+                                <span className="code-mrepo-arch-name-main">
+                                  {node.name_cn || node.name_en || node.identifier}
+                                </span>
+                                <span className="code-mrepo-arch-code">{node.identifier}</span>
+                              </div>
+                            </td>
+                            <td className="code-mrepo-arch-col-type">
+                              <span
+                                className={`code-mrepo-pill ${node.type === 'group' ? 'code-mrepo-pill--primary' : 'code-mrepo-pill--muted'}`}
+                              >
+                                {node.type === 'group' ? '功能组' : '模块'}
+                              </span>
+                            </td>
+                            <td className="code-mrepo-arch-path-cell" title={node.full_path}>
+                              <span className="code-mrepo-arch-path-text">{parentPath}</span>
+                            </td>
+                            <td className="code-mrepo-arch-col-fd">
+                              <span className="code-mrepo-arch-code">{node.fd_code || '—'}</span>
+                            </td>
+                            <td className="code-mrepo-arch-col-status">
+                              <span
+                                className={getCandidateStatusPillClass(state.statusType)}
+                                title={state.reason}
+                              >
+                                {state.reason}
+                              </span>
+                            </td>
+                          </tr>
                         )
-                      })}
-                    </div>
-                  )}
-                </>
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* 下半区：已选绑定明细表 */}
+              {archBindings.length === 0 ? (
+                <div className="code-mrepo-arch-empty">
+                  尚未勾选架构元素；请从上方表格勾选 1 个节点（常规单仓）或同子系统下多个节点（Monorepo）。
+                </div>
               ) : (
-                <div className="code-mrepo-arch-create-grid">
-                  <div className="code-mrepo-form-grid-2">
-                    <div className="code-mrepo-field-group">
-                      <label className="code-mrepo-label">
-                        父级节点（子系统 / 功能组） <span className="code-mrepo-required">*</span>
-                      </label>
-                      <select
-                        required
-                        value={archCreateSpec.parent_id || ''}
-                        onChange={(e) => {
-                          const pid = e.target.value ? Number(e.target.value) : 0
-                          onArchCreateSpecChange(prev => ({ ...prev, parent_id: pid }))
-                          const pNode = pid ? archNodeMap.get(pid) : undefined
-                          if (pNode?.product_id) onRepoProductIDChange(pNode.product_id)
-                          if (pNode?.subsystem_id) onRepoSubsystemIDChange(pNode.subsystem_id)
-                        }}
-                        className="code-mrepo-input"
-                      >
-                        <option value="">请选择父级架构节点...</option>
-                        {parentCandidates.map(p => (
-                          <option key={p.id} value={p.id}>
-                            {p.full_path} [{p.identifier}] ({p.type === 'subsystem' ? '子系统' : '功能组'})
-                          </option>
-                        ))}
-                      </select>
+                <div className="code-mrepo-arch-selected-box">
+                  <div className="code-mrepo-arch-selected-bar">
+                    <div className="code-mrepo-arch-selected-bar-left">
+                      <span className="code-mrepo-arch-selected-count">
+                        已选绑定明细（{archBindings.length} 项）
+                      </span>
+                      {archBindings.length >= 2 && (
+                        <>
+                          <span className="code-mrepo-pill code-mrepo-pill--primary">
+                            Monorepo 多节点绑定
+                          </span>
+                          <span className="code-mrepo-arch-panel-hint">
+                            建议为各节点分别填写代码子目录与构建目录
+                          </span>
+                        </>
+                      )}
                     </div>
-
-                    <div className="code-mrepo-field-group">
-                      <label className="code-mrepo-label">
-                        新建节点类型 <span className="code-mrepo-required">*</span>
-                      </label>
-                      <select
-                        value={archCreateSpec.type}
-                        onChange={(e) =>
-                          onArchCreateSpecChange(prev => ({ ...prev, type: e.target.value }))
-                        }
-                        className="code-mrepo-input"
-                      >
-                        <option value="module">功能模块 (module)</option>
-                        <option value="group">功能组 (group)</option>
-                      </select>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onArchBindingsChange([])}
+                      className="btn btn-secondary btn-small"
+                    >
+                      清空已选
+                    </button>
                   </div>
 
-                  <div className="code-mrepo-form-grid-2">
-                    <div className="code-mrepo-field-group">
-                      <label className="code-mrepo-label">
-                        节点标识 (Identifier) <span className="code-mrepo-required">*</span>
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        placeholder="大写字母/数字/下划线，如 MOD_AUTH"
-                        value={archCreateSpec.identifier}
-                        onChange={(e) =>
-                          onArchCreateSpecChange(prev => ({
-                            ...prev,
-                            identifier: e.target.value.toUpperCase(),
-                          }))
-                        }
-                        className="code-mrepo-input"
-                      />
-                    </div>
-
-                    <div className="code-mrepo-field-group">
-                      <label className="code-mrepo-label">所属 FD（可选）</label>
-                      <input
-                        type="text"
-                        placeholder="例如 FD0102"
-                        value={archCreateSpec.fd_code || ''}
-                        onChange={(e) =>
-                          onArchCreateSpecChange(prev => ({
-                            ...prev,
-                            fd_code: e.target.value.toUpperCase(),
-                          }))
-                        }
-                        className="code-mrepo-input"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="code-mrepo-form-grid-2">
-                    <div className="code-mrepo-field-group">
-                      <label className="code-mrepo-label">
-                        中文名称 <span className="code-mrepo-required">*</span>
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        placeholder="例如：统一认证模块"
-                        value={archCreateSpec.name_cn}
-                        onChange={(e) =>
-                          onArchCreateSpecChange(prev => ({ ...prev, name_cn: e.target.value }))
-                        }
-                        className="code-mrepo-input"
-                      />
-                    </div>
-
-                    <div className="code-mrepo-field-group">
-                      <label className="code-mrepo-label">
-                        英文名称 <span className="code-mrepo-required">*</span>
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        placeholder="例如：Auth Module"
-                        value={archCreateSpec.name_en}
-                        onChange={(e) =>
-                          onArchCreateSpecChange(prev => ({ ...prev, name_en: e.target.value }))
-                        }
-                        className="code-mrepo-input"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="code-mrepo-form-grid-2">
-                    <div className="code-mrepo-field-group">
-                      <label className="code-mrepo-label">代码子目录（可选）</label>
-                      <input
-                        type="text"
-                        placeholder="如 src/auth"
-                        value={archCreateSpec.subdirectory || ''}
-                        onChange={(e) =>
-                          onArchCreateSpecChange(prev => ({ ...prev, subdirectory: e.target.value }))
-                        }
-                        className="code-mrepo-input"
-                      />
-                    </div>
-
-                    <div className="code-mrepo-field-group">
-                      <label className="code-mrepo-label">构建目录（可选）</label>
-                      <input
-                        type="text"
-                        placeholder="如 build/auth"
-                        value={archCreateSpec.build_dir || ''}
-                        onChange={(e) =>
-                          onArchCreateSpecChange(prev => ({ ...prev, build_dir: e.target.value }))
-                        }
-                        className="code-mrepo-input"
-                      />
-                    </div>
+                  <div className="code-mrepo-arch-selected-table-wrap">
+                    <table className="code-mrepo-arch-table code-mrepo-arch-selected-table">
+                      <thead>
+                        <tr>
+                          <th>架构元素</th>
+                          <th className="code-mrepo-arch-col-type">类型</th>
+                          <th>代码子目录（可选）</th>
+                          <th>构建目录（可选）</th>
+                          <th className="code-mrepo-arch-col-op">操作</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {archBindings.map((item, idx) => {
+                          const node = archNodeMap.get(item.element_id)
+                          const displayName =
+                            node?.name_cn || item.name_cn || node?.identifier || `元素 #${item.element_id}`
+                          const code = node?.identifier || item.identifier || ''
+                          const fullPath = node?.full_path || item.path_snapshot || ''
+                          const nodeType = node?.type || item.type || 'module'
+                          return (
+                            <tr key={item.element_id}>
+                              <td>
+                                <div className="code-mrepo-arch-cell-name">
+                                  <div className="code-mrepo-arch-name-row">
+                                    <span className="code-mrepo-arch-name-main">{displayName}</span>
+                                    {code && <span className="code-mrepo-arch-code">{code}</span>}
+                                  </div>
+                                  {fullPath && (
+                                    <span className="code-mrepo-arch-path-sub" title={fullPath}>
+                                      {fullPath}
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="code-mrepo-arch-col-type">
+                                <span
+                                  className={`code-mrepo-pill ${nodeType === 'group' ? 'code-mrepo-pill--primary' : 'code-mrepo-pill--muted'}`}
+                                >
+                                  {nodeType === 'group' ? '功能组' : '模块'}
+                                </span>
+                              </td>
+                              <td>
+                                <input
+                                  type="text"
+                                  placeholder="如 src/auth"
+                                  value={item.subdirectory || ''}
+                                  onChange={(e) => {
+                                    const val = e.target.value
+                                    onArchBindingsChange(prev =>
+                                      prev.map((row, i) =>
+                                        i === idx ? { ...row, subdirectory: val } : row,
+                                      ),
+                                    )
+                                  }}
+                                  className="code-mrepo-input code-mrepo-arch-cell-input"
+                                />
+                              </td>
+                              <td>
+                                <input
+                                  type="text"
+                                  placeholder="如 build/auth"
+                                  value={item.build_dir || ''}
+                                  onChange={(e) => {
+                                    const val = e.target.value
+                                    onArchBindingsChange(prev =>
+                                      prev.map((row, i) =>
+                                        i === idx ? { ...row, build_dir: val } : row,
+                                      ),
+                                    )
+                                  }}
+                                  className="code-mrepo-input code-mrepo-arch-cell-input"
+                                />
+                              </td>
+                              <td className="code-mrepo-arch-col-op">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onArchBindingsChange(prev => prev.filter((_, i) => i !== idx))
+                                  }
+                                  className="btn btn-secondary btn-small"
+                                  title="移除此节点"
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              </td>
+                            </tr>
+                          )
+                        })}
+                      </tbody>
+                    </table>
                   </div>
                 </div>
               )}

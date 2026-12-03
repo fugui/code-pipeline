@@ -7,7 +7,6 @@ import {
 } from '../../../utils/approvalHelpers'
 import type {
   ApprovalArchBindingItem,
-  ApprovalArchCreateSpec,
   ArchTreeNodeOption,
 } from '../../../types'
 import {
@@ -204,20 +203,7 @@ export function useManagedRepoActions({
   const [newRepoTags, setNewRepoTags] = useState('')
   const [newRepoDescription, setNewRepoDescription] = useState('')
   const [newRepoDefaultBranch, setNewRepoDefaultBranch] = useState('master')
-  const [newRepoArchBindMode, setNewRepoArchBindMode] = useState<'existing' | 'create'>('existing')
   const [newRepoArchBindings, setNewRepoArchBindings] = useState<ApprovalArchBindingItem[]>([])
-  const [newRepoArchCreateSpec, setNewRepoArchCreateSpec] = useState<ApprovalArchCreateSpec>({
-    parent_id: 0,
-    type: 'module',
-    identifier: '',
-    name_cn: '',
-    name_en: '',
-    fd_code: '',
-    subdirectory: '',
-    build_dir: '',
-    artifacts: '',
-    description: '',
-  })
   const [isSubmittingCreateRepo, setIsSubmittingCreateRepo] = useState(false)
 
   // 新建分支表单
@@ -787,20 +773,7 @@ export function useManagedRepoActions({
     setNewRepoTags('')
     setNewRepoDescription('')
     setNewRepoDefaultBranch('master')
-    setNewRepoArchBindMode('existing')
     setNewRepoArchBindings([])
-    setNewRepoArchCreateSpec({
-      parent_id: 0,
-      type: 'module',
-      identifier: '',
-      name_cn: '',
-      name_en: '',
-      fd_code: '',
-      subdirectory: '',
-      build_dir: '',
-      artifacts: '',
-      description: '',
-    })
   }, [systemProducts])
 
   const openCreateRepoDrawer = useCallback(
@@ -821,9 +794,7 @@ export function useManagedRepoActions({
         setNewRepoMachineTypes(draft.machine_types)
         setNewRepoTags(draft.tags)
         setNewRepoDescription(draft.description)
-        setNewRepoArchBindMode(draft.arch_bind_mode)
         setNewRepoArchBindings(draft.arch_bindings)
-        setNewRepoArchCreateSpec(draft.arch_create_spec)
       } else {
         setNewRepoGroup(selectedGroup?.id || groups[0]?.id || 0)
       }
@@ -847,9 +818,7 @@ export function useManagedRepoActions({
           machine_types: newRepoMachineTypes,
           tags: newRepoTags,
           description: newRepoDescription,
-          arch_bind_mode: newRepoArchBindMode,
           arch_bindings: newRepoArchBindings,
-          arch_create_spec: newRepoArchCreateSpec,
         },
         archTree,
       )
@@ -878,9 +847,7 @@ export function useManagedRepoActions({
       newRepoTags,
       newRepoDescription,
       newRepoDefaultBranch,
-      newRepoArchBindMode,
       newRepoArchBindings,
-      newRepoArchCreateSpec,
       archTree,
       apiBase,
       token,
@@ -1077,12 +1044,8 @@ export function useManagedRepoActions({
     setNewRepoDescription,
     newRepoDefaultBranch,
     setNewRepoDefaultBranch,
-    newRepoArchBindMode,
-    setNewRepoArchBindMode,
     newRepoArchBindings,
     setNewRepoArchBindings,
-    newRepoArchCreateSpec,
-    setNewRepoArchCreateSpec,
     isSubmittingCreateRepo,
     newBranchName,
     setNewBranchName,

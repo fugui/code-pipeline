@@ -678,31 +678,65 @@
   gap: 4px;
 }
 
-/* ── 详情抽屉架构绑定与异常重试 ── */
-.code-approvals-arch-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.code-approvals-arch-item {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
+/* ── 详情抽屉架构绑定表格与异常重试 ── */
+.code-approvals-arch-table-wrap {
+  overflow-x: auto;
   border: 1px solid var(--color-border-primary);
-  background: var(--color-bg-muted);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-app);
 }
 
-.code-approvals-arch-item-title {
+.code-approvals-arch-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  text-align: left;
+}
+
+.code-approvals-arch-table thead th {
+  padding: 8px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  background: var(--color-bg-elevated);
+  border-bottom: 1px solid var(--color-border-primary);
+  white-space: nowrap;
+}
+
+.code-approvals-arch-table tbody td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--color-border-subtle);
+  vertical-align: middle;
+  color: var(--color-text-primary);
+}
+
+.code-approvals-arch-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.code-approvals-arch-cell-name {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  font-size: 14px;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.code-approvals-arch-name-main {
   font-weight: 600;
   color: var(--color-text-primary);
+}
+
+.code-approvals-arch-code {
+  font-family: var(--font-family-mono);
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.code-approvals-arch-path-cell {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-secondary);
 }
 
 .code-approvals-provision-box {
