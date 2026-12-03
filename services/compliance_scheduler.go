@@ -32,9 +32,10 @@ type ComplianceScheduler struct {
 	branchAuditor  BranchAuditor
 	cfg            *models.Config
 
-	repoTimeout time.Duration
-	baseBackoff time.Duration
-	retryCount  int
+	repoTimeout  time.Duration
+	baseBackoff  time.Duration
+	retryCount   int
+	customTiming bool
 
 	mu           sync.Mutex
 	rootCtx      context.Context
@@ -131,6 +132,7 @@ func NewComplianceScheduler(
 func (s *ComplianceScheduler) WithTiming(repoTimeout, baseBackoff time.Duration, retryCount int) *ComplianceScheduler {
 	if repoTimeout > 0 {
 		s.repoTimeout = repoTimeout
+		s.customTiming = true
 	}
 	if baseBackoff > 0 {
 		s.baseBackoff = baseBackoff
@@ -139,6 +141,18 @@ func (s *ComplianceScheduler) WithTiming(repoTimeout, baseBackoff time.Duration,
 		s.retryCount = retryCount
 	}
 	return s
+}
+
+func (s *ComplianceScheduler) effectiveRepoTimeout(concurrency int) time.Duration {
+	if s.customTiming || s.cfg == nil || s.cfg.CodeHub.RateLimitPerMinute <= 0 {
+		return s.repoTimeout
+	}
+	if concurrency <= 0 {
+		concurrency = 1
+	}
+	// 按每仓约 6 个基础远端接口及分页余量（concurrency * 10 次请求）预留令牌排队预算，避免误触单仓超时
+	queueBudget := time.Duration(concurrency*10) * time.Minute / time.Duration(s.cfg.CodeHub.RateLimitPerMinute)
+	return s.repoTimeout + queueBudget
 }
 
 func (s *ComplianceScheduler) ensureRootCtxLocked() context.Context {
@@ -345,6 +359,13 @@ func (s *ComplianceScheduler) runAuditJob(ctx context.Context, jobID uint) {
 	if s.cfg != nil && s.cfg.Compliance.AuditConcurrency > 0 {
 		concurrency = s.cfg.Compliance.AuditConcurrency
 	}
+	repoTimeout := s.effectiveRepoTimeout(concurrency)
+	rateLimit := 0
+	if s.cfg != nil {
+		rateLimit = s.cfg.CodeHub.RateLimitPerMinute
+	}
+	log.Printf("[ComplianceScheduler] 启动全量合规巡检任务 job=%d, repos=%d, concurrency=%d, rate_limit=%d/min, repo_timeout=%s",
+		jobID, len(repos), concurrency, rateLimit, repoTimeout)
 
 	sem := make(chan struct{}, concurrency)
 	var (
@@ -378,7 +399,7 @@ func (s *ComplianceScheduler) runAuditJob(ctx context.Context, jobID uint) {
 			defer workerWG.Done()
 			defer func() { <-sem }()
 
-			auditErr := s.auditSingleRepoWithRetry(ctx, &r)
+			auditErr := s.auditSingleRepoWithRetryTimeout(ctx, &r, repoTimeout)
 
 			progMu.Lock()
 			completed++
@@ -421,6 +442,13 @@ func (s *ComplianceScheduler) runAuditJob(ctx context.Context, jobID uint) {
 }
 
 func (s *ComplianceScheduler) auditSingleRepoWithRetry(ctx context.Context, repo *models.ManagedRepository) error {
+	return s.auditSingleRepoWithRetryTimeout(ctx, repo, s.repoTimeout)
+}
+
+func (s *ComplianceScheduler) auditSingleRepoWithRetryTimeout(ctx context.Context, repo *models.ManagedRepository, repoTimeout time.Duration) error {
+	if repoTimeout <= 0 {
+		repoTimeout = s.repoTimeout
+	}
 	var lastErr error
 	for attempt := 0; attempt <= s.retryCount; attempt++ {
 		if ctx.Err() != nil {
@@ -437,7 +465,7 @@ func (s *ComplianceScheduler) auditSingleRepoWithRetry(ctx context.Context, repo
 			}
 		}
 
-		attemptCtx, cancel := context.WithTimeout(ctx, s.repoTimeout)
+		attemptCtx, cancel := context.WithTimeout(ctx, repoTimeout)
 		baseline, resolveErr := s.complianceSvc.ResolveBaselineForRepo(attemptCtx, repo)
 		if resolveErr != nil {
 			cancel()

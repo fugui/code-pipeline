@@ -170,6 +170,7 @@ codehub:
   protect_push_levels: ""                                              # 默认保护分支允许直推的角色等级（"" 禁止直推）
   protect_merge_levels: "35,40,50"                                     # 默认保护分支允许合入的角色等级（30=Dev,35=Committer,40=Maintainer,50=Owner）
   service_account_name: ""                                             # 仅用于 403 CH.00401008 无写权限时提示管理员加权的平台服务账号名（不含密钥）
+  rate_limit_per_minute: 300                                           # CodeHub 远端接口全局调用速率上限（次/分钟，默认 300，约为单用户 600 次/分钟配额的一半；设 -1 可关闭限流）
 
 star_smart_sheet:
   query_url: "https://star.sicarrier.com/smartSheet/services/api/dynamic/businessapi/querybusinesslist/{PAGE_SIZE}/{PAGE_NUMBER}"  # Star smartSheet 查询 API，支持 {PAGE_SIZE}/{PAGE_NUMBER} 占位符

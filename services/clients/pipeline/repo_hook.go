@@ -201,6 +201,9 @@ func (c *HTTPClient) CheckWebhookRegistered(ctx context.Context, projectID strin
 		q.Set("per_page", strconv.Itoa(perPage))
 		pageURL.RawQuery = q.Encode()
 
+		if err := c.waitCodeHubRateLimit(ctx); err != nil {
+			return false, err
+		}
 		body, respHeaders, reqErr := c.sendRequestWithMeta(ctx, "GET", pageURL.String(), nil, utils.HTTPOptions{
 			Headers:         headers,
 			SuppressBodyLog: true,
@@ -260,6 +263,10 @@ func (c *HTTPClient) RegisterWebhook(ctx context.Context, projectID string, head
 		return fmt.Errorf("failed to render create_webhook_body template: %w", err)
 	}
 
+	if err := c.waitCodeHubRateLimit(ctx); err != nil {
+		return err
+	}
+
 	_, err = c.sendRequest(ctx, "POST", apiURLStr, payload, utils.HTTPOptions{
 		Headers: headers,
 	}, []int{http.StatusOK, http.StatusCreated}, "RegisterWebhook")
@@ -291,6 +298,10 @@ func (c *HTTPClient) UpdateRepoSettings(ctx context.Context, projectID string, h
 	})
 	if err != nil {
 		return fmt.Errorf("failed to render update_repo_settings_body template: %w", err)
+	}
+
+	if err := c.waitCodeHubRateLimit(ctx); err != nil {
+		return err
 	}
 
 	_, err = c.sendRequest(ctx, "PUT", apiURLStr, payload, utils.HTTPOptions{

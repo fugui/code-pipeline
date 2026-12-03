@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -242,6 +243,9 @@ func TestLoadConfig_ComplianceAndCodeHubDefaults(t *testing.T) {
 	if models.AppConfig.CodeHub.ProtectMergeLevels != "35,40,50" {
 		t.Errorf("expected CodeHub.ProtectMergeLevels='35,40,50', got %q", models.AppConfig.CodeHub.ProtectMergeLevels)
 	}
+	if models.AppConfig.CodeHub.RateLimitPerMinute != 300 {
+		t.Errorf("expected CodeHub.RateLimitPerMinute=300, got %d", models.AppConfig.CodeHub.RateLimitPerMinute)
+	}
 	if models.AppConfig.Compliance.AuditConcurrency != 10 {
 		t.Errorf("expected Compliance.AuditConcurrency=10, got %d", models.AppConfig.Compliance.AuditConcurrency)
 	}
@@ -250,5 +254,36 @@ func TestLoadConfig_ComplianceAndCodeHubDefaults(t *testing.T) {
 	}
 	if models.AppConfig.Compliance.ScheduleTime != "02:00" {
 		t.Errorf("expected Compliance.ScheduleTime='02:00', got %q", models.AppConfig.Compliance.ScheduleTime)
+	}
+
+	// 验证未显式配置 rate_limit_per_minute 时自动应用默认值 300，显式配置 120 与 -1 时按配置生效
+	cases := []struct {
+		name        string
+		replacement string
+		want        int
+	}{
+		{name: "omitted defaults to 300", replacement: "", want: 300},
+		{name: "explicit 120", replacement: "  rate_limit_per_minute: 120", want: 120},
+		{name: "explicit -1 disables rate limit", replacement: "  rate_limit_per_minute: -1", want: -1},
+	}
+	const targetLine = "  rate_limit_per_minute: 300                                           # CodeHub 远端接口全局调用速率上限（次/分钟，默认 300，约为单用户 600 次/分钟配额的一半；设 -1 可关闭限流）"
+	if !strings.Contains(string(exampleData), targetLine) {
+		t.Fatalf("config.yaml.example missing expected rate_limit_per_minute line")
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			models.AppConfig = models.Config{}
+			yamlContent := strings.Replace(string(exampleData), targetLine, tc.replacement, 1)
+			casePath := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(casePath, []byte(yamlContent), 0600); err != nil {
+				t.Fatalf("failed to write temp config: %v", err)
+			}
+			if err := models.LoadConfig(casePath); err != nil {
+				t.Fatalf("LoadConfig failed: %v", err)
+			}
+			if models.AppConfig.CodeHub.RateLimitPerMinute != tc.want {
+				t.Errorf("expected RateLimitPerMinute=%d, got %d", tc.want, models.AppConfig.CodeHub.RateLimitPerMinute)
+			}
+		})
 	}
 }

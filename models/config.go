@@ -82,6 +82,9 @@ type PipelineSystemConfig struct {
 	MergeGateCallbackURL      string            `yaml:"merge_gate_callback_url"`
 }
 
+// DefaultCodeHubRateLimitPerMinute 定义 CodeHub 远端接口默认全局调用速率上限（次/分钟）
+const DefaultCodeHubRateLimitPerMinute = 300
+
 type CodeHubConfig struct {
 	BaseURL                 string            `yaml:"base_url"`
 	GetMRsURL               string            `yaml:"get_mrs_url"`
@@ -95,6 +98,7 @@ type CodeHubConfig struct {
 	ProtectPushLevels       string            `yaml:"protect_push_levels"`
 	ProtectMergeLevels      string            `yaml:"protect_merge_levels"`
 	ServiceAccountName      string            `yaml:"service_account_name"`
+	RateLimitPerMinute      int               `yaml:"rate_limit_per_minute"`
 }
 
 // ComplianceConfig 配置合规巡检并发、快照保留周期与定时调度窗口。
@@ -239,6 +243,9 @@ func applyDefaults() {
 	}
 	if AppConfig.CodeHub.ProtectMergeLevels == "" {
 		AppConfig.CodeHub.ProtectMergeLevels = "35,40,50"
+	}
+	if AppConfig.CodeHub.RateLimitPerMinute == 0 {
+		AppConfig.CodeHub.RateLimitPerMinute = DefaultCodeHubRateLimitPerMinute
 	}
 	if AppConfig.Compliance.AuditConcurrency <= 0 {
 		AppConfig.Compliance.AuditConcurrency = 10

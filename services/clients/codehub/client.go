@@ -145,16 +145,28 @@ type Client interface {
 
 // HTTPClient 为 CodeHub 平台客户端的默认 HTTP 实现
 type HTTPClient struct {
-	cfg        models.CodeHubConfig
-	httpClient *http.Client
+	cfg         models.CodeHubConfig
+	httpClient  *http.Client
+	rateLimiter *utils.RateLimiter
 }
 
 // NewHTTPClient 构造注入 CodeHubConfig 与 *http.Client 的客户端实例
 func NewHTTPClient(cfg models.CodeHubConfig, httpClient *http.Client) *HTTPClient {
 	return &HTTPClient{
-		cfg:        cfg,
-		httpClient: httpClient,
+		cfg:         cfg,
+		httpClient:  httpClient,
+		rateLimiter: utils.NewRateLimiterPerMinute(cfg.RateLimitPerMinute, 1),
 	}
+}
+
+// SetRateLimiter 允许外部注入或与其他客户端共享统一的令牌桶限流器
+func (c *HTTPClient) SetRateLimiter(limiter *utils.RateLimiter) {
+	c.rateLimiter = limiter
+}
+
+// RateLimiter 返回当前客户端使用的令牌桶限流器（未启用时为 nil）
+func (c *HTTPClient) RateLimiter() *utils.RateLimiter {
+	return c.rateLimiter
 }
 
 func (c *HTTPClient) baseURL() (string, error) {
@@ -186,6 +198,11 @@ func (c *HTTPClient) sendRequest(ctx context.Context, method, rawURL string, pay
 }
 
 func (c *HTTPClient) sendRequestWithMeta(ctx context.Context, method, rawURL string, payload interface{}, opt utils.HTTPOptions, expectedStatuses []int, contextMsg string) ([]byte, http.Header, error) {
+	if c.rateLimiter != nil {
+		if err := c.rateLimiter.Wait(ctx); err != nil {
+			return nil, nil, err
+		}
+	}
 	body, headers, err := utils.SendHTTPRequestWithMeta(ctx, c.httpClient, method, rawURL, payload, opt, expectedStatuses, contextMsg)
 	if err != nil {
 		return nil, headers, parseCodeHubError(err)

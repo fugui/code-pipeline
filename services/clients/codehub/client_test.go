@@ -8,7 +8,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"code-pipeline/models"
 )
@@ -953,5 +956,89 @@ func TestRemoteVerifyServiceCRUD(t *testing.T) {
 	}
 	if err := client.DeleteRemoteVerifyService(context.Background(), "101", 9); err != nil {
 		t.Fatalf("DeleteRemoteVerifyService failed: %v", err)
+	}
+}
+
+func TestHTTPClient_RateLimitPerMinute(t *testing.T) {
+	t.Parallel()
+
+	var hitCount int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hitCount, 1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"merge_request_setting":{"project_id":101}}`))
+	}))
+	defer server.Close()
+
+	// 6000/min = 100 req/s => 10ms/次；burst=1 时 4 次并发请求至少 3 个间隔（>= 25ms）
+	client := NewHTTPClient(models.CodeHubConfig{
+		BaseURL:            server.URL + "/api/v4",
+		RateLimitPerMinute: 6000,
+	}, server.Client())
+	if client.RateLimiter() == nil || client.RateLimiter().PerMinute() != 6000 {
+		t.Fatalf("expected RateLimiter PerMinute=6000, got %+v", client.RateLimiter())
+	}
+
+	const calls = 4
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		errs []error
+	)
+	start := time.Now()
+	for i := 0; i < calls; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := client.GetRemoteMrSetting(context.Background(), "101"); err != nil {
+				mu.Lock()
+				errs = append(errs, err)
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	elapsed := time.Since(start)
+
+	if len(errs) > 0 {
+		t.Fatalf("unexpected GetRemoteMrSetting errors: %v", errs)
+	}
+	if got := atomic.LoadInt32(&hitCount); got != calls {
+		t.Fatalf("expected %d remote requests, got %d", calls, got)
+	}
+	if elapsed < 25*time.Millisecond {
+		t.Fatalf("expected 4 calls at 6000/min to take >= 25ms, took %s", elapsed)
+	}
+}
+
+func TestHTTPClient_RateLimitContextCancel(t *testing.T) {
+	t.Parallel()
+
+	var hitCount int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hitCount, 1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"merge_request_setting":{"project_id":101}}`))
+	}))
+	defer server.Close()
+
+	// 60/min = 1 req/s
+	client := NewHTTPClient(models.CodeHubConfig{
+		BaseURL:            server.URL + "/api/v4",
+		RateLimitPerMinute: 60,
+	}, server.Client())
+
+	if _, err := client.GetRemoteMrSetting(context.Background(), "101"); err != nil {
+		t.Fatalf("first GetRemoteMrSetting failed: %v", err)
+	}
+
+	ctxShort, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	_, err := client.GetRemoteMrSetting(ctxShort, "101")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
+	}
+	if got := atomic.LoadInt32(&hitCount); got != 1 {
+		t.Fatalf("expected only 1 remote request when second timed out waiting for limiter, got %d", got)
 	}
 }

@@ -56,10 +56,11 @@ type Client interface {
 
 // HTTPClient 为三方流水线系统的默认 HTTP 实现
 type HTTPClient struct {
-	cfg           models.PipelineSystemConfig
-	tokenProvider TokenProvider
-	store         Store
-	httpClient    *http.Client
+	cfg            models.PipelineSystemConfig
+	tokenProvider  TokenProvider
+	store          Store
+	httpClient     *http.Client
+	codehubLimiter *utils.RateLimiter
 }
 
 // NewHTTPClient 构造可注入配置、TokenProvider、Store 与 *http.Client 的流水线客户端
@@ -70,6 +71,18 @@ func NewHTTPClient(cfg models.PipelineSystemConfig, tokenProvider TokenProvider,
 		store:         store,
 		httpClient:    httpClient,
 	}
+}
+
+// SetCodeHubRateLimiter 注入与 CodeHub 客户端共享的托管平台请求限流器（用于 Webhook 与仓设置接口）
+func (c *HTTPClient) SetCodeHubRateLimiter(limiter *utils.RateLimiter) {
+	c.codehubLimiter = limiter
+}
+
+func (c *HTTPClient) waitCodeHubRateLimit(ctx context.Context) error {
+	if c.codehubLimiter == nil {
+		return nil
+	}
+	return c.codehubLimiter.Wait(ctx)
 }
 
 func (c *HTTPClient) sendRequest(ctx context.Context, method, rawURL string, payload interface{}, opt utils.HTTPOptions, expectedStatuses []int, contextMsg string) ([]byte, error) {

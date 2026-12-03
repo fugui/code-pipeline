@@ -480,3 +480,61 @@ func TestComplianceScheduler_CriticalDriftAlert(t *testing.T) {
 		t.Fatalf("expected disable_merge_by_self in drift alert items, got %+v", alerts[0].Items)
 	}
 }
+
+func TestComplianceScheduler_EffectiveRepoTimeoutWithRateLimit(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name               string
+		rateLimitPerMinute int
+		concurrency        int
+		customTimeout      time.Duration
+		want               time.Duration
+	}{
+		{
+			name:               "default 300/min with 10 concurrency extends to 30s",
+			rateLimitPerMinute: 300,
+			concurrency:        10,
+			want:               30 * time.Second,
+		},
+		{
+			name:               "60/min with 5 concurrency extends to 60s",
+			rateLimitPerMinute: 60,
+			concurrency:        5,
+			want:               60 * time.Second,
+		},
+		{
+			name:               "disabled with -1 keeps default 10s",
+			rateLimitPerMinute: -1,
+			concurrency:        10,
+			want:               defaultAuditRepoTimeout,
+		},
+		{
+			name:               "zero rate limit keeps default 10s",
+			rateLimitPerMinute: 0,
+			concurrency:        10,
+			want:               defaultAuditRepoTimeout,
+		},
+		{
+			name:               "custom WithTiming keeps explicit timeout",
+			rateLimitPerMinute: 60,
+			concurrency:        10,
+			customTimeout:      3 * time.Second,
+			want:               3 * time.Second,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &models.Config{}
+			cfg.CodeHub.RateLimitPerMinute = tc.rateLimitPerMinute
+			sched := NewComplianceScheduler(nil, nil, nil, nil, cfg)
+			if tc.customTimeout > 0 {
+				sched.WithTiming(tc.customTimeout, 0, 0)
+			}
+			if got := sched.effectiveRepoTimeout(tc.concurrency); got != tc.want {
+				t.Fatalf("effectiveRepoTimeout(%d) = %s, want %s", tc.concurrency, got, tc.want)
+			}
+		})
+	}
+}

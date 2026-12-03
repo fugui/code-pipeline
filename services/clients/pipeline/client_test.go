@@ -12,10 +12,13 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	commonAuth "code-common/backend/auth"
 	"code-pipeline/models"
+	"code-pipeline/utils"
 )
 
 type fakePipelineStore struct {
@@ -1042,5 +1045,46 @@ func TestCheckWebhookRegistered_PaginationAndNoTokenLeak(t *testing.T) {
 	}
 	if strings.Contains(logBuf.String(), "super-secret-token-err") {
 		t.Fatalf("webhook error response secret token must not be leaked to logs")
+	}
+}
+
+func TestHTTPClient_SharedCodeHubRateLimiter(t *testing.T) {
+	t.Parallel()
+
+	var hitCount int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hitCount, 1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`[{"id":1,"url":"http://pipeline.local:8082/api/webhook"}]`))
+	}))
+	defer server.Close()
+
+	client := NewHTTPClient(models.PipelineSystemConfig{
+		GetWebhooksURL:     server.URL + "/projects/{REPO_ID}/hooks",
+		WebhookCallbackURL: "http://pipeline.local:8082/api/webhook",
+	}, nil, nil, server.Client())
+	client.SetCodeHubRateLimiter(utils.NewRateLimiterPerMinute(6000, 1))
+
+	start := time.Now()
+	for i := 0; i < 3; i++ {
+		ok, err := client.CheckWebhookRegistered(context.Background(), "101", nil)
+		if err != nil || !ok {
+			t.Fatalf("CheckWebhookRegistered call %d failed: ok=%v err=%v", i, ok, err)
+		}
+	}
+	if elapsed := time.Since(start); elapsed < 18*time.Millisecond {
+		t.Fatalf("expected 3 calls at 6000/min to take >= 18ms, took %s", elapsed)
+	}
+	if got := atomic.LoadInt32(&hitCount); got != 3 {
+		t.Fatalf("expected 3 remote calls, got %d", got)
+	}
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := client.CheckWebhookRegistered(canceledCtx, "101", nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if got := atomic.LoadInt32(&hitCount); got != 3 {
+		t.Fatalf("expected canceled request not to hit remote server, got %d hits", got)
 	}
 }
