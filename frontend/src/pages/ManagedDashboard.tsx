@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react'
-import { useNavigate } from 'react-router-dom'
 import {
   BarChart3, GitBranch, Shield, AlertTriangle, CheckCircle2, RefreshCw,
   ArrowRight, Package, Webhook, FileText, TrendingDown, X, XCircle
@@ -13,6 +12,7 @@ import {
   triggerComplianceAudit,
 } from '../api'
 import { computeAuditJobProgress } from '../utils/complianceHelpers'
+import { PipelineLink, usePipelineNavigate } from '../utils/routing'
 import './ManagedDashboard.css'
 
 interface ManagedDashboardProps {
@@ -39,7 +39,7 @@ const getGradeModifier = (grade: string): string => {
 }
 
 export const ManagedDashboard: React.FC<ManagedDashboardProps> = ({ apiBase, token, isAdmin }) => {
-  const navigate = useNavigate()
+  const { navigateModule } = usePipelineNavigate()
   const [stats, setStats] = useState<ManagedDashboardStats | null>(null)
   const [loading, setLoading] = useState(false)
   const [auditing, setAuditing] = useState(false)
@@ -294,7 +294,7 @@ export const ManagedDashboard: React.FC<ManagedDashboardProps> = ({ apiBase, tok
         <KpiCard icon={<Shield size={18} />} label="合规率" value={`${stats.compliance_rate.toFixed(1)}%`} sub={`平均分 ${stats.compliance_avg_score.toFixed(0)} / 已巡检 ${stats.compliance_total_reports}`} tone="success" />
         <KpiCard icon={<GitBranch size={18} />} label="僵死分支" value={`${stats.total_stale_unmerged}`} sub={`已合并待清理 ${stats.total_stale_merged}`} tone="orange" />
         <KpiCard icon={<Webhook size={18} />} label="保护覆盖率" value={`${protectionRate}%`} sub={`Webhook ${webhookRate}%`} tone="info" />
-        <KpiCard icon={<FileText size={18} />} label="待审批" value={`${stats.pending_approvals}`} sub={`有负责人 ${stats.repos_with_owner}/${stats.active_repos}`} tone="warning" onClick={() => navigate('/managed-repos/approvals')} />
+        <KpiCard icon={<FileText size={18} />} label="待审批" value={`${stats.pending_approvals}`} sub={`有负责人 ${stats.repos_with_owner}/${stats.active_repos}`} tone="warning" onClick={() => navigateModule('/managed-repos/approvals')} />
       </div>
 
       {/* 中部：合规等级分布 + 排行榜 */}
@@ -381,10 +381,10 @@ export const ManagedDashboard: React.FC<ManagedDashboardProps> = ({ apiBase, tok
             {stats.compliance_bottom5.map(item => {
               const gradeMod = getGradeModifier(item.grade)
               return (
-                <div
+                <PipelineLink
                   key={item.repo_id}
+                  to={`/managed-repos/hub?repo_id=${item.repo_id}&tab=compliance`}
                   className="code-mdash-bottom-card"
-                  onClick={() => navigate(`/managed-repos/hub?repo_id=${item.repo_id}&tab=compliance`)}
                 >
                   <div className="code-mdash-bottom-left">
                     <span className={`code-mdash-grade-badge code-mdash-grade-badge--${gradeMod}`}>{item.grade}</span>
@@ -396,7 +396,7 @@ export const ManagedDashboard: React.FC<ManagedDashboardProps> = ({ apiBase, tok
                     <span className={`code-mdash-bottom-score code-mdash-bottom-score--${gradeMod}`}>{item.score}分</span>
                     <ArrowRight size={14} className="code-mdash-bottom-arrow" />
                   </div>
-                </div>
+                </PipelineLink>
               )
             })}
           </div>

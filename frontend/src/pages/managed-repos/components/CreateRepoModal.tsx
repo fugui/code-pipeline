@@ -27,6 +27,7 @@ import {
   resolveSubsystemForSelection,
   type ArchCandidateState,
 } from '../../../utils/approvalHelpers'
+import { usePipelineRouting } from '../../../utils/routing'
 import {
   CREATE_LANGUAGE_OPTIONS,
   MACHINE_TYPE_OPTIONS,
@@ -127,6 +128,7 @@ export const CreateRepoModal: React.FC<CreateRepoModalProps> = ({
   onArchBindingsChange,
   onRefreshArchTree,
 }) => {
+  const { isEmbedded, resolveHostPath } = usePipelineRouting()
   const ownerPickerRef = useRef<HTMLDivElement>(null)
   useOutsideClick(ownerPickerRef, () => onShowOwnerDropdownChange(false))
 
@@ -528,16 +530,18 @@ export const CreateRepoModal: React.FC<CreateRepoModalProps> = ({
                     />
                     <span>刷新列表</span>
                   </button>
-                  <a
-                    href="/admin/teams/architecture"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn btn-secondary btn-small code-mrepo-arch-manage-link"
-                    title="在新标签页打开架构元素管理（不丢失当前表单填写）"
-                  >
-                    <span>架构元素管理</span>
-                    <ExternalLink size={12} />
-                  </a>
+                  {isEmbedded && (
+                    <a
+                      href={resolveHostPath('/admin/teams/architecture')}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn btn-secondary btn-small code-mrepo-arch-manage-link"
+                      title="在新标签页打开架构元素管理（不丢失当前表单填写）"
+                    >
+                      <span>架构元素管理</span>
+                      <ExternalLink size={12} />
+                    </a>
+                  )}
                 </div>
               </div>
 

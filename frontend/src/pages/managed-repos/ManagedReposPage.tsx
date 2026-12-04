@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useRef } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { useLocation } from 'react-router-dom'
 import { useToast } from '@code/common'
 import { Eye, EyeOff, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import type { ManagedDrawerTab } from '../../utils/managedRepoLinkage'
 import { extractRepoCreateDraftFromApproval } from '../../utils/approvalHelpers'
+import { usePipelineNavigate } from '../../utils/routing'
 import type { ManagedRepoApproval } from '../../types'
 import type { ManagedRepository, ManagedReposProps } from './types'
 import { useManagedReposData } from './hooks/useManagedReposData'
@@ -28,7 +29,7 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
   apiBase,
   token,
 }) => {
-  const navigate = useNavigate()
+  const { navigateModule, navigateHost } = usePipelineNavigate()
   const location = useLocation()
   const { showToast: toast } = useToast()
   const showToast = useCallback(
@@ -85,23 +86,23 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
     if (!resubmit || data.groups.length === 0) return
     const draft = extractRepoCreateDraftFromApproval(resubmit, data.archTree)
     openCreateDrawerRef.current(draft)
-    navigate(location.pathname + location.search, { replace: true, state: null })
-  }, [location.state, location.pathname, location.search, data.groups.length, data.archTree, navigate])
+    navigateModule(location.pathname + location.search, { replace: true, state: null })
+  }, [location.state, location.pathname, location.search, data.groups.length, data.archTree, navigateModule])
 
   const handleNavigateBenchRepo = useCallback(
     (benchRepoId: number) => {
-      navigate(`/admin/teams/repositories?repo_id=${benchRepoId}`)
+      navigateHost(`/admin/teams/repositories?repo_id=${benchRepoId}`)
     },
-    [navigate],
+    [navigateHost],
   )
 
   const handleNavigateArchTree = useCallback(
     (elementId?: number) => {
-      navigate(
+      navigateHost(
         elementId ? `/admin/teams/architecture?element_id=${elementId}` : '/admin/teams/architecture',
       )
     },
-    [navigate],
+    [navigateHost],
   )
 
   const hasActiveFilters = Boolean(

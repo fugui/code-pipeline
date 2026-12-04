@@ -24,4 +24,24 @@ module.exports = {
     'react-hooks/exhaustive-deps': 'off',
     'react-refresh/only-export-components': 'off',
   },
+  overrides: [
+    {
+      files: ['src/pages/**/*.{ts,tsx}', 'src/components/**/*.{ts,tsx}'],
+      rules: {
+        'no-restricted-imports': [
+          'error',
+          {
+            paths: [
+              {
+                name: 'react-router-dom',
+                importNames: ['useNavigate', 'Link', 'NavLink', 'Navigate'],
+                message:
+                  '请改用 src/utils/routing 提供的 usePipelineNavigate / PipelineLink（区分模块内跳转 navigateModule 与宿主跳转 navigateHost），避免嵌入 CodeBench 后缺失 /pipeline 路由前缀。',
+              },
+            ],
+          },
+        ],
+      },
+    },
+  ],
 };

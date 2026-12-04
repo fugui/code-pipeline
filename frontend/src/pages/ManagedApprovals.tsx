@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
 import { Drawer, Pagination, getDepartmentDisplayPath, useConfirm, usePagination, useToast } from '@code/common'
 import {
   AlertTriangle,
@@ -26,6 +25,7 @@ import {
   withdrawManagedApproval,
 } from '../api'
 import { ReviewerConfigPanel } from './managed-approvals/ReviewerConfigPanel'
+import { usePipelineNavigate } from '../utils/routing'
 import './ManagedApprovals.css'
 
 type ApprovalStatusFilter = 'pending' | 'approved' | 'rejected' | 'withdrawn' | 'all'
@@ -42,7 +42,7 @@ interface ManagedApprovalsProps {
 export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, token }) => {
   const { showToast } = useToast()
   const confirmDialog = useConfirm()
-  const navigate = useNavigate()
+  const { navigateModule } = usePipelineNavigate()
 
   const [activeTab, setActiveTab] = useState<ActivePageTab>('approvals')
   const [capabilities, setCapabilities] = useState<ApprovalCapabilities | null>(null)
@@ -197,7 +197,7 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
 
   const handleResubmit = (app: ManagedRepoApproval) => {
     closeModal()
-    navigate('/managed-repos/hub', {
+    navigateModule('/managed-repos/hub', {
       state: { resubmitApproval: app },
     })
   }

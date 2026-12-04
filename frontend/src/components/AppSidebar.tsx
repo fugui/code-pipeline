@@ -1,5 +1,5 @@
 import React from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation } from 'react-router-dom';
 import {
   Activity,
   LayoutDashboard,
@@ -11,6 +11,7 @@ import {
   Server,
 } from 'lucide-react';
 import type { User } from '../types';
+import { usePipelineNavigate } from '../utils/routing';
 
 interface AppSidebarProps {
   user: User;
@@ -25,7 +26,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
   onNavigate,
   onLogout,
 }) => {
-  const navigate = useNavigate();
+  const { navigateModule } = usePipelineNavigate();
   const location = useLocation();
   const path = location.pathname;
 
@@ -41,7 +42,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
 
   const goTo = (target: string) => {
     onNavigate?.();
-    navigate(target);
+    navigateModule(target);
   };
 
   return (

@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
 import {
   AlertTriangle,
   ArrowDownAZ,
@@ -25,6 +24,7 @@ import {
   listManagedRepos,
   notifyManagedRepoBranchOwner,
 } from '../api'
+import { usePipelineNavigate } from '../utils/routing'
 import './ManagedBranchHealth.css'
 
 interface ManagedBranchHealthProps {
@@ -53,7 +53,7 @@ export const ManagedBranchHealth: React.FC<ManagedBranchHealthProps> = ({
   apiBase,
   token,
 }) => {
-  const navigate = useNavigate()
+  const { navigateModule } = usePipelineNavigate()
   const { showToast } = useToast()
   const confirmDialog = useConfirm()
 
@@ -156,8 +156,8 @@ export const ManagedBranchHealth: React.FC<ManagedBranchHealthProps> = ({
   }
 
   const handleGoToHub = useCallback(() => {
-    navigate(isEmbedded ? '/pipeline/managed-repos/hub' : '/managed-repos/hub')
-  }, [isEmbedded, navigate])
+    navigateModule('/managed-repos/hub')
+  }, [navigateModule])
 
   const handleResetBranchFilters = useCallback(() => {
     setBranchStatusFilter('all')

@@ -14,8 +14,13 @@ import { configureApiClient, getApprovalCapabilities, getCurrentUser } from './a
 import { PipelineSchemeProvider, usePipelineScheme } from './contexts/PipelineSchemeContext';
 import { AppSidebar } from './components/AppSidebar';
 import { PipelineRoutes, type RouteContextProps } from './routes/PipelineRoutes';
+import {
+  PIPELINE_BASE_PATH,
+  PipelineRoutingProvider,
+  resolveEffectiveEmbedded,
+} from './utils/routing';
 
-setupFetchInterceptor({ appPrefix: '/pipeline' });
+setupFetchInterceptor({ appPrefix: PIPELINE_BASE_PATH });
 
 interface AppProps {
   isEmbedded?: boolean;
@@ -50,7 +55,8 @@ const PipelineAppShell: React.FC<
 };
 
 const PipelineAppContent: React.FC<AppProps> = ({ isEmbedded = false }) => {
-  const apiBase = isEmbedded ? '/pipeline/api' : '/api';
+  const effectiveEmbedded = resolveEffectiveEmbedded(isEmbedded);
+  const apiBase = effectiveEmbedded ? `${PIPELINE_BASE_PATH}/api` : '/api';
   const [token, setToken] = useState<string | null>(
     () => localStorage.getItem('code_shield_token') || localStorage.getItem(AUTH_TOKEN_KEY),
   );
@@ -81,7 +87,7 @@ const PipelineAppContent: React.FC<AppProps> = ({ isEmbedded = false }) => {
   }, [token, apiBase, handleLogout]);
 
   useEffect(() => {
-    if (!token || !user || isEmbedded) {
+    if (!token || !user || effectiveEmbedded) {
       setPendingReviewCount(0);
       return;
     }
@@ -93,11 +99,11 @@ const PipelineAppContent: React.FC<AppProps> = ({ isEmbedded = false }) => {
     loadCaps();
     window.addEventListener('pipeline:approval-updated', loadCaps);
     return () => window.removeEventListener('pipeline:approval-updated', loadCaps);
-  }, [token, user, isEmbedded, apiBase]);
+  }, [token, user, effectiveEmbedded, apiBase]);
 
   if (meLoading) {
     return (
-      <div className={`code-pipeline-fullscreen-loader${isEmbedded ? ' code-pipeline-fullscreen-loader--embedded' : ''}`}>
+      <div className={`code-pipeline-fullscreen-loader${effectiveEmbedded ? ' code-pipeline-fullscreen-loader--embedded' : ''}`}>
         <Loader2 className="animate-spin code-pipeline-loader-icon" size={48} />
         <p className="code-pipeline-loader-text">正在校验用户身份，请稍后...</p>
       </div>
@@ -105,7 +111,7 @@ const PipelineAppContent: React.FC<AppProps> = ({ isEmbedded = false }) => {
   }
 
   if (!token || !user) {
-    if (isEmbedded) {
+    if (effectiveEmbedded) {
       if (window.top && window.top !== window) window.top.location.href = '/';
       else window.location.href = '/';
       return (
@@ -137,7 +143,7 @@ const PipelineAppContent: React.FC<AppProps> = ({ isEmbedded = false }) => {
   return (
     <PipelineSchemeProvider apiBase={apiBase} token={token} isAdmin={isAdmin}>
       <PipelineAppShell
-        isEmbedded={isEmbedded}
+        isEmbedded={effectiveEmbedded}
         isAdmin={isAdmin}
         isSuperAdmin={isSuperAdmin}
         canManageArch={canManageArch}
@@ -152,11 +158,13 @@ const PipelineAppContent: React.FC<AppProps> = ({ isEmbedded = false }) => {
 };
 
 const App: React.FC<AppProps> = (props) => (
-  <ToastProvider>
-    <ConfirmProvider>
-      <PipelineAppContent {...props} />
-    </ConfirmProvider>
-  </ToastProvider>
+  <PipelineRoutingProvider isEmbedded={props.isEmbedded}>
+    <ToastProvider>
+      <ConfirmProvider>
+        <PipelineAppContent {...props} />
+      </ConfirmProvider>
+    </ToastProvider>
+  </PipelineRoutingProvider>
 );
 
 export default App;
