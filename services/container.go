@@ -163,7 +163,7 @@ func NewContainer(db *gorm.DB, cfg *models.Config, opts *ContainerOptions) *Cont
 		Compliance:            complianceSvc,
 		ComplianceScheduler:   complianceScheduler,
 		ComplianceRemediation: remediationSvc,
-		Committers:            NewCommitterService(store.Committers, store.Users, store.ManagedRepos, starClient, committerCache),
+		Committers:            NewCommitterService(store.Committers, store.Users, store.ManagedRepos, starClient, benchClient, committerCache),
 		MergeGate:             NewMergeGateService(mergeGateEngine, store.Committers),
 	}
 }

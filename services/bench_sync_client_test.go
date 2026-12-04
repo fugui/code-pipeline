@@ -271,3 +271,118 @@ func TestBenchSyncClient_DeactivateRepos(t *testing.T) {
 		t.Fatalf("unexpected deactivate results: %+v", res)
 	}
 }
+
+func TestBenchSyncClient_SyncUserDepartmentsInBench(t *testing.T) {
+	t.Parallel()
+
+	authCfg := models.AuthConfig{
+		JWTSecret:    "shared-jwt-secret-dept",
+		SystemUserID: 9,
+	}
+
+	// 1. BaseURL 为空时跳过
+	skipClient := NewBenchSyncClient(models.BenchSyncConfig{BaseURL: ""}, authCfg, nil, nil)
+	skipResp, err := skipClient.SyncUserDepartmentsInBench(context.Background(), []uint{1, 2}, 24)
+	if err != nil || skipResp == nil || skipResp.Enabled {
+		t.Fatalf("expected skipped disabled response when BaseURL empty, got resp=%+v err=%v", skipResp, err)
+	}
+
+	// 2. 分批 (20/批) + 内部 pipeline_admin JWT + 聚合统计
+	var batchSizes []int
+	var authTokens []string
+	var batchCall int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/users/sync-departments" {
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+		authTokens = append(authTokens, r.Header.Get("Authorization"))
+		var req BenchUserDeptSyncRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatalf("decode req: %v", err)
+		}
+		if req.StaleAfterHours != 24 {
+			t.Fatalf("expected stale_after_hours=24, got %d", req.StaleAfterHours)
+		}
+		batchSizes = append(batchSizes, len(req.UserIDs))
+		call := atomic.AddInt32(&batchCall, 1)
+
+		results := make([]BenchUserDeptSyncItemResult, 0, len(req.UserIDs))
+		for _, uid := range req.UserIDs {
+			results = append(results, BenchUserDeptSyncItemResult{UserID: uid, Synced: true})
+		}
+		resp := BenchUserDeptSyncResponse{
+			Enabled: true,
+			Total:   len(req.UserIDs),
+			Results: results,
+		}
+		if call == 1 {
+			resp.Synced = 18
+			resp.Skipped = 2
+		} else {
+			resp.Synced = 4
+			resp.Failed = 1
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer srv.Close()
+
+	client := NewBenchSyncClient(models.BenchSyncConfig{BaseURL: srv.URL}, authCfg, nil, srv.Client())
+	// 传 25 个唯一 ID + 重复项 + 0
+	ids := make([]uint, 0, 27)
+	for i := uint(1); i <= 25; i++ {
+		ids = append(ids, i)
+	}
+	ids = append(ids, 1, 0)
+
+	agg, err := client.SyncUserDepartmentsInBench(context.Background(), ids, 24)
+	if err != nil {
+		t.Fatalf("SyncUserDepartmentsInBench failed: %v", err)
+	}
+	if len(batchSizes) != 2 || batchSizes[0] != 20 || batchSizes[1] != 5 {
+		t.Fatalf("expected batches [20, 5], got %v", batchSizes)
+	}
+	if !agg.Enabled || agg.Total != 25 || agg.Synced != 22 || agg.Skipped != 2 || agg.Failed != 1 || len(agg.Results) != 25 {
+		t.Fatalf("unexpected aggregated response: %+v", agg)
+	}
+	for _, tok := range authTokens {
+		rawTok := strings.TrimPrefix(tok, "Bearer ")
+		claims, parseErr := commonAuth.ParseToken(rawTok, authCfg.JWTSecret)
+		if parseErr != nil {
+			t.Fatalf("invalid internal service JWT: %v", parseErr)
+		}
+		hasPipelineAdmin := false
+		for _, role := range claims.Roles {
+			if role == commonAuth.RolePipelineAdmin {
+				hasPipelineAdmin = true
+			}
+		}
+		if !hasPipelineAdmin {
+			t.Fatalf("expected pipeline_admin role in internal JWT, got %v", claims.Roles)
+		}
+	}
+
+	// 3. enabled=false 早停
+	var disabledCalls int32
+	srvDisabled := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&disabledCalls, 1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(BenchUserDeptSyncResponse{
+			Enabled: false,
+			Total:   20,
+			Skipped: 20,
+		})
+	}))
+	defer srvDisabled.Close()
+	clientDisabled := NewBenchSyncClient(models.BenchSyncConfig{BaseURL: srvDisabled.URL}, authCfg, nil, srvDisabled.Client())
+	disResp, err := clientDisabled.SyncUserDepartmentsInBench(context.Background(), ids, 24)
+	if err != nil {
+		t.Fatalf("unexpected error on disabled bench: %v", err)
+	}
+	if disResp.Enabled || disResp.Total != 25 || disResp.Skipped != 25 {
+		t.Fatalf("expected early stop disabled summary total=25 skipped=25, got %+v", disResp)
+	}
+	if atomic.LoadInt32(&disabledCalls) != 1 {
+		t.Fatalf("expected 1 batch call before early stop, got %d", atomic.LoadInt32(&disabledCalls))
+	}
+}

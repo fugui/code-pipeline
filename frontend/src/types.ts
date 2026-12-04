@@ -560,6 +560,10 @@ export interface SyncResult {
   dismissed: number
   auto_created_users: number
   total_synced: number
+  dept_sync_enabled?: boolean
+  dept_synced?: number
+  dept_skipped?: number
+  dept_failed?: number
 }
 
 // 系统公共选项

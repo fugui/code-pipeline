@@ -140,16 +140,21 @@ export const ManagedCommittersPage: React.FC<ManagedCommittersProps> = ({
     sortOrder,
   ])
 
-  useEffect(() => {
-    getCommitterFilterOptions({ apiBase, token })
-      .then((data) =>
-        setFilterOptions({
-          position_types: data.position_types || [],
-          departments: (data.departments || []) as CommonDepartment[],
-        }),
-      )
-      .catch((err) => console.error('Failed to fetch filter options:', err))
+  const fetchFilterOptions = useCallback(async () => {
+    try {
+      const data = await getCommitterFilterOptions({ apiBase, token })
+      setFilterOptions({
+        position_types: data.position_types || [],
+        departments: (data.departments || []) as CommonDepartment[],
+      })
+    } catch (err) {
+      console.error('Failed to fetch filter options:', err)
+    }
   }, [apiBase, token])
+
+  useEffect(() => {
+    fetchFilterOptions()
+  }, [fetchFilterOptions])
 
   useEffect(() => {
     if (activeTab === 'committers') {
@@ -171,11 +176,16 @@ export const ManagedCommittersPage: React.FC<ManagedCommittersProps> = ({
     setSyncing(true)
     try {
       const result = await syncCommitters({ apiBase, token })
-      showToast(
-        `同步完成: 新增 ${result.new}, 更新 ${result.updated}, 免职 ${result.dismissed}, 自动建用户 ${result.auto_created_users}`,
-        'success',
-      )
+      let msg = `同步完成: 新增 ${result.new}, 更新 ${result.updated}, 免职 ${result.dismissed}, 自动建用户 ${result.auto_created_users}`
+      if (result.dept_sync_enabled) {
+        const failedPart = result.dept_failed ? `，失败 ${result.dept_failed}` : ''
+        msg += `，部门同步 ${result.dept_synced ?? 0}（跳过 ${result.dept_skipped ?? 0}${failedPart}）`
+      } else if ((result.dept_failed ?? 0) > 0) {
+        msg += `，部门同步失败 ${result.dept_failed}`
+      }
+      showToast(msg, 'success')
       fetchCommitters()
+      fetchFilterOptions()
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         showToast('SSO 会话已过期，请重新登录', 'error')

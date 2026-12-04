@@ -149,9 +149,13 @@ func ExtractEmployeeDigits(account string) string {
 
 // SyncResult 同步结果摘要
 type SyncResult struct {
-	New              int `json:"new"`
-	Updated          int `json:"updated"`
-	Dismissed        int `json:"dismissed"`
-	AutoCreatedUsers int `json:"auto_created_users"`
-	TotalSynced      int `json:"total_synced"`
+	New              int  `json:"new"`
+	Updated          int  `json:"updated"`
+	Dismissed        int  `json:"dismissed"`
+	AutoCreatedUsers int  `json:"auto_created_users"`
+	TotalSynced      int  `json:"total_synced"`
+	DeptSyncEnabled  bool `json:"dept_sync_enabled"`
+	DeptSynced       int  `json:"dept_synced"`
+	DeptSkipped      int  `json:"dept_skipped"`
+	DeptFailed       int  `json:"dept_failed"`
 }

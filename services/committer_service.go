@@ -56,12 +56,15 @@ type GateLogItem struct {
 	EmployeeID string `json:"employee_id,omitempty"`
 }
 
+const committerDeptSyncStaleHours = 24
+
 // CommitterService 封装 Committer 个体管理、门禁日志查询清理与 Star 智慧表格全量同步业务
 type CommitterService struct {
 	committerRepo repositories.CommitterRepository
 	userRepo      repositories.UserDeptRepository
 	managedRepo   repositories.ManagedRepoRepository
 	starClient    StarClient
+	benchClient   BenchSyncClient
 	cache         *CommitterCache
 }
 
@@ -71,6 +74,7 @@ func NewCommitterService(
 	userRepo repositories.UserDeptRepository,
 	managedRepo repositories.ManagedRepoRepository,
 	starClient StarClient,
+	benchClient BenchSyncClient,
 	cache *CommitterCache,
 ) *CommitterService {
 	return &CommitterService{
@@ -78,6 +82,7 @@ func NewCommitterService(
 		userRepo:      userRepo,
 		managedRepo:   managedRepo,
 		starClient:    starClient,
+		benchClient:   benchClient,
 		cache:         cache,
 	}
 }
@@ -396,7 +401,7 @@ func (s *CommitterService) ClearMergeGateLogs(ctx context.Context, days int) (in
 	return deleted, nil
 }
 
-// SyncFromStar 从 Star smartSheet 拉取并同步 Committer 数据到本地，完成后刷新门禁缓存
+// SyncFromStar 从 Star smartSheet 拉取并同步 Committer 数据到本地，联动 code-bench iData 同步用户部门，完成后刷新门禁缓存
 func (s *CommitterService) SyncFromStar(ctx context.Context, headers map[string]string, operatorID uint) (*SyncResult, error) {
 	if s.starClient == nil {
 		return nil, NewServiceError(http.StatusInternalServerError, "Star client is not initialized")
@@ -406,7 +411,19 @@ func (s *CommitterService) SyncFromStar(ctx context.Context, headers map[string]
 		return nil, WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("同步失败: %v", err), err)
 	}
 
-	result := s.syncCommittersToDB(ctx, starCommitters, operatorID)
+	result, syncedUserIDs := s.syncCommittersToDB(ctx, starCommitters, operatorID)
+	if s.benchClient != nil && len(syncedUserIDs) > 0 {
+		deptResp, deptErr := s.benchClient.SyncUserDepartmentsInBench(ctx, syncedUserIDs, committerDeptSyncStaleHours)
+		if deptErr != nil {
+			log.Printf("[SyncCommitters] Warning: failed to sync user departments via code-bench: %v", deptErr)
+			result.DeptFailed = len(syncedUserIDs)
+		} else if deptResp != nil {
+			result.DeptSyncEnabled = deptResp.Enabled
+			result.DeptSynced = deptResp.Synced
+			result.DeptSkipped = deptResp.Skipped
+			result.DeptFailed = deptResp.Failed
+		}
+	}
 	if cacheErr := s.RefreshCache(ctx); cacheErr != nil {
 		log.Printf("[SyncCommitters] Warning: failed to refresh committer cache: %v", cacheErr)
 	}
@@ -414,11 +431,24 @@ func (s *CommitterService) SyncFromStar(ctx context.Context, headers map[string]
 	return &result, nil
 }
 
-func (s *CommitterService) syncCommittersToDB(ctx context.Context, starCommitters []StarCommitterData, operatorID uint) SyncResult {
+func (s *CommitterService) syncCommittersToDB(ctx context.Context, starCommitters []StarCommitterData, operatorID uint) (SyncResult, []uint) {
 	result := SyncResult{TotalSynced: len(starCommitters)}
 	starAccounts := make(map[string]bool, len(starCommitters))
 	for _, sc := range starCommitters {
 		starAccounts[sc.Account] = true
+	}
+
+	syncedUserIDs := make([]uint, 0, len(starCommitters))
+	seenUserIDs := make(map[uint]struct{}, len(starCommitters))
+	recordSyncedUserID := func(uidPtr *uint) {
+		if uidPtr == nil || *uidPtr == 0 {
+			return
+		}
+		if _, ok := seenUserIDs[*uidPtr]; ok {
+			return
+		}
+		seenUserIDs[*uidPtr] = struct{}{}
+		syncedUserIDs = append(syncedUserIDs, *uidPtr)
 	}
 
 	for _, sc := range starCommitters {
@@ -458,6 +488,7 @@ func (s *CommitterService) syncCommittersToDB(ctx context.Context, starCommitter
 			} else {
 				result.New++
 			}
+			recordSyncedUserID(userID)
 		} else {
 			committer := *existing
 			changed := false
@@ -516,13 +547,18 @@ func (s *CommitterService) syncCommittersToDB(ctx context.Context, starCommitter
 					result.Updated++
 				}
 			}
+			if committer.UserID != nil {
+				recordSyncedUserID(committer.UserID)
+			} else {
+				recordSyncedUserID(userID)
+			}
 		}
 	}
 
 	localCommitters, err := s.committerRepo.ListAll(ctx)
 	if err != nil {
 		log.Printf("[SyncCommitters] Warning: failed to list local committers for dismissal check: %v", err)
-		return result
+		return result, syncedUserIDs
 	}
 	for i := range localCommitters {
 		lc := localCommitters[i]
@@ -547,7 +583,7 @@ func (s *CommitterService) syncCommittersToDB(ctx context.Context, starCommitter
 		}
 	}
 
-	return result
+	return result, syncedUserIDs
 }
 
 func (s *CommitterService) matchOrCreateUser(ctx context.Context, sc StarCommitterData) (*uint, bool) {

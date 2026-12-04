@@ -19,7 +19,11 @@ import (
 	"gorm.io/gorm"
 )
 
-const benchSyncBatchLimit = 200
+const (
+	benchSyncBatchLimit     = 200
+	benchDeptSyncBatchLimit = 20
+	benchDeptSyncMinTimeout = 60 * time.Second
+)
 
 // BenchExistingArchBind 表示绑定既有架构节点入参。
 type BenchExistingArchBind struct {
@@ -71,6 +75,34 @@ type BenchDeactivateResult struct {
 	AffectedArchCount int64  `json:"affected_arch_count"`
 	Action            string `json:"action"` // "deactivated" | "not_found" | "error"
 	Error             string `json:"error,omitempty"`
+}
+
+// BenchUserDeptSyncRequest 对应 code-bench POST /api/users/sync-departments 请求体。
+type BenchUserDeptSyncRequest struct {
+	UserIDs         []uint `json:"user_ids"`
+	Force           bool   `json:"force"`
+	StaleAfterHours int    `json:"stale_after_hours"`
+}
+
+// BenchUserDeptSyncItemResult 对应单用户部门同步结果。
+type BenchUserDeptSyncItemResult struct {
+	UserID        uint   `json:"user_id"`
+	Synced        bool   `json:"synced"`
+	Skipped       bool   `json:"skipped,omitempty"`
+	SkippedReason string `json:"skipped_reason,omitempty"`
+	DepartmentID  *uint  `json:"department_id,omitempty"`
+	NewDeptPath   string `json:"new_dept_path,omitempty"`
+	Error         string `json:"error,omitempty"`
+}
+
+// BenchUserDeptSyncResponse 对应 code-bench 批量部门同步聚合响应。
+type BenchUserDeptSyncResponse struct {
+	Enabled bool                          `json:"enabled"`
+	Total   int                           `json:"total"`
+	Synced  int                           `json:"synced"`
+	Skipped int                           `json:"skipped"`
+	Failed  int                           `json:"failed"`
+	Results []BenchUserDeptSyncItemResult `json:"results,omitempty"`
 }
 
 // BenchSyncStore 抽象 BenchSync 所需的本地仓读取与状态写回操作，避免客户端依赖全局 DB。
@@ -174,6 +206,7 @@ type BenchSyncClient interface {
 	SyncManagedReposToBench(ctx context.Context, repos []models.ManagedRepository, callerToken string) ([]BenchSyncResult, error)
 	SyncManagedRepoWithArchToBench(ctx context.Context, repoID uint, archBinding *BenchArchBindingInput) (*BenchSyncResult, error)
 	DeactivateManagedRepoProjectIDsInBench(ctx context.Context, projectIDs []string, reason string, callerToken string) ([]BenchDeactivateResult, error)
+	SyncUserDepartmentsInBench(ctx context.Context, userIDs []uint, staleAfterHours int) (*BenchUserDeptSyncResponse, error)
 }
 
 // HTTPBenchSyncClient 为 BenchSyncClient 的 HTTP 实现。
@@ -346,6 +379,64 @@ func (c *HTTPBenchSyncClient) DeactivateManagedRepoProjectIDsInBench(ctx context
 	return allResults, nil
 }
 
+// SyncUserDepartmentsInBench 分批通知 code-bench 触发指定用户的 iData 部门同步（使用内部服务 JWT）。
+func (c *HTTPBenchSyncClient) SyncUserDepartmentsInBench(ctx context.Context, userIDs []uint, staleAfterHours int) (*BenchUserDeptSyncResponse, error) {
+	baseURL := strings.TrimRight(strings.TrimSpace(c.cfg.BaseURL), "/")
+	if baseURL == "" || len(userIDs) == 0 {
+		return &BenchUserDeptSyncResponse{Enabled: false}, nil
+	}
+
+	uniqueIDs := make([]uint, 0, len(userIDs))
+	seen := make(map[uint]struct{}, len(userIDs))
+	for _, id := range userIDs {
+		if id == 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniqueIDs = append(uniqueIDs, id)
+	}
+	if len(uniqueIDs) == 0 {
+		return &BenchUserDeptSyncResponse{Enabled: false}, nil
+	}
+
+	agg := &BenchUserDeptSyncResponse{
+		Enabled: true,
+		Total:   len(uniqueIDs),
+		Results: make([]BenchUserDeptSyncItemResult, 0, len(uniqueIDs)),
+	}
+
+	for start := 0; start < len(uniqueIDs); start += benchDeptSyncBatchLimit {
+		end := start + benchDeptSyncBatchLimit
+		if end > len(uniqueIDs) {
+			end = len(uniqueIDs)
+		}
+		reqBody := BenchUserDeptSyncRequest{
+			UserIDs:         uniqueIDs[start:end],
+			StaleAfterHours: staleAfterHours,
+		}
+		var batchResp BenchUserDeptSyncResponse
+		if err := c.doBenchSyncRequestWithMinTimeout(ctx, baseURL+"/api/users/sync-departments", reqBody, "", benchDeptSyncMinTimeout, &batchResp); err != nil {
+			return agg, err
+		}
+		if !batchResp.Enabled {
+			return &BenchUserDeptSyncResponse{
+				Enabled: false,
+				Total:   len(uniqueIDs),
+				Skipped: len(uniqueIDs),
+			}, nil
+		}
+		agg.Synced += batchResp.Synced
+		agg.Skipped += batchResp.Skipped
+		agg.Failed += batchResp.Failed
+		agg.Results = append(agg.Results, batchResp.Results...)
+	}
+
+	return agg, nil
+}
+
 func (c *HTTPBenchSyncClient) resolveManagedGroupPaths(repos []models.ManagedRepository) map[uint]string {
 	out := make(map[uint]string, len(repos))
 	var missingIDs []uint
@@ -450,6 +541,10 @@ func (c *HTTPBenchSyncClient) resolveBenchSyncBearerToken(callerToken string) (s
 }
 
 func (c *HTTPBenchSyncClient) doBenchSyncRequest(ctx context.Context, targetURL string, payload interface{}, callerToken string, out interface{}) error {
+	return c.doBenchSyncRequestWithMinTimeout(ctx, targetURL, payload, callerToken, 0, out)
+}
+
+func (c *HTTPBenchSyncClient) doBenchSyncRequestWithMinTimeout(ctx context.Context, targetURL string, payload interface{}, callerToken string, minTimeout time.Duration, out interface{}) error {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("failed to marshal bench sync payload: %w", err)
@@ -463,6 +558,9 @@ func (c *HTTPBenchSyncClient) doBenchSyncRequest(ctx context.Context, targetURL 
 	timeout := c.cfg.Timeout
 	if timeout <= 0 {
 		timeout = 10 * time.Second
+	}
+	if minTimeout > timeout {
+		timeout = minTimeout
 	}
 	maxRetries := c.cfg.RetryCount
 	if maxRetries < 0 {

@@ -639,6 +639,9 @@ func (s *successBenchClient) SyncManagedRepoWithArchToBench(_ context.Context, _
 func (s *successBenchClient) DeactivateManagedRepoProjectIDsInBench(_ context.Context, _ []string, _, _ string) ([]BenchDeactivateResult, error) {
 	return nil, nil
 }
+func (s *successBenchClient) SyncUserDepartmentsInBench(_ context.Context, _ []uint, _ int) (*BenchUserDeptSyncResponse, error) {
+	return &BenchUserDeptSyncResponse{Enabled: false}, nil
+}
 
 func TestManagedApproval_InitBaselineOnCreateAndTwoStepProtectedBranch(t *testing.T) {
 	ch := newStatefulRemediationCodeHub()
