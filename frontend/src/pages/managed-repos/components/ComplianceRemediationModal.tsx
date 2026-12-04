@@ -6,6 +6,8 @@ import {
   CheckCircle2,
   Edit3,
   GitBranch,
+  KeyRound,
+  Link2Off,
   Lock,
   RefreshCw,
   ShieldAlert,
@@ -15,6 +17,7 @@ import {
 } from 'lucide-react'
 import type {
   ApplyRemediationRequest,
+  CodeHubOAuthStatus,
   RemediationExecutionResponse,
   RemediationPlan,
   RepoComplianceReport,
@@ -37,11 +40,15 @@ export interface ComplianceRemediationModalProps {
   executionResult: RemediationExecutionResponse | null
   isLoadingPlan: boolean
   isApplying: boolean
+  oauthStatus: CodeHubOAuthStatus | null
+  isRevokingIdentity: boolean
   onClose: () => void
   onRefreshPlan: (repoId: number) => void
   onApply: (repoId: number, payload: ApplyRemediationRequest) => void
   onOpenEditDrawer: (repo: ManagedRepository) => void
   onSwitchDrawerTab: (tab: ManagedDrawerTab) => void
+  onAuthorizeIdentity: () => void
+  onRevokeIdentity: () => void
 }
 
 const METADATA_GUIDE_KEYS = new Set([
@@ -65,11 +72,15 @@ export const ComplianceRemediationModal: React.FC<ComplianceRemediationModalProp
   executionResult,
   isLoadingPlan,
   isApplying,
+  oauthStatus,
+  isRevokingIdentity,
   onClose,
   onRefreshPlan,
   onApply,
   onOpenEditDrawer,
   onSwitchDrawerTab,
+  onAuthorizeIdentity,
+  onRevokeIdentity,
 }) => {
   const [selectedKeys, setSelectedKeys] = useState<string[]>([])
   const [ackBlocking, setAckBlocking] = useState(false)
@@ -103,6 +114,77 @@ export const ComplianceRemediationModal: React.FC<ComplianceRemediationModalProp
   const hasPermErr = hasPermissionDeniedResult(execResults)
   const hintAccount =
     executionResult?.service_account_hint || plan?.service_account_hint || '平台服务账号'
+
+  // CodeHub 用户身份授权横幅：未授权或已失效时提示将回落服务账号并提供授权入口
+  const oauthEnabled = oauthStatus?.enabled === true
+  const oauthAuthorized = oauthEnabled && oauthStatus?.authorized === true
+  const oauthInvalid = oauthEnabled && !oauthAuthorized && oauthStatus?.status === 'invalid'
+  const identityExpiry = oauthAuthorized && oauthStatus?.expires_at
+    ? new Date(oauthStatus.expires_at).toLocaleDateString('zh-CN')
+    : ''
+
+  const renderIdentityBanner = () => {
+    if (!oauthEnabled || executionResult || isApplying) return null
+    if (oauthAuthorized) {
+      return (
+        <div className="code-mrepo-rem-banner code-mrepo-rem-banner--success">
+          <KeyRound size={16} className="code-mrepo-rem-banner-icon" />
+          <div>
+            本次修复将以<strong>您的 CodeHub 身份</strong>执行，CodeHub 侧操作记录为本人账号
+            {identityExpiry && <>（授权有效期至 {identityExpiry}，平台自动续期）</>}。
+          </div>
+          <button
+            type="button"
+            className="btn btn-secondary btn-small code-mrepo-rem-banner-action"
+            disabled={isRevokingIdentity}
+            onClick={onRevokeIdentity}
+          >
+            <Link2Off size={12} />
+            {isRevokingIdentity ? '解除中...' : '解除授权'}
+          </button>
+        </div>
+      )
+    }
+    if (oauthInvalid) {
+      return (
+        <div
+          className="code-mrepo-rem-banner code-mrepo-rem-banner--danger"
+          title={oauthStatus?.last_refresh_error || undefined}
+        >
+          <ShieldAlert size={16} className="code-mrepo-rem-banner-icon" />
+          <div>
+            您的 CodeHub 授权已失效，本次修复将回落至<strong>平台服务账号</strong>（
+            <code>{hintAccount}</code>）执行，请重新授权本人身份。
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary btn-small code-mrepo-rem-banner-action"
+            onClick={onAuthorizeIdentity}
+          >
+            <KeyRound size={12} />
+            重新授权
+          </button>
+        </div>
+      )
+    }
+    return (
+      <div className="code-mrepo-rem-banner code-mrepo-rem-banner--warning">
+        <ShieldAlert size={16} className="code-mrepo-rem-banner-icon" />
+        <div>
+          您尚未授权 CodeHub 用户身份，本次修复将以<strong>平台服务账号</strong>（
+          <code>{hintAccount}</code>）名义执行。授权后操作将以您本人身份落账，便于审计追踪。
+        </div>
+        <button
+          type="button"
+          className="btn btn-primary btn-small code-mrepo-rem-banner-action"
+          onClick={onAuthorizeIdentity}
+        >
+          <KeyRound size={12} />
+          授权本人身份
+        </button>
+      </div>
+    )
+  }
 
   const canSubmit =
     !isLoadingPlan &&
@@ -201,6 +283,8 @@ export const ComplianceRemediationModal: React.FC<ComplianceRemediationModalProp
       footer={renderFooter()}
     >
       <div className="code-mrepo-rem-body">
+        {renderIdentityBanner()}
+
         {isLoadingPlan && (
           <div className="code-mrepo-rem-loading">
             <RefreshCw size={22} className="animate-spin" />

@@ -211,6 +211,60 @@ type Client interface {
 	UpdateRepoSettings(ctx context.Context, projectID string, extraHeaders map[string]string) error
 }
 
+// IdentityClientProvider 由支持按调用者身份派生客户端的实现（用于以用户 OAuth 身份调用 CodeHub）。
+// 返回的客户端与原实例共享限流器；原实例不受影响。
+type IdentityClientProvider interface {
+	WithExtraHeaders(extra map[string]string) Client
+	WithBaseURL(baseURL string) Client
+}
+
+// WithBaseURL 返回覆盖 BaseURL 的新客户端实例（用于用户身份走独立 user_api_base_url）；
+// baseURL 为空或与当前相同时返回原实例。限流器与底层 HTTP 客户端共享。
+func (c *HTTPClient) WithBaseURL(baseURL string) Client {
+	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if trimmed == "" || trimmed == strings.TrimRight(strings.TrimSpace(c.cfg.BaseURL), "/") {
+		return c
+	}
+	cp := *c
+	cp.cfg = c.cfg
+	cp.cfg.BaseURL = trimmed
+	return &cp
+}
+
+// WithExtraHeaders 返回以 extra 覆盖/删除默认请求头的新客户端实例：
+//   - extra 值非空 → 覆盖同名（大小写不敏感）默认头；
+//   - extra 值为空白 → 从默认头中删除该键（例如以 "private-token": "" 移除服务 token，确保用户身份唯一）。
+//
+// 限流器与底层 HTTP 客户端与原实例共享。
+func (c *HTTPClient) WithExtraHeaders(extra map[string]string) Client {
+	if len(extra) == 0 {
+		return c
+	}
+	merged := make(map[string]string, len(c.cfg.Headers)+len(extra))
+	lowerKeys := make(map[string]string, len(c.cfg.Headers)+len(extra))
+	for k, v := range c.cfg.Headers {
+		setHeaderCaseInsensitive(merged, lowerKeys, k, v)
+	}
+	for k, v := range extra {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if lk == "" {
+			continue
+		}
+		if strings.TrimSpace(v) == "" {
+			if prev, ok := lowerKeys[lk]; ok {
+				delete(merged, prev)
+				delete(lowerKeys, lk)
+			}
+			continue
+		}
+		setHeaderCaseInsensitive(merged, lowerKeys, k, v)
+	}
+	cp := *c
+	cp.cfg = c.cfg
+	cp.cfg.Headers = merged
+	return &cp
+}
+
 // HTTPClient 为 CodeHub 平台客户端的默认 HTTP 实现
 type HTTPClient struct {
 	cfg         models.CodeHubConfig

@@ -38,6 +38,8 @@ type BenchArchBindingInput struct {
 }
 
 // BenchSyncItem 对应 code-bench POST /api/repos/sync-from-managed 的单条请求结构。
+// CloneToken 为 code-pipeline 以操作者身份换发的 30 分钟仓级 CI token（code-bench 克隆专用，
+// 短时效且仓库级隔离；为空时 code-bench 沿用既有克隆凭证）。
 type BenchSyncItem struct {
 	ProjectID        string                 `json:"project_id"`
 	Name             string                 `json:"name"`
@@ -52,6 +54,7 @@ type BenchSyncItem struct {
 	IsArchived       *bool                  `json:"is_archived"`
 	IsActive         *bool                  `json:"is_active"`
 	ArchBinding      *BenchArchBindingInput `json:"arch_binding,omitempty"`
+	CloneToken       string                 `json:"clone_token,omitempty"`
 }
 
 // BenchSyncResult 对应 code-bench 单条代码仓同步返回。
@@ -204,17 +207,22 @@ func (s *GormBenchSyncStore) WritebackSyncResults(results []BenchSyncResult) {
 type BenchSyncClient interface {
 	SyncManagedRepoIDsToBench(ctx context.Context, repoIDs []uint, callerToken string) ([]BenchSyncResult, error)
 	SyncManagedReposToBench(ctx context.Context, repos []models.ManagedRepository, callerToken string) ([]BenchSyncResult, error)
-	SyncManagedRepoWithArchToBench(ctx context.Context, repoID uint, archBinding *BenchArchBindingInput) (*BenchSyncResult, error)
+	SyncManagedRepoWithArchToBench(ctx context.Context, repoID uint, archBinding *BenchArchBindingInput, actorUserID uint) (*BenchSyncResult, error)
 	DeactivateManagedRepoProjectIDsInBench(ctx context.Context, projectIDs []string, reason string, callerToken string) ([]BenchDeactivateResult, error)
 	SyncUserDepartmentsInBench(ctx context.Context, userIDs []uint, staleAfterHours int) (*BenchUserDeptSyncResponse, error)
 }
 
+// CloneTokenIssuer 以指定用户身份为仓库换发短期克隆 CI token 的回调契约（见 OAuthTokenManager.CreateCIToken）。
+// 返回错误或为 nil 时，同步项不携带 clone_token（code-bench 回落既有克隆凭证）。
+type CloneTokenIssuer func(ctx context.Context, userID uint, projectID string) (string, error)
+
 // HTTPBenchSyncClient 为 BenchSyncClient 的 HTTP 实现。
 type HTTPBenchSyncClient struct {
-	cfg        models.BenchSyncConfig
-	authCfg    models.AuthConfig
-	store      BenchSyncStore
-	httpClient *http.Client
+	cfg              models.BenchSyncConfig
+	authCfg          models.AuthConfig
+	store            BenchSyncStore
+	httpClient       *http.Client
+	cloneTokenIssuer CloneTokenIssuer
 }
 
 // NewBenchSyncClient 构造注入配置、认证配置、Store 与 *http.Client 的 BenchSync 客户端。
@@ -284,8 +292,27 @@ func (c *HTTPBenchSyncClient) SyncManagedReposToBench(ctx context.Context, repos
 	return allResults, nil
 }
 
+// SetCloneTokenIssuer 注入用户级 CI token 换发钩子（nil 安全，仅用于 OAuth 功能启用后装配）。
+func (c *HTTPBenchSyncClient) SetCloneTokenIssuer(issuer CloneTokenIssuer) {
+	c.cloneTokenIssuer = issuer
+}
+
+// resolveCloneToken 以操作者身份换发 30 分钟仓级 CI token；失败仅告警不阻断同步。
+func (c *HTTPBenchSyncClient) resolveCloneToken(ctx context.Context, userID uint, projectID string) string {
+	if c.cloneTokenIssuer == nil || userID == 0 || strings.TrimSpace(projectID) == "" {
+		return ""
+	}
+	token, err := c.cloneTokenIssuer(ctx, userID, projectID)
+	if err != nil || strings.TrimSpace(token) == "" {
+		log.Printf("[BenchSync] Warning: resolve clone CI token for user %d repo %s failed: %v (fallback to bench default credentials)", userID, projectID, err)
+		return ""
+	}
+	return token
+}
+
 // SyncManagedRepoWithArchToBench 使用内部服务 JWT 将代码仓与架构绑定指令原子同步至 code-bench。
-func (c *HTTPBenchSyncClient) SyncManagedRepoWithArchToBench(ctx context.Context, repoID uint, archBinding *BenchArchBindingInput) (*BenchSyncResult, error) {
+// actorUserID 用于以操作者身份换发短期克隆 CI token（0 表示系统触发，不携带）。
+func (c *HTTPBenchSyncClient) SyncManagedRepoWithArchToBench(ctx context.Context, repoID uint, archBinding *BenchArchBindingInput, actorUserID uint) (*BenchSyncResult, error) {
 	baseURL := strings.TrimRight(strings.TrimSpace(c.cfg.BaseURL), "/")
 	if baseURL == "" {
 		if c.store != nil {
@@ -308,6 +335,7 @@ func (c *HTTPBenchSyncClient) SyncManagedRepoWithArchToBench(ctx context.Context
 	groupPathMap := c.resolveManagedGroupPaths(repos)
 	item := buildBenchSyncItem(repos[0], groupPathMap[repos[0].ManagedGroupID])
 	item.ArchBinding = archBinding
+	item.CloneToken = c.resolveCloneToken(ctx, actorUserID, item.ProjectID)
 
 	reqBody := struct {
 		Items []BenchSyncItem `json:"items"`

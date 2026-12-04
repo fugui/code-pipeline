@@ -44,12 +44,30 @@ func (e *HTTPStatusError) Error() string {
 	return fmt.Sprintf("remote API returned status code %d", e.StatusCode)
 }
 
-// LogHTTPErrorDetails 打印详细的 HTTP 错误日志，包括等价的 curl 调试命令及三方返回的原始报文
+// maskSensitiveHeaderValue 对敏感请求头的值做脱敏处理，保留认证方案前缀（如 Bearer / Basic）。
+func maskSensitiveHeaderValue(name, value string) string {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "authorization", "private-token", "x-apig-appcode", "x-auth-token", "x-api-key", "cookie", "set-cookie":
+		trimmed := strings.TrimSpace(value)
+		if parts := strings.SplitN(trimmed, " ", 2); len(parts) == 2 && strings.TrimSpace(parts[1]) != "" {
+			scheme := strings.ToLower(strings.TrimSpace(parts[0]))
+			if scheme == "bearer" || scheme == "basic" || scheme == "token" {
+				return parts[0] + " " + MaskToken(parts[1])
+			}
+		}
+		return MaskToken(trimmed)
+	default:
+		return value
+	}
+}
+
+// LogHTTPErrorDetails 打印详细的 HTTP 错误日志，包括等价的 curl 调试命令及三方返回的原始报文（敏感请求头自动脱敏）
 func LogHTTPErrorDetails(contextMsg string, req *http.Request, statusCode int, respBody []byte) {
 	var curlHeaders []string
 	for name, values := range req.Header {
 		for _, value := range values {
-			escapedValue := strings.ReplaceAll(value, "'", "'\\''")
+			masked := maskSensitiveHeaderValue(name, value)
+			escapedValue := strings.ReplaceAll(masked, "'", "'\\''")
 			curlHeaders = append(curlHeaders, fmt.Sprintf("-H '%s: %s'", name, escapedValue))
 		}
 	}

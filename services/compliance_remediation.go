@@ -17,6 +17,7 @@ import (
 	"code-pipeline/models"
 	"code-pipeline/repositories"
 	"code-pipeline/services/clients/codehub"
+	"code-pipeline/utils"
 
 	"gorm.io/datatypes"
 )
@@ -103,7 +104,47 @@ type ComplianceRemediationService struct {
 	pipelineRepo   repositories.PipelineRepository
 	committerRepo  repositories.CommitterRepository
 	cfg            *models.Config
+	oauthMgr       *OAuthTokenManager
 	repoLocks      sync.Map // key: uint (repoID) -> *sync.Mutex
+}
+
+// SetOAuthTokenManager 注入用户 OAuth 凭证管理器（nil 时全部调用回落服务 token）
+func (s *ComplianceRemediationService) SetOAuthTokenManager(mgr *OAuthTokenManager) {
+	s.oauthMgr = mgr
+}
+
+// resolveIdentity 解析本次操作的 CodeHub 调用客户端与审计身份标记。
+// 身份优先级：用户 OAuth token（Bearer，移除服务 private-token）→ 服务 token 回落。
+func (s *ComplianceRemediationService) resolveIdentity(ctx context.Context, userID uint) (codehub.Client, string) {
+	if s.oauthMgr == nil || !s.oauthMgr.Enabled() || userID == 0 {
+		return s.codehubClient, "service"
+	}
+	token, source, err := s.oauthMgr.ResolveAccessToken(ctx, userID)
+	if err != nil || strings.TrimSpace(token) == "" {
+		reason := "no_token"
+		if err != nil && !errors.Is(err, ErrOAuthUnavailable) {
+			reason = "resolve_error"
+		}
+		if err != nil && strings.Contains(err.Error(), "failed to decrypt") {
+			reason = "decrypt_error"
+		}
+		return s.codehubClient, fmt.Sprintf("service(fallback:%s)", reason)
+	}
+	if provider, ok := s.codehubClient.(codehub.IdentityClientProvider); ok {
+		extra := map[string]string{"Authorization": "Bearer " + token}
+		if s.cfg == nil || !s.cfg.CodeHubOAuth.KeepServiceToken {
+			// 默认移除服务 private-token，确保 CodeHub 侧身份唯一
+			extra["private-token"] = ""
+		}
+		derived := provider.WithExtraHeaders(extra)
+		if s.cfg != nil && strings.TrimSpace(s.cfg.CodeHubOAuth.UserAPIBaseURL) != "" {
+			if baseProvider, ok := derived.(codehub.IdentityClientProvider); ok {
+				derived = baseProvider.WithBaseURL(s.cfg.CodeHubOAuth.UserAPIBaseURL)
+			}
+		}
+		return derived, fmt.Sprintf("user:%d(%s)", userID, source)
+	}
+	return s.codehubClient, "service(fallback:client_not_supported)"
 }
 
 // NewComplianceRemediationService 构造注入合规服务、仓储、CodeHub 客户端与配置的一键合格引擎
@@ -167,8 +208,8 @@ func (s *ComplianceRemediationService) defaultBranchForRepo(repo *models.Managed
 	return "master"
 }
 
-func (s *ComplianceRemediationService) captureSnapshot(ctx context.Context, repo *models.ManagedRepository) (*RemediationSnapshot, error) {
-	if s.codehubClient == nil {
+func (s *ComplianceRemediationService) captureSnapshot(ctx context.Context, client codehub.Client, identity string, repo *models.ManagedRepository) (*RemediationSnapshot, error) {
+	if client == nil {
 		return nil, NewServiceError(http.StatusServiceUnavailable, "CodeHub 客户端未配置")
 	}
 	repoStrID := strconv.Itoa(int(repo.ID))
@@ -198,19 +239,19 @@ func (s *ComplianceRemediationService) captureSnapshot(ctx context.Context, repo
 	wg.Add(4)
 	go func() {
 		defer wg.Done()
-		remoteDetail, rdErr = s.codehubClient.GetRemoteRepoDetail(ctx, repoStrID)
+		remoteDetail, rdErr = client.GetRemoteRepoDetail(ctx, repoStrID)
 	}()
 	go func() {
 		defer wg.Done()
-		mrSetting, msErr = s.codehubClient.GetRemoteMrSetting(ctx, repoStrID)
+		mrSetting, msErr = client.GetRemoteMrSetting(ctx, repoStrID)
 	}()
 	go func() {
 		defer wg.Done()
-		protBranches, pbErr = s.codehubClient.GetRemoteProtectedBranches(ctx, repoStrID)
+		protBranches, pbErr = client.GetRemoteProtectedBranches(ctx, repoStrID)
 	}()
 	go func() {
 		defer wg.Done()
-		verifySvcs, vsErr = s.codehubClient.GetRemoteVerifyServices(ctx, repoStrID)
+		verifySvcs, vsErr = client.GetRemoteVerifyServices(ctx, repoStrID)
 	}()
 
 	effectiveCH := s.cfg.EffectiveCodeHubConfig()
@@ -221,20 +262,20 @@ func (s *ComplianceRemediationService) captureSnapshot(ctx context.Context, repo
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			whRegistered, whErr = s.codehubClient.CheckWebhookRegistered(ctx, repoStrID, nil)
+			whRegistered, whErr = client.CheckWebhookRegistered(ctx, repoStrID, nil)
 		}()
 	}
 
 	wg.Wait()
 
 	if rdErr != nil {
-		return nil, WrapServiceError(http.StatusBadGateway, s.formatCodeHubErrMsg("采集远端仓库详情失败", rdErr), rdErr)
+		return nil, WrapServiceError(http.StatusBadGateway, s.formatCodeHubErrMsgForIdentity("采集远端仓库详情失败", identity, rdErr), rdErr)
 	}
 	if msErr != nil {
-		return nil, WrapServiceError(http.StatusBadGateway, s.formatCodeHubErrMsg("采集远端 MR 设置失败", msErr), msErr)
+		return nil, WrapServiceError(http.StatusBadGateway, s.formatCodeHubErrMsgForIdentity("采集远端 MR 设置失败", identity, msErr), msErr)
 	}
 	if pbErr != nil {
-		return nil, WrapServiceError(http.StatusBadGateway, s.formatCodeHubErrMsg("采集远端保护分支失败", pbErr), pbErr)
+		return nil, WrapServiceError(http.StatusBadGateway, s.formatCodeHubErrMsgForIdentity("采集远端保护分支失败", identity, pbErr), pbErr)
 	}
 	if vsErr != nil {
 		log.Printf("[Remediation] 采集仓库 %d mr_verify_services 告警: %v", repo.ID, vsErr)
@@ -376,12 +417,13 @@ func (s *ComplianceRemediationService) Plan(ctx context.Context, repoID, userID 
 		return nil, NewServiceError(http.StatusForbidden, "仅仓库负责人或平台管理员可执行合规修复预览")
 	}
 
+	client, identity := s.resolveIdentity(ctx, userID)
 	baseline, rules, err := s.loadBaselineRules(ctx, repo)
 	if err != nil {
 		return nil, err
 	}
 
-	snap, err := s.captureSnapshot(ctx, repo)
+	snap, err := s.captureSnapshot(ctx, client, identity, repo)
 	if err != nil {
 		return nil, err
 	}
@@ -794,7 +836,8 @@ func (s *ComplianceRemediationService) applyInternal(
 	}
 	defer unlock()
 
-	beforeSnap, err := s.captureSnapshot(ctx, repo)
+	client, identity := s.resolveIdentity(ctx, operatorID)
+	beforeSnap, err := s.captureSnapshot(ctx, client, identity, repo)
 	if err != nil {
 		return nil, err
 	}
@@ -837,6 +880,7 @@ func (s *ComplianceRemediationService) applyInternal(
 		OperatorID:          operatorID,
 		OperatorName:        operatorName,
 		Status:              models.RemediationStatusRunning,
+		ExecIdentity:        identity,
 		SelectedKeys:        datatypes.JSON(keysJSON),
 		BeforeSnapshot:      datatypes.JSON(beforeJSON),
 		AfterSnapshot:       datatypes.JSON(`{}`),
@@ -847,9 +891,9 @@ func (s *ComplianceRemediationService) applyInternal(
 		return nil, WrapServiceError(http.StatusInternalServerError, "记录修复流水失败", createErr)
 	}
 
-	itemResults := s.executeApplySteps(ctx, repo, ruleMap, keys, beforeSnap)
+	itemResults := s.executeApplySteps(ctx, client, identity, repo, ruleMap, keys, beforeSnap)
 
-	afterSnap, capAfterErr := s.captureSnapshot(ctx, repo)
+	afterSnap, capAfterErr := s.captureSnapshot(ctx, client, identity, repo)
 	if capAfterErr != nil {
 		log.Printf("[Remediation] 采集仓库 %d 修复后快照告警: %v", repo.ID, capAfterErr)
 		afterSnap = beforeSnap
@@ -905,6 +949,8 @@ func (s *ComplianceRemediationService) applyInternal(
 
 func (s *ComplianceRemediationService) executeApplySteps(
 	ctx context.Context,
+	client codehub.Client,
+	identity string,
 	repo *models.ManagedRepository,
 	ruleMap map[string]models.ComplianceRule,
 	keys []string,
@@ -938,7 +984,7 @@ func (s *ComplianceRemediationService) executeApplySteps(
 			secPayload.RequestAccessEnabled = &disableReq
 		}
 
-		err := s.codehubClient.UpdateRemoteRepoSecurity(ctx, repoStrID, secPayload)
+		err := client.UpdateRemoteRepoSecurity(ctx, repoStrID, secPayload)
 		for _, k := range []string{"private_repo_required", "non_open_source_required", "request_access_disabled"} {
 			if !keySet[k] {
 				continue
@@ -958,7 +1004,7 @@ func (s *ComplianceRemediationService) executeApplySteps(
 				r.BeforeValue = strconv.FormatBool(before.RequestAccessEnabled)
 				r.TargetValue = "false"
 			}
-			s.fillItemResultError(&r, err)
+			s.fillItemResultError(&r, identity, err)
 			resultsByKey[k] = r
 		}
 	}
@@ -990,7 +1036,7 @@ func (s *ComplianceRemediationService) executeApplySteps(
 		mrPatch[fieldName] = targetVal
 	}
 	if len(selectedMRKeys) > 0 {
-		mrErr := s.codehubClient.UpdateRemoteMrSetting(ctx, repoStrID, mrPatch)
+		mrErr := client.UpdateRemoteMrSetting(ctx, repoStrID, mrPatch)
 		for _, k := range selectedMRKeys {
 			rule := ruleMap[k]
 			_, targetVal := mrPatchSpecForRule(k, rule)
@@ -1000,7 +1046,7 @@ func (s *ComplianceRemediationService) executeApplySteps(
 				BeforeValue: currentMRFieldString(before.MRSetting, k),
 				TargetValue: fmt.Sprint(targetVal),
 			}
-			s.fillItemResultError(&r, mrErr)
+			s.fillItemResultError(&r, identity, mrErr)
 			resultsByKey[k] = r
 		}
 	}
@@ -1020,7 +1066,7 @@ func (s *ComplianceRemediationService) executeApplySteps(
 			protErr = fmt.Errorf("该仓为空仓尚无分支 %s，请先初始化代码提交", defaultBranch)
 		} else {
 			if !before.ProtectedExisted {
-				createErr := s.codehubClient.CreateEmptyProtectedBranch(ctx, repoStrID, defaultBranch)
+				createErr := client.CreateEmptyProtectedBranch(ctx, repoStrID, defaultBranch)
 				if createErr != nil && !codehub.IsProtectedBranchExistsErr(createErr) {
 					protErr = createErr
 				}
@@ -1035,7 +1081,7 @@ func (s *ComplianceRemediationService) executeApplySteps(
 				if keySet["default_branch_protected"] || keySet["mr_audit_required"] || !before.ProtectedExisted {
 					updateInput.MergeAccessLevels = &mergeLevels
 				}
-				protErr = s.codehubClient.UpdateProtectedBranch(ctx, repoStrID, updateInput)
+				protErr = client.UpdateProtectedBranch(ctx, repoStrID, updateInput)
 			}
 		}
 		for _, k := range selectedProtKeys {
@@ -1045,7 +1091,7 @@ func (s *ComplianceRemediationService) executeApplySteps(
 				BeforeValue: fmt.Sprintf("protected=%v", before.ProtectedExisted),
 				TargetValue: fmt.Sprintf("%s (push=%q, merge=%q)", defaultBranch, pushLevels, mergeLevels),
 			}
-			s.fillItemResultError(&r, protErr)
+			s.fillItemResultError(&r, identity, protErr)
 			resultsByKey[k] = r
 		}
 	}
@@ -1061,10 +1107,10 @@ func (s *ComplianceRemediationService) executeApplySteps(
 		var whErr error
 		if before.WebhookRegistered {
 			r.Status = "success"
-		} else if s.codehubClient == nil {
+		} else if client == nil {
 			whErr = errors.New("codehub client not configured")
 		} else {
-			whErr = s.codehubClient.RegisterWebhook(ctx, repoStrID, nil)
+			whErr = client.RegisterWebhook(ctx, repoStrID, nil)
 			if whErr == nil {
 				if updErr := s.managedRepo.UpdateFields(ctx, repo.ID, map[string]interface{}{
 					"webhook_registered": true,
@@ -1074,7 +1120,7 @@ func (s *ComplianceRemediationService) executeApplySteps(
 			}
 		}
 		if r.Status == "" {
-			s.fillItemResultError(&r, whErr)
+			s.fillItemResultError(&r, identity, whErr)
 		}
 		resultsByKey["webhook_registered"] = r
 	}
@@ -1087,8 +1133,8 @@ func (s *ComplianceRemediationService) executeApplySteps(
 			BeforeValue: fmt.Sprintf("existed=%v", before.VerifyExisted),
 			TargetValue: "evaluation_merge_gate=true & verify_service active",
 		}
-		mgErr := s.remediateMergeGate(ctx, repo, before)
-		s.fillItemResultError(&r, mgErr)
+		mgErr := s.remediateMergeGate(ctx, client, repo, before)
+		s.fillItemResultError(&r, identity, mgErr)
 		resultsByKey["merge_gate_registered"] = r
 	}
 
@@ -1101,7 +1147,7 @@ func (s *ComplianceRemediationService) executeApplySteps(
 	return ordered
 }
 
-func (s *ComplianceRemediationService) remediateMergeGate(ctx context.Context, repo *models.ManagedRepository, before *RemediationSnapshot) error {
+func (s *ComplianceRemediationService) remediateMergeGate(ctx context.Context, client codehub.Client, repo *models.ManagedRepository, before *RemediationSnapshot) error {
 	callbackURL := ""
 	if s.cfg != nil {
 		callbackURL = strings.TrimRight(strings.TrimSpace(s.cfg.PipelineSystem.MergeGateCallbackURL), "/")
@@ -1119,7 +1165,7 @@ func (s *ComplianceRemediationService) remediateMergeGate(ctx context.Context, r
 		if name == "" {
 			name = "default"
 		}
-		_, err := s.codehubClient.UpdateRemoteVerifyService(ctx, repoStrID, before.VerifyService.ID, codehub.VerifyServicePayload{
+		_, err := client.UpdateRemoteVerifyService(ctx, repoStrID, before.VerifyService.ID, codehub.VerifyServicePayload{
 			Name:            name,
 			Active:          true,
 			VerifyURL:       callbackURL,
@@ -1131,7 +1177,7 @@ func (s *ComplianceRemediationService) remediateMergeGate(ctx context.Context, r
 			return err
 		}
 	} else {
-		_, err := s.codehubClient.CreateRemoteVerifyService(ctx, repoStrID, codehub.VerifyServicePayload{
+		_, err := client.CreateRemoteVerifyService(ctx, repoStrID, codehub.VerifyServicePayload{
 			Name:            "default",
 			Active:          true,
 			VerifyURL:       callbackURL,
@@ -1144,7 +1190,7 @@ func (s *ComplianceRemediationService) remediateMergeGate(ctx context.Context, r
 		}
 	}
 
-	return s.codehubClient.UpdateRemoteMrSetting(ctx, repoStrID, map[string]interface{}{
+	return client.UpdateRemoteMrSetting(ctx, repoStrID, map[string]interface{}{
 		"evaluation_merge_gate": true,
 	})
 }
@@ -1166,7 +1212,7 @@ func mergeAppliedBranches(existing, target string) string {
 	return strings.Join(parts, ",")
 }
 
-func (s *ComplianceRemediationService) fillItemResultError(res *models.RemediationItemResult, err error) {
+func (s *ComplianceRemediationService) fillItemResultError(res *models.RemediationItemResult, identity string, err error) {
 	if err == nil {
 		res.Status = "success"
 		return
@@ -1176,15 +1222,34 @@ func (s *ComplianceRemediationService) fillItemResultError(res *models.Remediati
 	if errors.As(err, &apiErr) {
 		res.ErrorCode = strings.TrimSpace(apiErr.Code)
 	}
-	res.ErrorReason = s.formatCodeHubErrMsg("", err)
+	res.ErrorReason = s.formatCodeHubErrMsgForIdentity("", identity, err)
 }
 
 func (s *ComplianceRemediationService) formatCodeHubErrMsg(prefix string, err error) string {
+	return s.formatCodeHubErrMsgForIdentity(prefix, "", err)
+}
+
+func isHTTP401CodeHubErr(err error) bool {
+	var apiErr *codehub.CodeHubAPIError
+	if errors.As(err, &apiErr) && apiErr.HTTPStatus == http.StatusUnauthorized {
+		return true
+	}
+	return utils.IsHTTPStatus(err, http.StatusUnauthorized)
+}
+
+func (s *ComplianceRemediationService) formatCodeHubErrMsgForIdentity(prefix, identity string, err error) string {
 	hint := s.serviceAccountHint()
+	isUserIdentity := strings.HasPrefix(identity, "user:")
 	var detail string
 	switch {
+	case isUserIdentity && isHTTP401CodeHubErr(err):
+		detail = "401: 当前授权的 CodeHub 凭证已失效或被撤销，请重新授权本人身份后再试"
 	case codehub.IsUnauthorizedCodeHubErr(err):
-		detail = fmt.Sprintf("403 CH.00401008: 平台服务账号缺少该仓写权限，请联系管理员将服务账号 %s 加入目标代码仓或组写权限", hint)
+		if isUserIdentity {
+			detail = "403 CH.00401008: 当前授权的本人 CodeHub 账号缺少该仓写权限，请确认本人具备目标代码仓 Maintainer/Owner 权限，或解除授权后改由平台服务账号执行"
+		} else {
+			detail = fmt.Sprintf("403 CH.00401008: 平台服务账号缺少该仓写权限，请联系管理员将服务账号 %s 加入目标代码仓或组写权限", hint)
+		}
 	case codehub.IsVerifyServiceProbeErr(err):
 		detail = "422 CH.00405174: CodeHub 启用 Merge Gate 回调 /verify 探活失败，请运维核查 pipeline_system.merge_gate_callback_url 可达性及 /api/merge-gate/verify 状态"
 	case codehub.IsVerifyServiceInvalidURLErr(err):
@@ -1263,7 +1328,8 @@ func (s *ComplianceRemediationService) Rollback(
 	}
 	defer unlock()
 
-	currentBeforeRollback, err := s.captureSnapshot(ctx, repo)
+	client, identity := s.resolveIdentity(ctx, operatorID)
+	currentBeforeRollback, err := s.captureSnapshot(ctx, client, identity, repo)
 	if err != nil {
 		return nil, err
 	}
@@ -1280,6 +1346,7 @@ func (s *ComplianceRemediationService) Rollback(
 		OperatorID:          operatorID,
 		OperatorName:        operatorName,
 		Status:              models.RemediationStatusRunning,
+		ExecIdentity:        identity,
 		SelectedKeys:        origLog.SelectedKeys,
 		BeforeSnapshot:      datatypes.JSON(curJSON),
 		AfterSnapshot:       datatypes.JSON(`{}`),
@@ -1299,9 +1366,9 @@ func (s *ComplianceRemediationService) Rollback(
 		ruleMap[r.CheckKey] = r
 	}
 
-	itemResults := s.executeRollbackSteps(ctx, repo, ruleMap, selectedKeys, &beforeSnap, &afterSnap)
+	itemResults := s.executeRollbackSteps(ctx, client, identity, repo, ruleMap, selectedKeys, &beforeSnap, &afterSnap)
 
-	afterRB, capErr := s.captureSnapshot(ctx, repo)
+	afterRB, capErr := s.captureSnapshot(ctx, client, identity, repo)
 	if capErr != nil {
 		log.Printf("[Remediation] 采集仓库 %d 回滚后快照告警: %v", repoID, capErr)
 		afterRB = currentBeforeRollback
@@ -1354,6 +1421,8 @@ func (s *ComplianceRemediationService) Rollback(
 
 func (s *ComplianceRemediationService) executeRollbackSteps(
 	ctx context.Context,
+	client codehub.Client,
+	identity string,
 	repo *models.ManagedRepository,
 	ruleMap map[string]models.ComplianceRule,
 	keys []string,
@@ -1386,7 +1455,7 @@ func (s *ComplianceRemediationService) executeRollbackSteps(
 
 		var secErr error
 		if canRestorePair || payload.RequestAccessEnabled != nil {
-			secErr = s.codehubClient.UpdateRemoteRepoSecurity(ctx, repoStrID, payload)
+			secErr = client.UpdateRemoteRepoSecurity(ctx, repoStrID, payload)
 		}
 		for _, k := range []string{"private_repo_required", "non_open_source_required", "request_access_disabled"} {
 			if !keySet[k] {
@@ -1410,7 +1479,7 @@ func (s *ComplianceRemediationService) executeRollbackSteps(
 				r.TargetValue = strconv.FormatBool(origBefore.RequestAccessEnabled)
 			}
 			if r.Status == "" {
-				s.fillItemResultError(&r, secErr)
+				s.fillItemResultError(&r, identity, secErr)
 			}
 			resultsByKey[k] = r
 		}
@@ -1446,7 +1515,7 @@ func (s *ComplianceRemediationService) executeRollbackSteps(
 	if len(selectedMRKeys) > 0 {
 		var mrErr error
 		if len(rollbackPatch) > 0 {
-			mrErr = s.codehubClient.UpdateRemoteMrSetting(ctx, repoStrID, rollbackPatch)
+			mrErr = client.UpdateRemoteMrSetting(ctx, repoStrID, rollbackPatch)
 		}
 		for _, k := range selectedMRKeys {
 			r := models.RemediationItemResult{
@@ -1458,7 +1527,7 @@ func (s *ComplianceRemediationService) executeRollbackSteps(
 				r.Status = "skipped"
 				r.ErrorReason = "原快照缺少 MR 设置信息"
 			} else {
-				s.fillItemResultError(&r, mrErr)
+				s.fillItemResultError(&r, identity, mrErr)
 			}
 			resultsByKey[k] = r
 		}
@@ -1487,7 +1556,7 @@ func (s *ComplianceRemediationService) executeRollbackSteps(
 				defaultBranch = s.defaultBranchForRepo(repo, origBefore)
 			}
 			origPush, origMerge, origPushUsers, origMergeUsers := extractLevelsAndUsersFromProtected(origBefore.ProtectedBranch)
-			pbErr := s.codehubClient.UpdateProtectedBranch(ctx, repoStrID, codehub.UpdateProtectedBranchInput{
+			pbErr := client.UpdateProtectedBranch(ctx, repoStrID, codehub.UpdateProtectedBranchInput{
 				Name:              defaultBranch,
 				PushAccessLevels:  &origPush,
 				MergeAccessLevels: &origMerge,
@@ -1500,7 +1569,7 @@ func (s *ComplianceRemediationService) executeRollbackSteps(
 					Label:       ruleMap[k].Label,
 					TargetValue: fmt.Sprintf("%s (push=%q, merge=%q)", defaultBranch, origPush, origMerge),
 				}
-				s.fillItemResultError(&r, pbErr)
+				s.fillItemResultError(&r, identity, pbErr)
 				resultsByKey[k] = r
 			}
 		}
@@ -1522,8 +1591,8 @@ func (s *ComplianceRemediationService) executeRollbackSteps(
 			CheckKey: "merge_gate_registered",
 			Label:    ruleMap["merge_gate_registered"].Label,
 		}
-		mgErr := s.rollbackMergeGate(ctx, repoStrID, origBefore, origAfter)
-		s.fillItemResultError(&r, mgErr)
+		mgErr := s.rollbackMergeGate(ctx, client, repoStrID, origBefore, origAfter)
+		s.fillItemResultError(&r, identity, mgErr)
 		resultsByKey["merge_gate_registered"] = r
 	}
 
@@ -1536,9 +1605,9 @@ func (s *ComplianceRemediationService) executeRollbackSteps(
 	return ordered
 }
 
-func (s *ComplianceRemediationService) rollbackMergeGate(ctx context.Context, projectID string, origBefore, origAfter *RemediationSnapshot) error {
+func (s *ComplianceRemediationService) rollbackMergeGate(ctx context.Context, client codehub.Client, projectID string, origBefore, origAfter *RemediationSnapshot) error {
 	if origBefore.MRSetting != nil {
-		if err := s.codehubClient.UpdateRemoteMrSetting(ctx, projectID, map[string]interface{}{
+		if err := client.UpdateRemoteMrSetting(ctx, projectID, map[string]interface{}{
 			"evaluation_merge_gate": origBefore.MRSetting.MergeRequestSetting.EvaluationMergeGate,
 		}); err != nil {
 			return err
@@ -1546,12 +1615,12 @@ func (s *ComplianceRemediationService) rollbackMergeGate(ctx context.Context, pr
 	}
 	if !origBefore.VerifyExisted {
 		if origAfter != nil && origAfter.VerifyService != nil && origAfter.VerifyService.ID > 0 {
-			return s.codehubClient.DeleteRemoteVerifyService(ctx, projectID, origAfter.VerifyService.ID)
+			return client.DeleteRemoteVerifyService(ctx, projectID, origAfter.VerifyService.ID)
 		}
 		return nil
 	}
 	if origBefore.VerifyService != nil && origBefore.VerifyService.ID > 0 {
-		_, err := s.codehubClient.UpdateRemoteVerifyService(ctx, projectID, origBefore.VerifyService.ID, codehub.VerifyServicePayload{
+		_, err := client.UpdateRemoteVerifyService(ctx, projectID, origBefore.VerifyService.ID, codehub.VerifyServicePayload{
 			Name:            origBefore.VerifyService.Name,
 			Active:          origBefore.VerifyService.Active,
 			VerifyURL:       origBefore.VerifyService.VerifyURL,
@@ -1608,7 +1677,8 @@ func (s *ComplianceRemediationService) InitializeSafeBaselineForNewRepo(ctx cont
 		return "partial_failed", err
 	}
 
-	snap, snapErr := s.captureSnapshot(ctx, repo)
+	client, identity := s.resolveIdentity(ctx, operatorID)
+	snap, snapErr := s.captureSnapshot(ctx, client, identity, repo)
 	if snapErr != nil {
 		return "partial_failed", snapErr
 	}

@@ -107,14 +107,14 @@ func (m *mockCodeRepoForSync) UpdateCheckerTask(_ context.Context, _ uint, _, _ 
 
 type mockPipelineClient struct {
 	pipeline.Client
-	mrBindings         []models.MRBinding
-	remoteSchemes      []models.RemoteExecutionScheme
-	remotePlans        []models.RemoteExecutionPlan
-	fetchErr           error
-	createRemoteID     string
-	deleteRemoteErr    error
-	createBindingID    string
-	createPlanID       string
+	mrBindings       []models.MRBinding
+	remoteSchemes    []models.RemoteExecutionScheme
+	remotePlans      []models.RemoteExecutionPlan
+	fetchErr         error
+	createRemoteID   string
+	deleteRemoteErr  error
+	createBindingID  string
+	createPlanID     string
 	deletedSchemes   []models.ExecutionScheme
 	updatedSchemes   []models.ExecutionScheme
 	updatedMRBinding int

@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"net/http"
 	"time"
 
@@ -23,6 +24,7 @@ type ContainerOptions struct {
 	BranchAuditor      BranchAuditor
 	GroupSyncQueue     *GroupSyncQueue
 	GroupSyncStepDelay *time.Duration
+	OAuthTokenManager  *OAuthTokenManager
 }
 
 // Container 聚合后端全部仓储、外部客户端、后台队列与领域服务实例
@@ -57,6 +59,7 @@ type Container struct {
 	ComplianceRemediation *ComplianceRemediationService
 	Committers            *CommitterService
 	MergeGate             *MergeGateService
+	OAuthTokenManager     *OAuthTokenManager
 }
 
 // NewContainer 基于注入的 *gorm.DB 与 *models.Config 指针装配完整的三层 DI 服务容器
@@ -135,6 +138,22 @@ func NewContainer(db *gorm.DB, cfg *models.Config, opts *ContainerOptions) *Cont
 	complianceScheduler := NewComplianceScheduler(store.Compliance, store.ManagedRepos, complianceSvc, branchAuditor, cfg)
 	complianceScheduler.SetRateLimiter(codehubLimiter)
 	remediationSvc := NewComplianceRemediationService(complianceSvc, store.Compliance, store.ManagedRepos, codehubClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+
+	// OAuth 用户身份管理器：仅配置启用且 DB 就绪时创建；nil 时全部调用回落服务 token（灰度开关）
+	oauthMgr := o.OAuthTokenManager
+	if oauthMgr == nil && cfg.CodeHubOAuth.Enabled && db != nil {
+		oauthMgr = NewOAuthTokenManager(cfg.EffectiveCodeHubOAuthConfig(), store.OauthTokens, httpClient)
+	}
+	remediationSvc.SetOAuthTokenManager(oauthMgr)
+
+	// bench 克隆走 30 分钟仓级 CI token（仅 OAuth 启用时注入；换发失败时 code-bench 回落既有凭证）
+	if httpBench, ok := benchClient.(*HTTPBenchSyncClient); ok && oauthMgr.Enabled() {
+		httpBench.SetCloneTokenIssuer(func(ctx context.Context, userID uint, projectID string) (string, error) {
+			token, _, err := oauthMgr.CreateCIToken(ctx, userID, projectID)
+			return token, err
+		})
+	}
+
 	approvalsSvc := NewManagedApprovalService(store.Approvals, store.ApprovalReviewers, store.Users, store.ManagedGroups, store.ManagedRepos, codehubClient, benchClient)
 	approvalsSvc.SetBaselineInitializer(remediationSvc)
 
@@ -169,5 +188,6 @@ func NewContainer(db *gorm.DB, cfg *models.Config, opts *ContainerOptions) *Cont
 		ComplianceRemediation: remediationSvc,
 		Committers:            NewCommitterService(store.Committers, store.Users, store.ManagedRepos, starClient, benchClient, committerCache),
 		MergeGate:             NewMergeGateService(mergeGateEngine, store.Committers),
+		OAuthTokenManager:     oauthMgr,
 	}
 }

@@ -30,6 +30,7 @@ func PipelineModels() []interface{} {
 		&models.ManagedCommitter{},
 		&models.MergeGateLog{},
 		&models.ApprovalReviewer{},
+		&models.UserOAuthToken{},
 		&models.SysAuditLog{},
 	}
 }

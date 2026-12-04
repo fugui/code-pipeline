@@ -3,9 +3,11 @@ package models
 import (
 	commonModels "code-common/backend/models"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -72,15 +74,15 @@ type PipelineSystemConfig struct {
 	CreateExecutionPlanBody   string            `yaml:"create_execution_plan_body"`
 	GetExecutionPlanURL       string            `yaml:"get_execution_plan_url"`
 	RuleSets                  map[string]string `yaml:"rule_sets"`
-	PipelineLinkTemplate   string `yaml:"pipeline_link_template"`
-	LinkCheckerTaskURL     string `yaml:"link_checker_task_url"`
-	GetWebhooksURL         string `yaml:"get_webhooks_url"`          // [兼容别名，已迁至 codehub.get_webhooks_url]
-	CreateWebhookURL       string `yaml:"create_webhook_url"`        // [兼容别名，已迁至 codehub.create_webhook_url]
-	CreateWebhookBody      string `yaml:"create_webhook_body"`       // [兼容别名，已迁至 codehub.create_webhook_body]
-	WebhookCallbackURL     string `yaml:"webhook_callback_url"`      // [兼容别名，已迁至 codehub.webhook_callback_url]
-	UpdateRepoSettingsURL  string `yaml:"update_repo_settings_url"`  // [兼容别名，已迁至 codehub.update_repo_settings_url]
-	UpdateRepoSettingsBody string `yaml:"update_repo_settings_body"` // [兼容别名，已迁至 codehub.update_repo_settings_body]
-	MergeGateCallbackURL   string `yaml:"merge_gate_callback_url"`
+	PipelineLinkTemplate      string            `yaml:"pipeline_link_template"`
+	LinkCheckerTaskURL        string            `yaml:"link_checker_task_url"`
+	GetWebhooksURL            string            `yaml:"get_webhooks_url"`          // [兼容别名，已迁至 codehub.get_webhooks_url]
+	CreateWebhookURL          string            `yaml:"create_webhook_url"`        // [兼容别名，已迁至 codehub.create_webhook_url]
+	CreateWebhookBody         string            `yaml:"create_webhook_body"`       // [兼容别名，已迁至 codehub.create_webhook_body]
+	WebhookCallbackURL        string            `yaml:"webhook_callback_url"`      // [兼容别名，已迁至 codehub.webhook_callback_url]
+	UpdateRepoSettingsURL     string            `yaml:"update_repo_settings_url"`  // [兼容别名，已迁至 codehub.update_repo_settings_url]
+	UpdateRepoSettingsBody    string            `yaml:"update_repo_settings_body"` // [兼容别名，已迁至 codehub.update_repo_settings_body]
+	MergeGateCallbackURL      string            `yaml:"merge_gate_callback_url"`
 }
 
 // DefaultCodeHubRateLimitPerMinute 定义 CodeHub 远端接口默认全局调用速率上限（次/分钟）
@@ -113,6 +115,30 @@ type CodeHubConfig struct {
 	RateLimitHourBurst      int               `yaml:"rate_limit_hour_burst"`
 }
 
+// DefaultCodeHubOAuthRefreshBefore 定义 access_token 过期前多久触发主动刷新（默认 7 天）
+const DefaultCodeHubOAuthRefreshBefore = 168 * time.Hour
+
+// DefaultCodeHubOAuthCITokenTTL 定义换发 CodeHub CI token 的期望有效期（服务端上限 30 分钟）
+const DefaultCodeHubOAuthCITokenTTL = 30 * time.Minute
+
+// CodeHubOAuthConfig 配置 CodeHub OAuth2 用户授权（授权码模式）与用户身份调用。
+// 仅在 enabled=true 且必填项齐备时启用；否则全部调用回落 codehub.headers 服务 token（现状）。
+type CodeHubOAuthConfig struct {
+	Enabled          bool              `yaml:"enabled"`
+	ClientID         string            `yaml:"client_id"`                      // CodeHub 应用注册后的 Application ID
+	ClientSecret     string            `yaml:"client_secret"`                  // 仅服务端保存，严禁出参/入库
+	AuthorizeURL     string            `yaml:"authorize_url"`                  // 浏览器可达的 CodeHub web 域授权端点
+	TokenURL         string            `yaml:"token_url"`                      // token 端点基地址，实际请求 {token_url}/oauth/token
+	RedirectURL      string            `yaml:"redirect_url"`                   // 回调地址，必须与应用注册值逐字一致
+	EncKey           string            `yaml:"enc_key"`                        // 32 字节 base64，凭证加密密钥（openssl rand -base64 32）
+	RefreshBefore    time.Duration     `yaml:"refresh_before"`                 // 过期前多久触发主动刷新
+	CITokenTTL       time.Duration     `yaml:"ci_token_ttl"`                   // CI token 期望有效期（上限 30m）
+	UserAPIBaseURL   string            `yaml:"user_api_base_url"`              // 可选：用户身份调用的 API 基地址；空=与 codehub.base_url 相同
+	EncStr           string            `yaml:"enc_str"`                        // CI token 换发所需（安全认证中心注册获取）
+	KeepServiceToken bool              `yaml:"keep_service_token_with_bearer"` // true=Bearer 与 private-token 并存（V1 验证用）
+	TokenHeaders     map[string]string `yaml:"token_headers"`                  // oauth/token 请求的额外网关头（APIG 通道需 X-Apig-AppCode）
+}
+
 // ComplianceConfig 配置合规巡检并发、快照保留周期与定时调度窗口。
 type ComplianceConfig struct {
 	AuditConcurrency      int    `yaml:"audit_concurrency"`
@@ -138,6 +164,7 @@ type Config struct {
 	StarSmartSheet StarSmartSheetConfig `yaml:"star_smart_sheet"`
 	BenchSync      BenchSyncConfig      `yaml:"bench_sync"`
 	Compliance     ComplianceConfig     `yaml:"compliance"`
+	CodeHubOAuth   CodeHubOAuthConfig   `yaml:"codehub_oauth"`
 }
 
 // EffectiveCodeHubConfig 返回归一化后的 CodeHub 配置副本，并向后兼容老的 pipeline_system.* Webhook/仓设置配置项。
@@ -165,6 +192,35 @@ func (c *Config) EffectiveCodeHubConfig() CodeHubConfig {
 		ch.UpdateRepoSettingsBody = c.PipelineSystem.UpdateRepoSettingsBody
 	}
 	return ch
+}
+
+// EffectiveCodeHubOAuthConfig 返回归一化后的 CodeHub OAuth 配置副本：
+// UserAPIBaseURL 为空时自动回落至 EffectiveCodeHubConfig().BaseURL，并补齐默认周期阈值。
+func (c *Config) EffectiveCodeHubOAuthConfig() CodeHubOAuthConfig {
+	if c == nil {
+		return CodeHubOAuthConfig{
+			RefreshBefore: DefaultCodeHubOAuthRefreshBefore,
+			CITokenTTL:    DefaultCodeHubOAuthCITokenTTL,
+		}
+	}
+	oauthCfg := c.CodeHubOAuth
+	if strings.TrimSpace(oauthCfg.UserAPIBaseURL) == "" {
+		oauthCfg.UserAPIBaseURL = strings.TrimSpace(c.EffectiveCodeHubConfig().BaseURL)
+	}
+	if oauthCfg.RefreshBefore <= 0 {
+		oauthCfg.RefreshBefore = DefaultCodeHubOAuthRefreshBefore
+	}
+	if oauthCfg.CITokenTTL <= 0 {
+		oauthCfg.CITokenTTL = DefaultCodeHubOAuthCITokenTTL
+	}
+	if len(c.CodeHubOAuth.TokenHeaders) > 0 {
+		copied := make(map[string]string, len(c.CodeHubOAuth.TokenHeaders))
+		for k, v := range c.CodeHubOAuth.TokenHeaders {
+			copied[k] = v
+		}
+		oauthCfg.TokenHeaders = copied
+	}
+	return oauthCfg
 }
 
 var AppConfig Config
@@ -214,6 +270,75 @@ func LoadConfig(filename string) error {
 		return fmt.Errorf("codehub.configure_acl_body is required")
 	}
 
+	if err := validateCodeHubOAuth(&AppConfig.CodeHubOAuth); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// validateCodeHubOAuth 在启用 OAuth 用户身份时校验必填配置、密钥格式与端点 URL 合法性（fail-fast）。
+func validateCodeHubOAuth(cfg *CodeHubOAuthConfig) error {
+	if !cfg.Enabled {
+		return nil
+	}
+	missing := make([]string, 0, 6)
+	if strings.TrimSpace(cfg.ClientID) == "" {
+		missing = append(missing, "client_id")
+	}
+	if strings.TrimSpace(cfg.ClientSecret) == "" {
+		missing = append(missing, "client_secret")
+	}
+	if strings.TrimSpace(cfg.AuthorizeURL) == "" {
+		missing = append(missing, "authorize_url")
+	}
+	if strings.TrimSpace(cfg.TokenURL) == "" {
+		missing = append(missing, "token_url")
+	}
+	if strings.TrimSpace(cfg.RedirectURL) == "" {
+		missing = append(missing, "redirect_url")
+	}
+	if strings.TrimSpace(cfg.EncKey) == "" {
+		missing = append(missing, "enc_key")
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("codehub_oauth.enabled=true but missing required fields: %s", strings.Join(missing, ", "))
+	}
+
+	rawKey, err := base64.StdEncoding.DecodeString(strings.TrimSpace(cfg.EncKey))
+	if err != nil || len(rawKey) != 32 {
+		return fmt.Errorf("codehub_oauth.enc_key must be base64-encoded 32 bytes")
+	}
+
+	for _, ep := range []struct {
+		name string
+		raw  string
+	}{
+		{"authorize_url", cfg.AuthorizeURL},
+		{"token_url", cfg.TokenURL},
+		{"redirect_url", cfg.RedirectURL},
+	} {
+		if err := validateHTTPURL(ep.raw); err != nil {
+			return fmt.Errorf("codehub_oauth.%s is invalid: %w", ep.name, err)
+		}
+	}
+	if strings.TrimSpace(cfg.UserAPIBaseURL) != "" {
+		if err := validateHTTPURL(cfg.UserAPIBaseURL); err != nil {
+			return fmt.Errorf("codehub_oauth.user_api_base_url is invalid: %w", err)
+		}
+	}
+	return nil
+}
+
+func validateHTTPURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return err
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if (scheme != "http" && scheme != "https") || strings.TrimSpace(u.Host) == "" {
+		return fmt.Errorf("must be a valid http:// or https:// URL")
+	}
 	return nil
 }
 
@@ -290,5 +415,11 @@ func applyDefaults() {
 	}
 	if AppConfig.Compliance.ScheduleTime == "" {
 		AppConfig.Compliance.ScheduleTime = "02:00"
+	}
+	if AppConfig.CodeHubOAuth.RefreshBefore <= 0 {
+		AppConfig.CodeHubOAuth.RefreshBefore = DefaultCodeHubOAuthRefreshBefore
+	}
+	if AppConfig.CodeHubOAuth.CITokenTTL <= 0 {
+		AppConfig.CodeHubOAuth.CITokenTTL = DefaultCodeHubOAuthCITokenTTL
 	}
 }

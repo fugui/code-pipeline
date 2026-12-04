@@ -10,6 +10,7 @@ import type {
   ApprovalArchBindingItem,
   ArchTreeNodeOption,
   ComplianceRemediationLog,
+  CodeHubOAuthStatus,
   RemediationExecutionResponse,
   RemediationPlan,
   RepoComplianceReport,
@@ -30,7 +31,10 @@ import {
   createManagedApproval,
   createManagedGroup,
   createManagedRepoBranch,
+  deleteCodeHubOAuth,
   deleteManagedGroup,
+  getCodeHubOAuthAuthorizeUrl,
+  getCodeHubOAuthStatus,
   getErrorMessage,
   getManagedRepoBranchesAudit,
   getRepoComplianceHistory,
@@ -158,6 +162,9 @@ export function useManagedRepoActions({
   const [remediationResult, setRemediationResult] = useState<RemediationExecutionResponse | null>(null)
   const [isLoadingRemediationPlan, setIsLoadingRemediationPlan] = useState(false)
   const [isApplyingRemediation, setIsApplyingRemediation] = useState(false)
+  // CodeHub OAuth 用户身份授权状态（一键合格时决定以本人身份还是服务账号执行）
+  const [oauthStatus, setOauthStatus] = useState<CodeHubOAuthStatus | null>(null)
+  const [isRevokingOAuth, setIsRevokingOAuth] = useState(false)
   const [rollingBackLogId, setRollingBackLogId] = useState<number | null>(null)
 
   // 批量选择与操作忙碌态
@@ -402,12 +409,56 @@ export function useManagedRepoActions({
     [apiBase, token, onComplianceReportUpdated, showToast],
   )
 
+  const fetchOAuthStatus = useCallback(
+    async () => {
+      try {
+        const st = await getCodeHubOAuthStatus({ apiBase, token })
+        setOauthStatus(st)
+      } catch {
+        // 状态获取失败不阻断修复流程，仅不展示身份提示
+        setOauthStatus(null)
+      }
+    },
+    [apiBase, token],
+  )
+
+  const handleAuthorizeCodeHubOAuth = useCallback(async () => {
+    try {
+      const returnTo = `${window.location.pathname}${window.location.search}`
+      const res = await getCodeHubOAuthAuthorizeUrl({ apiBase, token, returnTo })
+      if (!res?.authorize_url) {
+        showToast('error', '未获取到有效的 CodeHub 授权地址')
+        return
+      }
+      window.location.href = res.authorize_url
+    } catch (err) {
+      showToast('error', `发起 CodeHub 授权失败: ${getErrorMessage(err, '请求失败')}`)
+    }
+  }, [apiBase, token, showToast])
+
+  const handleRevokeCodeHubOAuth = useCallback(
+    async () => {
+      setIsRevokingOAuth(true)
+      try {
+        await deleteCodeHubOAuth({ apiBase, token })
+        setOauthStatus((prev) => (prev ? { ...prev, authorized: false, status: 'revoked' } : prev))
+        showToast('success', '已解除 CodeHub 授权，后续修复将以平台服务账号执行')
+      } catch (err) {
+        showToast('error', `解除授权失败: ${getErrorMessage(err, '请求失败')}`)
+      } finally {
+        setIsRevokingOAuth(false)
+      }
+    },
+    [apiBase, token, showToast],
+  )
+
   const handleOpenRemediationModal = useCallback(
     async (repoId: number) => {
       setRemediationModalOpen(true)
       setRemediationPlan(null)
       setRemediationResult(null)
       setIsLoadingRemediationPlan(true)
+      void fetchOAuthStatus()
       try {
         const plan = await planRepoRemediation(repoId, { apiBase, token })
         setRemediationPlan(plan)
@@ -418,7 +469,7 @@ export function useManagedRepoActions({
         setIsLoadingRemediationPlan(false)
       }
     },
-    [apiBase, token, showToast],
+    [apiBase, token, showToast, fetchOAuthStatus],
   )
 
   const handleCloseRemediationModal = useCallback(() => {
@@ -1265,6 +1316,10 @@ export function useManagedRepoActions({
     handleCloseRemediationModal,
     handleApplyRemediation,
     handleRollbackRemediation,
+    oauthStatus,
+    handleAuthorizeCodeHubOAuth,
+    handleRevokeCodeHubOAuth,
+    isRevokingOAuth,
     handleNotifyOwner,
     handleCleanupBranches,
     handleConfirmUnmergedCleanup,

@@ -7,4 +7,5 @@ export * from './mr';
 export * from './managedRepos';
 export * from './approvals';
 export * from './compliance';
+export * from './codehubOAuth';
 export * from './committers';

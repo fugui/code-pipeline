@@ -471,11 +471,23 @@ export interface ComplianceRemediationLog {
   operator_id: number
   operator_name: string
   status: 'running' | 'success' | 'partial_failed' | 'failed'
+  // 实际执行 CodeHub 调用所用身份：user:<id>(cache|refreshed) 或 service(fallback:...)
+  exec_identity?: string
   selected_keys: string[]
   item_results: RemediationItemResult[]
   report_id_after?: number | null
   created_at: string
   finished_at?: string | null
+}
+
+// CodeHub OAuth 用户授权状态
+export interface CodeHubOAuthStatus {
+  enabled: boolean
+  authorized: boolean
+  status?: string
+  expires_at?: string
+  last_refreshed_at?: string
+  last_refresh_error?: string
 }
 
 // 修复或回滚执行返回

@@ -22,6 +22,7 @@ type Repos struct {
 	Compliance        ComplianceRepository
 	Committers        CommitterRepository
 	MrExec            MrExecutionRepository
+	OauthTokens       OAuthTokenRepository
 }
 
 // TxManager 提供跨多个仓储的原子数据库事务边界
@@ -49,6 +50,7 @@ func NewStore(db *gorm.DB) *Store {
 			Compliance:        NewGormComplianceRepository(db),
 			Committers:        NewGormCommitterRepository(db),
 			MrExec:            NewGormMrExecutionRepository(db),
+			OauthTokens:       NewGormOAuthTokenRepository(db),
 		},
 		db: db,
 	}

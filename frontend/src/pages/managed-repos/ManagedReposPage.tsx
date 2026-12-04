@@ -89,6 +89,20 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
     navigateModule(location.pathname + location.search, { replace: true, state: null })
   }, [location.state, location.pathname, location.search, data.groups.length, data.archTree, navigateModule])
 
+  useEffect(() => {
+    const params = new URLSearchParams(location.search)
+    const oauthResult = params.get('codehub_oauth')
+    if (!oauthResult) return
+    if (oauthResult === 'success') {
+      showToast('success', 'CodeHub 本人身份授权成功，后续合规修复将使用本人账号执行')
+    } else if (oauthResult === 'error') {
+      showToast('error', 'CodeHub 身份授权未完成或已失败，请重试')
+    }
+    params.delete('codehub_oauth')
+    const nextSearch = params.toString()
+    navigateModule(`${location.pathname}${nextSearch ? `?${nextSearch}` : ''}`, { replace: true })
+  }, [location.pathname, location.search, navigateModule, showToast])
+
   const handleNavigateBenchRepo = useCallback(
     (benchRepoId: number) => {
       navigateHost(`/admin/teams/repositories?repo_id=${benchRepoId}`)
@@ -541,9 +555,13 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         executionResult={actions.remediationResult}
         isLoadingPlan={actions.isLoadingRemediationPlan}
         isApplying={actions.isApplyingRemediation}
+        oauthStatus={actions.oauthStatus}
+        isRevokingIdentity={actions.isRevokingOAuth}
         onClose={actions.handleCloseRemediationModal}
         onRefreshPlan={actions.handleOpenRemediationModal}
         onApply={actions.handleApplyRemediation}
+        onAuthorizeIdentity={actions.handleAuthorizeCodeHubOAuth}
+        onRevokeIdentity={actions.handleRevokeCodeHubOAuth}
         onOpenEditDrawer={(repo) => {
           actions.handleCloseRemediationModal()
           actions.openEditDrawer(repo)

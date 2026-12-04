@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -384,5 +385,76 @@ func TestBenchSyncClient_SyncUserDepartmentsInBench(t *testing.T) {
 	}
 	if atomic.LoadInt32(&disabledCalls) != 1 {
 		t.Fatalf("expected 1 batch call before early stop, got %d", atomic.LoadInt32(&disabledCalls))
+	}
+}
+
+type mockBenchSyncStore struct {
+	repos      []models.ManagedRepository
+	groupPaths map[uint]string
+}
+
+func (m *mockBenchSyncStore) LoadManagedReposByIDs(ids []uint) ([]models.ManagedRepository, error) {
+	return m.repos, nil
+}
+func (m *mockBenchSyncStore) FindGroupFullPaths(groupIDs []uint) (map[uint]string, error) {
+	return m.groupPaths, nil
+}
+func (m *mockBenchSyncStore) MarkReposSyncFailed(repoIDs []uint, errMsg string) {}
+func (m *mockBenchSyncStore) WritebackSyncResults(results []BenchSyncResult)    {}
+
+func TestBenchSyncClient_SyncManagedRepoWithArchToBench_CloneToken(t *testing.T) {
+	var seenCloneToken string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Items []BenchSyncItem `json:"items"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if len(body.Items) == 1 {
+			seenCloneToken = body.Items[0].CloneToken
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(BenchSyncResponse{
+			Results: []BenchSyncResult{{ProjectID: "101", BenchRepoID: 901, Action: "created"}},
+		})
+	}))
+	defer srv.Close()
+
+	store := &mockBenchSyncStore{
+		repos:      []models.ManagedRepository{{ID: 101, Name: "r1", ManagedGroupID: 1}},
+		groupPaths: map[uint]string{1: "org/app"},
+	}
+	client := NewBenchSyncClient(models.BenchSyncConfig{BaseURL: srv.URL}, models.AuthConfig{JWTSecret: "secret-1"}, store, srv.Client())
+
+	// 1. 正常换发 clone_token
+	client.SetCloneTokenIssuer(func(_ context.Context, userID uint, projectID string) (string, error) {
+		if userID != 42 || projectID != "101" {
+			t.Fatalf("unexpected issuer args: user=%d project=%s", userID, projectID)
+		}
+		return "ci-clone-tok-xyz", nil
+	})
+	if _, err := client.SyncManagedRepoWithArchToBench(context.Background(), 101, nil, 42); err != nil {
+		t.Fatalf("SyncManagedRepoWithArchToBench: %v", err)
+	}
+	if seenCloneToken != "ci-clone-tok-xyz" {
+		t.Fatalf("expected clone_token='ci-clone-tok-xyz', got %q", seenCloneToken)
+	}
+
+	// 2. actorUserID=0 或 issuer 失败均优雅降级为空 clone_token，不阻断同步
+	seenCloneToken = "stale"
+	if _, err := client.SyncManagedRepoWithArchToBench(context.Background(), 101, nil, 0); err != nil {
+		t.Fatalf("actorUserID=0 call failed: %v", err)
+	}
+	if seenCloneToken != "" {
+		t.Fatalf("expected empty clone_token for actorUserID=0, got %q", seenCloneToken)
+	}
+
+	client.SetCloneTokenIssuer(func(_ context.Context, _ uint, _ string) (string, error) {
+		return "", errors.New("ci_tokens 500")
+	})
+	if _, err := client.SyncManagedRepoWithArchToBench(context.Background(), 101, nil, 42); err != nil {
+		t.Fatalf("issuer error should not block sync: %v", err)
+	}
+	if seenCloneToken != "" {
+		t.Fatalf("expected empty clone_token when issuer fails, got %q", seenCloneToken)
 	}
 }

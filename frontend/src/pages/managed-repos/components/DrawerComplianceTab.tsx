@@ -172,6 +172,18 @@ export const DrawerComplianceTab: React.FC<DrawerComplianceTabProps> = ({
                         <span>关联 #{logItem.rollback_from_id}</span>
                       )}
                       <span>操作人：{logItem.operator_name || `ID:${logItem.operator_id}`}</span>
+                      {logItem.exec_identity && (
+                        <span
+                          className={`code-badge ${
+                            logItem.exec_identity.startsWith('user:')
+                              ? 'code-badge--success'
+                              : 'code-badge--muted'
+                          }`}
+                          title="实际调用 CodeHub 的身份：user=操作人本人 OAuth 凭证，service=平台服务账号回落"
+                        >
+                          身份：{logItem.exec_identity}
+                        </span>
+                      )}
                       <span>
                         {logItem.created_at
                           ? new Date(logItem.created_at).toLocaleString('zh-CN', { hour12: false })

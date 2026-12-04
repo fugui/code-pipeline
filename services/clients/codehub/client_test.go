@@ -1519,3 +1519,107 @@ func TestHTTPClient_WebhookHeadersMerge(t *testing.T) {
 		t.Fatalf("buildHeaders must not mutate caller map: %#v", uiHeaders)
 	}
 }
+
+// TestHTTPClient_WithExtraHeaders 验证身份客户端包装：Bearer 覆盖/空白值删除默认头/原实例不受影响/限流器共享。
+func TestHTTPClient_WithExtraHeaders(t *testing.T) {
+	t.Parallel()
+
+	var mu sync.Mutex
+	var seenAuth, seenPrivateToken, seenAppCode []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		seenAuth = append(seenAuth, r.Header.Get("Authorization"))
+		seenPrivateToken = append(seenPrivateToken, r.Header.Get("private-token"))
+		seenAppCode = append(seenAppCode, r.Header.Get("X-Apig-AppCode"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":101,"visibility":"private","security":"open_source","request_access_enabled":true,"disable_self_approval":false}`))
+	}))
+	defer server.Close()
+
+	cfg := models.CodeHubConfig{
+		BaseURL:                server.URL + "/api/v4",
+		UpdateRepoSettingsBody: `{"disable_merge_by_self":true}`,
+		Headers: map[string]string{
+			"X-Apig-AppCode": "appcode-secret",
+			"private-token":  "svc-token-001",
+		},
+	}
+	client := NewHTTPClient(cfg, server.Client())
+
+	// 限流器共享：先注入再包装
+	limiter := utils.NewRateLimiterPerMinute(60, 1)
+	client.SetRateLimiter(limiter)
+
+	// 模拟用户身份：Bearer 覆盖 + 移除服务 private-token（保留 X-Apig-AppCode）
+	userClient := client.WithExtraHeaders(map[string]string{
+		"Authorization": "Bearer user-token-999",
+		"private-token": "",
+	})
+
+	if err := userClient.UpdateRepoSettings(context.Background(), "101", nil); err != nil {
+		t.Fatalf("user client call: %v", err)
+	}
+	mu.Lock()
+	if len(seenAuth) != 1 || seenAuth[0] != "Bearer user-token-999" {
+		t.Fatalf("expected user Bearer header, got %v", seenAuth)
+	}
+	if len(seenPrivateToken) != 1 || seenPrivateToken[0] != "" {
+		t.Fatalf("expected private-token removed, got %q", seenPrivateToken)
+	}
+	if len(seenAppCode) != 1 || seenAppCode[0] != "appcode-secret" {
+		t.Fatalf("expected X-Apig-AppCode preserved, got %v", seenAppCode)
+	}
+	mu.Unlock()
+
+	// 原实例（服务身份）不受影响
+	if err := client.UpdateRepoSettings(context.Background(), "101", nil); err != nil {
+		t.Fatalf("service client call: %v", err)
+	}
+	mu.Lock()
+	last := len(seenAuth) - 1
+	if seenAuth[last] != "" || seenPrivateToken[last] != "svc-token-001" {
+		t.Fatalf("original client headers changed: auth=%q private-token=%q", seenAuth[last], seenPrivateToken[last])
+	}
+	mu.Unlock()
+
+	// 限流器共享验证
+	if got := userClient.(*HTTPClient).RateLimiter(); got != limiter {
+		t.Fatal("expected wrapped client to share the rate limiter")
+	}
+
+	// 空 extra 返回原实例
+	if got := client.WithExtraHeaders(nil); got != client {
+		t.Fatal("expected same instance for empty extra headers")
+	}
+
+	// 大小写不敏感删除默认头 + WithBaseURL 独立覆盖
+	altServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Private-Token") != "" {
+			t.Errorf("expected Private-Token removed case-insensitively, got %q", r.Header.Get("Private-Token"))
+		}
+		if r.Header.Get("Authorization") != "Bearer user-alt" {
+			t.Errorf("expected Bearer user-alt, got %q", r.Header.Get("Authorization"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":101,"visibility":"private","security":"open_source"}`))
+	}))
+	defer altServer.Close()
+
+	altClient := client.WithExtraHeaders(map[string]string{
+		"Authorization": "Bearer user-alt",
+		"PRIVATE-TOKEN": "",
+	}).(*HTTPClient).WithBaseURL(altServer.URL + "/api/v4")
+	if _, err := altClient.GetRemoteRepoDetail(context.Background(), "101"); err != nil {
+		t.Fatalf("altClient call failed: %v", err)
+	}
+	if got := client.WithBaseURL(""); got != client {
+		t.Fatal("expected WithBaseURL empty to return same instance")
+	}
+	if got := client.WithBaseURL(cfg.BaseURL); got != client {
+		t.Fatal("expected WithBaseURL same URL to return same instance")
+	}
+	if altClient.(*HTTPClient).RateLimiter() != limiter {
+		t.Fatal("expected WithBaseURL client to share rate limiter")
+	}
+}

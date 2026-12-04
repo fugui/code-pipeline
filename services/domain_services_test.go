@@ -54,7 +54,7 @@ func (f *failingBenchClient) SyncManagedReposToBench(_ context.Context, _ []mode
 	return nil, errors.New("bench downstream timeout")
 }
 
-func (f *failingBenchClient) SyncManagedRepoWithArchToBench(_ context.Context, _ uint, _ *BenchArchBindingInput) (*BenchSyncResult, error) {
+func (f *failingBenchClient) SyncManagedRepoWithArchToBench(_ context.Context, _ uint, _ *BenchArchBindingInput, _ uint) (*BenchSyncResult, error) {
 	f.calls++
 	return nil, errors.New("bench downstream timeout")
 }

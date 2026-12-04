@@ -183,3 +183,22 @@ compliance:
   snapshot_retention_days: 90                                          # 合规报告按日历史快照保留天数
   scheduler_enabled: false                                             # 是否启用每日定时分支与合规巡检调度器
   schedule_time: "02:00"                                               # 每日定时巡检触发时间 (HH:MM)
+
+# ── CodeHub OAuth 用户身份授权（授权码模式；灰度开关，默认关闭走服务 token）──
+# 启用前需在 CodeHub「个人设置 → 应用」注册应用（勾选 api 读写权限，有效期 90 天），
+# redirect_url 必须与注册值逐字一致：http://<平台地址>/api/codehub/oauth/callback
+codehub_oauth:
+  enabled: false                                  # 总开关；false 时全部 CodeHub 调用沿用 codehub.headers 服务 token
+  client_id: ""                                   # 应用注册后的 Application ID
+  client_secret: ""                               # 应用密钥，仅服务端保存，严禁出参/入库
+  authorize_url: "https://codehub.example.com/oauth/authorize"          # 浏览器可达的 CodeHub web 域授权端点
+  token_url: "https://codehub.example.com"        # token 端点基地址，实际请求 {token_url}/oauth/token
+  redirect_url: "http://127.0.0.1:8082/api/codehub/oauth/callback"      # 回调地址，必须与应用注册值逐字一致
+  enc_key: ""                                     # 凭证 AES-256-GCM 加密密钥（生成：openssl rand -base64 32）
+  refresh_before: 168h                            # access_token 过期前多久触发主动刷新（默认 7 天）
+  ci_token_ttl: 30m                               # bench 克隆用 CI token 期望有效期（平台上限 30 分钟）
+  user_api_base_url: ""                           # 可选：用户身份调用的 API 基地址；空=与 codehub.base_url 相同
+  enc_str: ""                                     # CI token 换发所需（需在安全认证中心注册获取）
+  keep_service_token_with_bearer: false           # V1 灰度验证项：true=Bearer 与 private-token 并存；false=移除服务 token
+  # token_headers:                                # 可选：oauth/token 与 ci_tokens 请求的额外网关头（如 APIG 通道）
+  #   X-Apig-AppCode: ""

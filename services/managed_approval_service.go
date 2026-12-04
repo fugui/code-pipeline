@@ -895,7 +895,7 @@ func (s *ManagedApprovalService) Approve(ctx context.Context, id uint, approverI
 			approval.ProvisionStatus = "partial_failed"
 			approval.ProvisionError = "CodeBench 同步客户端未初始化"
 		} else {
-			syncRes, syncErr := s.benchClient.SyncManagedRepoWithArchToBench(ctx, newRepo.ID, benchBinding)
+			syncRes, syncErr := s.benchClient.SyncManagedRepoWithArchToBench(ctx, newRepo.ID, benchBinding, approverID)
 			if syncErr != nil {
 				log.Printf("[ApproveManagedApproval] Warning: repo %d approved but failed pushing/binding to CodeBench: %v", newRepo.ID, syncErr)
 				approval.ProvisionStatus = "partial_failed"
@@ -1043,7 +1043,7 @@ func (s *ManagedApprovalService) RetryProvision(ctx context.Context, id uint, op
 		return nil, nil, NewServiceError(http.StatusServiceUnavailable, "CodeBench 同步客户端未初始化")
 	}
 
-	syncRes, syncErr := s.benchClient.SyncManagedRepoWithArchToBench(ctx, *approval.RepoID, benchBinding)
+	syncRes, syncErr := s.benchClient.SyncManagedRepoWithArchToBench(ctx, *approval.RepoID, benchBinding, operatorID)
 	if syncErr != nil {
 		if updErr := s.approvalRepo.UpdateFields(ctx, approval.ID, map[string]interface{}{
 			"provision_status": "partial_failed",

@@ -63,6 +63,7 @@ func main() {
 	// 启动后台嵌套组同步队列与合规调度器（支持优雅停机）
 	svcContainer.GroupSyncQueue.Start(context.Background())
 	svcContainer.ComplianceScheduler.Start(context.Background())
+	svcContainer.OAuthTokenManager.StartBackground(context.Background())
 
 	appHandlers := handlers.New(svcContainer, &models.AppConfig, database.DB)
 
@@ -79,6 +80,7 @@ func main() {
 			commonAudit.Middleware("pipeline"),
 		},
 		OnShutdown: func(ctx context.Context) {
+			svcContainer.OAuthTokenManager.Stop()
 			svcContainer.ComplianceScheduler.Stop()
 			svcContainer.ComplianceScheduler.Wait()
 			svcContainer.GroupSyncQueue.Stop()

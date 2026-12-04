@@ -158,6 +158,7 @@ type ComplianceRemediationLog struct {
 	OperatorID          uint           `gorm:"not null;default:0" json:"operator_id"`
 	OperatorName        string         `gorm:"size:100;not null;default:''" json:"operator_name"`
 	Status              string         `gorm:"size:20;not null;default:'running'" json:"status"` // running | success | partial_failed | failed
+	ExecIdentity        string         `gorm:"size:64;not null;default:''" json:"exec_identity"` // CodeHub 调用身份：user:<id>(source) 或 service [fallback 原因]
 	SelectedKeys        datatypes.JSON `gorm:"type:jsonb" json:"selected_keys"`
 	BeforeSnapshot      datatypes.JSON `gorm:"type:jsonb" json:"before_snapshot"`
 	AfterSnapshot       datatypes.JSON `gorm:"type:jsonb" json:"after_snapshot"`

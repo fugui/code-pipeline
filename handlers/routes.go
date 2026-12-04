@@ -29,6 +29,9 @@ func RegisterRoutes(r *gin.Engine, h *Handlers) {
 		api.GET("/merge-gate/verify", h.MergeGateVerify)
 		api.GET("/merge-gate/projects/:project_id/merge_requests/:mr_iid/username/:username", h.CheckMergeGate)
 
+		// CodeHub OAuth 用户授权回调 (免密路由，安全性由一次性 state 票据保障)
+		api.GET("/codehub/oauth/callback", h.CodeHubOAuthCallback)
+
 		// 受保护路由 (全员登录可访问)
 		api.Use(commonAuth.AuthMiddleware(commonAuth.AuthConfig{
 			JWTSecretGetter: func() string { return h.cfg.Auth.JWTSecret },
@@ -42,6 +45,11 @@ func RegisterRoutes(r *gin.Engine, h *Handlers) {
 			api.PATCH("/password", h.UpdatePassword)
 			api.GET("/system-options", h.GetSystemOptions)
 			api.GET("/users", h.GetUsers)
+
+			// CodeHub OAuth 用户授权（个人级：发起授权/查询状态/解除授权）
+			api.GET("/codehub/oauth/authorize", h.StartCodeHubOAuth)
+			api.GET("/codehub/oauth/status", h.GetCodeHubOAuthStatus)
+			api.DELETE("/codehub/oauth", h.DeleteCodeHubOAuth)
 
 			// Merge Request 实时看护与全览相关接口
 			api.GET("/mr/hook", h.GetMrEvents)

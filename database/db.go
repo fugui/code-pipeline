@@ -35,6 +35,7 @@ func OwnModels() []interface{} {
 		&models.ManagedCommitter{},
 		&models.MergeGateLog{},
 		&models.ApprovalReviewer{},
+		&models.UserOAuthToken{},
 	}
 }
 

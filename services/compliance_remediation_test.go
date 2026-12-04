@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"code-pipeline/models"
 	"code-pipeline/repositories"
 	"code-pipeline/services/clients/codehub"
+	"code-pipeline/utils"
 
 	"gorm.io/gorm"
 )
@@ -628,7 +630,7 @@ func (s *successBenchClient) SyncManagedRepoIDsToBench(_ context.Context, _ []ui
 func (s *successBenchClient) SyncManagedReposToBench(_ context.Context, _ []models.ManagedRepository, _ string) ([]BenchSyncResult, error) {
 	return nil, nil
 }
-func (s *successBenchClient) SyncManagedRepoWithArchToBench(_ context.Context, _ uint, _ *BenchArchBindingInput) (*BenchSyncResult, error) {
+func (s *successBenchClient) SyncManagedRepoWithArchToBench(_ context.Context, _ uint, _ *BenchArchBindingInput, _ uint) (*BenchSyncResult, error) {
 	return &BenchSyncResult{Action: "created", BenchRepoID: 888, BoundArchElementIDs: []uint{1}}, nil
 }
 func (s *successBenchClient) DeactivateManagedRepoProjectIDsInBench(_ context.Context, _ []string, _, _ string) ([]BenchDeactivateResult, error) {
@@ -795,5 +797,282 @@ func TestComplianceRemediation_BatchPlanAndApply(t *testing.T) {
 		if logErr != nil || len(logs) == 0 {
 			t.Fatalf("expected remediation log for repo %d, err=%v, len=%d", rID, logErr, len(logs))
 		}
+	}
+}
+
+func TestComplianceRemediation_OAuthResolveIdentityAndErrorMessages(t *testing.T) {
+	ctx := context.Background()
+
+	var mu sync.Mutex
+	var defaultServerPriv []string
+	var userBaseServerAuth, userBaseServerPriv []string
+
+	defaultSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defaultServerPriv = append(defaultServerPriv, r.Header.Get("private-token"))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":101,"default_branch":"main","visibility":"private","security":"open_source"}`))
+	}))
+	defer defaultSrv.Close()
+
+	userBaseSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		userBaseServerAuth = append(userBaseServerAuth, r.Header.Get("Authorization"))
+		userBaseServerPriv = append(userBaseServerPriv, r.Header.Get("private-token"))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":101,"default_branch":"main","visibility":"private","security":"open_source"}`))
+	}))
+	defer userBaseSrv.Close()
+
+	chClient := codehub.NewHTTPClient(models.CodeHubConfig{
+		BaseURL: defaultSrv.URL,
+		Headers: map[string]string{
+			"private-token": "svc-secret-token",
+		},
+	}, defaultSrv.Client())
+
+	encKey, _ := utils.GenerateAESKeyBase64()
+	oauthRepo := newFakeOAuthTokenRepo()
+	oauthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"user-oauth-at-1","refresh_token":"user-oauth-rt-1","expires_in":7776000}`))
+	}))
+	defer oauthSrv.Close()
+
+	oauthCfg := models.CodeHubOAuthConfig{
+		Enabled:        true,
+		ClientID:       "cid",
+		ClientSecret:   "csec",
+		AuthorizeURL:   "https://codehub.example.com/oauth/authorize",
+		TokenURL:       oauthSrv.URL,
+		RedirectURL:    "http://platform.example.com/api/codehub/oauth/callback",
+		EncKey:         encKey,
+		RefreshBefore:  24 * time.Hour,
+		UserAPIBaseURL: userBaseSrv.URL,
+	}
+	oauthMgr := NewOAuthTokenManager(oauthCfg, oauthRepo, oauthSrv.Client())
+	cfg := &models.Config{CodeHubOAuth: oauthCfg}
+	svc := &ComplianceRemediationService{
+		codehubClient: chClient,
+		cfg:           cfg,
+		oauthMgr:      oauthMgr,
+	}
+
+	// 1. 未授权回落服务身份
+	cSvc, idSvc := svc.resolveIdentity(ctx, 10)
+	if idSvc != "service(fallback:no_token)" {
+		t.Fatalf("expected service fallback identity, got %q", idSvc)
+	}
+	if _, err := cSvc.GetRemoteRepoDetail(ctx, "101"); err != nil {
+		t.Fatalf("service call failed: %v", err)
+	}
+
+	// 2. 授权后走用户 Bearer + user_api_base_url + 默认移除 private-token
+	seedOAuthCredential(t, oauthMgr, 10)
+	cUser, idUser := svc.resolveIdentity(ctx, 10)
+	if idUser != "user:10(cache)" {
+		t.Fatalf("expected user:10(cache), got %q", idUser)
+	}
+	if _, err := cUser.GetRemoteRepoDetail(ctx, "101"); err != nil {
+		t.Fatalf("user call failed: %v", err)
+	}
+	mu.Lock()
+	if len(defaultServerPriv) == 0 || defaultServerPriv[0] != "svc-secret-token" {
+		mu.Unlock()
+		t.Fatalf("expected service server to receive private-token, got %v", defaultServerPriv)
+	}
+	if len(userBaseServerAuth) == 0 || userBaseServerAuth[0] != "Bearer user-oauth-at-1" || userBaseServerPriv[0] != "" {
+		mu.Unlock()
+		t.Fatalf("expected user base server Bearer without private-token, auth=%v priv=%v", userBaseServerAuth, userBaseServerPriv)
+	}
+	mu.Unlock()
+
+	// 3. keep_service_token_with_bearer=true 保留 private-token
+	cfg.CodeHubOAuth.KeepServiceToken = true
+	cKeep, _ := svc.resolveIdentity(ctx, 10)
+	if _, err := cKeep.GetRemoteRepoDetail(ctx, "101"); err != nil {
+		t.Fatalf("keep_service_token call failed: %v", err)
+	}
+	mu.Lock()
+	last := len(userBaseServerPriv) - 1
+	if userBaseServerAuth[last] != "Bearer user-oauth-at-1" || userBaseServerPriv[last] != "svc-secret-token" {
+		mu.Unlock()
+		t.Fatalf("expected both Bearer and private-token when KeepServiceToken=true, auth=%q priv=%q", userBaseServerAuth[last], userBaseServerPriv[last])
+	}
+	mu.Unlock()
+
+	// 4. 用户身份 403/401 错误提示文案
+	msg403 := svc.formatCodeHubErrMsgForIdentity("", idUser, &codehub.CodeHubAPIError{
+		HTTPStatus: http.StatusForbidden,
+		Code:       codehub.ErrCodeNoWritePermission,
+	})
+	if !strings.Contains(msg403, "本人") || !strings.Contains(msg403, "解除授权") {
+		t.Fatalf("expected user-identity 403 message, got %q", msg403)
+	}
+	msg401 := svc.formatCodeHubErrMsgForIdentity("", idUser, &codehub.CodeHubAPIError{
+		HTTPStatus: http.StatusUnauthorized,
+	})
+	if !strings.Contains(msg401, "凭证已失效") || !strings.Contains(msg401, "重新授权") {
+		t.Fatalf("expected user-identity 401 message, got %q", msg401)
+	}
+}
+
+func TestComplianceRemediation_OAuthApplyAndRollbackWithDB(t *testing.T) {
+	db := testdb.SetupIsolatedDB(t, "pipeline_comp_oauth", testutil.PipelineModels()...)
+	if db == nil {
+		t.Fatal("isolated db must not be nil")
+	}
+
+	ctx := context.Background()
+	adminRoles := []string{commonAuth.RolePipelineAdmin}
+
+	var mu sync.Mutex
+	var userBaseServerAuth, userBaseServerPriv []string
+	forceUser403 := false
+
+	defaultSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/projects/101":
+			_, _ = w.Write([]byte(`{"id":101,"default_branch":"main","visibility":"private","security":"open_source","request_access_enabled":true}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/projects/101/merge_requests/setting":
+			_, _ = w.Write([]byte(`{"merge_request_setting":{"disable_merge_by_self":false}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/projects/101/protected_branches":
+			_, _ = w.Write([]byte(`{"total":0,"protected_branches":[]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/projects/101/mr_verify_services":
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer defaultSrv.Close()
+
+	userBaseSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		userBaseServerAuth = append(userBaseServerAuth, r.Header.Get("Authorization"))
+		userBaseServerPriv = append(userBaseServerPriv, r.Header.Get("private-token"))
+		f403 := forceUser403
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPut && r.URL.Path == "/projects/101" && f403 {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error_code":"CH.00401008","message":"no permission"}`))
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/projects/101":
+			_, _ = w.Write([]byte(`{"id":101,"default_branch":"main","visibility":"private","security":"open_source","request_access_enabled":true}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/projects/101/merge_requests/setting":
+			_, _ = w.Write([]byte(`{"merge_request_setting":{"disable_merge_by_self":false}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/projects/101/protected_branches":
+			_, _ = w.Write([]byte(`{"total":0,"protected_branches":[]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/projects/101/mr_verify_services":
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer userBaseSrv.Close()
+
+	chClient := codehub.NewHTTPClient(models.CodeHubConfig{
+		BaseURL: defaultSrv.URL,
+		Headers: map[string]string{
+			"private-token": "svc-secret-token",
+		},
+	}, defaultSrv.Client())
+
+	encKey, _ := utils.GenerateAESKeyBase64()
+	oauthRepo := repositories.NewGormOAuthTokenRepository(db)
+	oauthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"user-oauth-at-1","refresh_token":"user-oauth-rt-1","expires_in":7776000}`))
+	}))
+	defer oauthSrv.Close()
+
+	oauthCfg := models.CodeHubOAuthConfig{
+		Enabled:        true,
+		ClientID:       "cid",
+		ClientSecret:   "csec",
+		AuthorizeURL:   "https://codehub.example.com/oauth/authorize",
+		TokenURL:       oauthSrv.URL,
+		RedirectURL:    "http://platform.example.com/api/codehub/oauth/callback",
+		EncKey:         encKey,
+		RefreshBefore:  24 * time.Hour,
+		UserAPIBaseURL: userBaseSrv.URL,
+	}
+	oauthMgr := NewOAuthTokenManager(oauthCfg, oauthRepo, oauthSrv.Client())
+
+	store := repositories.NewStore(db)
+	r := store.Repos
+
+	cfg := &models.Config{CodeHubOAuth: oauthCfg}
+	compSvc := NewComplianceService(r.Compliance, r.ManagedRepos, r.ManagedGroups, r.Approvals, chClient, r.CodeRepos, r.Pipelines, r.Committers, cfg)
+	compSvc.EnsureDefaultBaseline(ctx)
+	remSvc := NewComplianceRemediationService(compSvc, r.Compliance, r.ManagedRepos, chClient, r.CodeRepos, r.Pipelines, r.Committers, cfg)
+	remSvc.SetOAuthTokenManager(oauthMgr)
+
+	repo := &models.ManagedRepository{
+		ID:            101,
+		Name:          "oauth-repo",
+		OwnerID:       10,
+		DefaultBranch: "main",
+		IsActive:      true,
+	}
+	if err := db.Create(repo).Error; err != nil {
+		t.Fatalf("create repo: %v", err)
+	}
+
+	// 未授权 Apply → service(fallback:no_token)
+	respFallback, err := remSvc.Apply(ctx, 101, 10, "dev", adminRoles, ApplyRemediationRequest{
+		CheckKeys: []string{"non_open_source_required"},
+	})
+	if err != nil {
+		t.Fatalf("fallback Apply failed: %v", err)
+	}
+	if respFallback.Log.ExecIdentity != "service(fallback:no_token)" {
+		t.Fatalf("expected fallback exec_identity, got %q", respFallback.Log.ExecIdentity)
+	}
+
+	// 授权后 Apply & Rollback → user:10(cache) + user_api_base_url + 无 private-token
+	seedOAuthCredential(t, oauthMgr, 10)
+	respUser, err := remSvc.Apply(ctx, 101, 10, "dev", adminRoles, ApplyRemediationRequest{
+		CheckKeys: []string{"non_open_source_required"},
+	})
+	if err != nil {
+		t.Fatalf("user Apply failed: %v", err)
+	}
+	if respUser.Log.ExecIdentity != "user:10(cache)" {
+		t.Fatalf("expected user:10(cache), got %q", respUser.Log.ExecIdentity)
+	}
+
+	rbResp, err := remSvc.Rollback(ctx, 101, respUser.Log.ID, 10, "dev", adminRoles)
+	if err != nil {
+		t.Fatalf("user Rollback failed: %v", err)
+	}
+	if rbResp.Log.ExecIdentity != "user:10(cache)" {
+		t.Fatalf("expected rollback exec_identity user:10(cache), got %q", rbResp.Log.ExecIdentity)
+	}
+
+	mu.Lock()
+	if len(userBaseServerAuth) == 0 || userBaseServerAuth[0] != "Bearer user-oauth-at-1" || userBaseServerPriv[0] != "" {
+		mu.Unlock()
+		t.Fatalf("expected user server Bearer without private-token, auth=%v priv=%v", userBaseServerAuth, userBaseServerPriv)
+	}
+	forceUser403 = true
+	mu.Unlock()
+
+	// 用户身份 403 → item error_reason 指引本人权限
+	resp403, err := remSvc.Apply(ctx, 101, 10, "dev", adminRoles, ApplyRemediationRequest{
+		CheckKeys: []string{"non_open_source_required"},
+	})
+	if err != nil {
+		t.Fatalf("403 Apply returned unexpected err: %v", err)
+	}
+	var results []models.RemediationItemResult
+	_ = json.Unmarshal(resp403.Log.ItemResults, &results)
+	if len(results) != 1 || !strings.Contains(results[0].ErrorReason, "本人") {
+		t.Fatalf("expected user-specific 403 reason, got %+v", results)
 	}
 }

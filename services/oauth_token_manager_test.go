@@ -1,0 +1,605 @@
+package services
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"code-pipeline/models"
+	"code-pipeline/repositories"
+	"code-pipeline/utils"
+)
+
+// fakeOAuthTokenRepo 内存版 OAuth 凭证仓储
+type fakeOAuthTokenRepo struct {
+	mu             sync.Mutex
+	recs           map[uint]*models.UserOAuthToken
+	notFoundOnList bool
+}
+
+func newFakeOAuthTokenRepo() *fakeOAuthTokenRepo {
+	return &fakeOAuthTokenRepo{recs: make(map[uint]*models.UserOAuthToken)}
+}
+
+func (f *fakeOAuthTokenRepo) FindByUser(_ context.Context, userID uint, _ string) (*models.UserOAuthToken, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	rec, ok := f.recs[userID]
+	if !ok {
+		return nil, repositories.ErrNotFound
+	}
+	cp := *rec
+	return &cp, nil
+}
+
+func (f *fakeOAuthTokenRepo) Upsert(_ context.Context, token *models.UserOAuthToken) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if existing, ok := f.recs[token.UserID]; ok {
+		token.ID = existing.ID
+	}
+	f.recs[token.UserID] = token
+	return nil
+}
+
+func (f *fakeOAuthTokenRepo) UpdateRefreshed(_ context.Context, id uint, accessEnc, refreshEnc string, expiresAt, refreshedAt time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, rec := range f.recs {
+		if rec.ID == id {
+			rec.AccessTokenEnc = accessEnc
+			rec.RefreshTokenEnc = refreshEnc
+			rec.ExpiresAt = expiresAt
+			rec.Status = models.OAuthTokenStatusActive
+			rec.LastRefreshedAt = &refreshedAt
+			rec.LastRefreshError = ""
+			return nil
+		}
+	}
+	return repositories.ErrNotFound
+}
+
+func (f *fakeOAuthTokenRepo) UpdateStatus(_ context.Context, id uint, status, lastErr string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, rec := range f.recs {
+		if rec.ID == id {
+			rec.Status = status
+			rec.LastRefreshError = lastErr
+			return nil
+		}
+	}
+	return repositories.ErrNotFound
+}
+
+func (f *fakeOAuthTokenRepo) Delete(_ context.Context, userID uint, _ string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.recs, userID)
+	return nil
+}
+
+func (f *fakeOAuthTokenRepo) ListExpiring(_ context.Context, before time.Time) ([]models.UserOAuthToken, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.notFoundOnList {
+		return nil, errors.New("db down")
+	}
+	var out []models.UserOAuthToken
+	for _, rec := range f.recs {
+		if rec.Status == models.OAuthTokenStatusActive && rec.ExpiresAt.Before(before) {
+			out = append(out, *rec)
+		}
+	}
+	return out, nil
+}
+
+func newTestOAuthConfig(tokenServerURL string) models.CodeHubOAuthConfig {
+	return models.CodeHubOAuthConfig{
+		Enabled:        true,
+		ClientID:       "client-id-1",
+		ClientSecret:   "client-secret-1",
+		AuthorizeURL:   "https://codehub.example.com/oauth/authorize",
+		TokenURL:       tokenServerURL,
+		RedirectURL:    "http://platform.example.com/api/codehub/oauth/callback",
+		EncKey:         sharedTestKey(),
+		RefreshBefore:  24 * time.Hour,
+		CITokenTTL:     30 * time.Minute,
+		UserAPIBaseURL: tokenServerURL,
+	}
+}
+
+// sharedTestKey 全测试共享一把密钥，保证跨管理器/重建后密文仍可解密
+var (
+	testKeyOnce sync.Once
+	testKeyVal  string
+)
+
+func sharedTestKey() string {
+	testKeyOnce.Do(func() {
+		key, err := utils.GenerateAESKeyBase64()
+		if err != nil {
+			panic(err)
+		}
+		testKeyVal = key
+	})
+	return testKeyVal
+}
+
+// newTestOAuthManager 构造带假 CodeHub token 服务的管理器，返回管理器与请求计数
+func newTestOAuthManager(t *testing.T, handler http.HandlerFunc) (*OAuthTokenManager, *fakeOAuthTokenRepo, *int64) {
+	t.Helper()
+	repo := newFakeOAuthTokenRepo()
+	var hits int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt64(&hits, 1)
+		handler(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	mgr := NewOAuthTokenManager(newTestOAuthConfig(srv.URL), repo, srv.Client())
+	return mgr, repo, &hits
+}
+
+// seedOAuthCredential 用假 token 服务为 userID 落一条初始凭证
+func seedOAuthCredential(t *testing.T, mgr *OAuthTokenManager, userID uint) {
+	t.Helper()
+	redirect, err := mgr.BuildAuthorizeURL(context.Background(), userID)
+	if err != nil {
+		t.Fatalf("BuildAuthorizeURL: %v", err)
+	}
+	state := redirect[strings.Index(redirect, "state=")+len("state="):]
+	if _, err := mgr.ExchangeCallback(context.Background(), "any-code", state); err != nil {
+		t.Fatalf("ExchangeCallback: %v", err)
+	}
+}
+
+func TestOAuthTokenManager_BuildAuthorizeURLAndStateOneShot(t *testing.T) {
+	mgr, _, _ := newTestOAuthManager(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"at-1","refresh_token":"rt-1","expires_in":7200}`))
+	})
+
+	redirect, err := mgr.BuildAuthorizeURL(context.Background(), 42)
+	if err != nil {
+		t.Fatalf("BuildAuthorizeURL: %v", err)
+	}
+	if !strings.Contains(redirect, "client_id=client-id-1") ||
+		!strings.Contains(redirect, "response_type=code") ||
+		!strings.Contains(redirect, "state=") ||
+		!strings.Contains(redirect, "redirect_uri=") {
+		t.Fatalf("unexpected redirect url: %s", redirect)
+	}
+
+	// 提取 state
+	idx := strings.Index(redirect, "state=")
+	state := redirect[idx+len("state="):]
+
+	// state 只能消费一次
+	userID, err := mgr.ExchangeCallback(context.Background(), "the-code", state)
+	if err != nil {
+		t.Fatalf("first ExchangeCallback: %v", err)
+	}
+	if userID != 42 {
+		t.Fatalf("expected user 42, got %d", userID)
+	}
+	if _, err := mgr.ExchangeCallback(context.Background(), "the-code", state); err == nil {
+		t.Fatal("expected second use of same state to fail")
+	}
+	if _, err := mgr.ExchangeCallback(context.Background(), "the-code", "bogus-state"); err == nil {
+		t.Fatal("expected invalid state to fail")
+	}
+}
+
+func TestOAuthTokenManager_ExchangeFlatAndWrappedResponse(t *testing.T) {
+	cases := []struct {
+		name    string
+		payload string
+	}{
+		{"flat", `{"access_token":"at-1","refresh_token":"rt-1","token_type":"Bearer","expires_in":7776000}`},
+		{"wrapped", `{"status":"ok","result":{"access_token":"at-1","refresh_token":"rt-1","expires_in":7776000}}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr, repo, _ := newTestOAuthManager(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/oauth/token" {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+					t.Errorf("expected json content type, got %s", ct)
+				}
+				var reqBody map[string]interface{}
+				_ = json.NewDecoder(r.Body).Decode(&reqBody)
+				if reqBody["grant_type"] != "authorization_code" {
+					t.Errorf("expected json body with grant_type, got %v", reqBody)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.payload))
+			})
+			redirect, _ := mgr.BuildAuthorizeURL(context.Background(), 7)
+			state := redirect[strings.Index(redirect, "state=")+len("state="):]
+			if _, err := mgr.ExchangeCallback(context.Background(), "code", state); err != nil {
+				t.Fatalf("ExchangeCallback: %v", err)
+			}
+
+			// 落库为密文且可解密
+			rec, err := repo.FindByUser(context.Background(), 7, OAuthProvider)
+			if err != nil {
+				t.Fatalf("FindByUser: %v", err)
+			}
+			if rec.AccessTokenEnc == "at-1" || strings.Contains(rec.AccessTokenEnc, "at-1") {
+				t.Fatal("access token must be stored encrypted")
+			}
+			plain, err := utils.DecryptAESGCM(rec.AccessTokenEnc, mgr.cfg.EncKey)
+			if err != nil || plain != "at-1" {
+				t.Fatalf("decrypt round trip failed: %v %q", err, plain)
+			}
+			if rec.ExpiresAt.Before(time.Now().Add(80 * 24 * time.Hour)) {
+				t.Fatalf("expected ~90d expiry from expires_in, got %v", rec.ExpiresAt)
+			}
+		})
+	}
+}
+
+func TestOAuthTokenManager_ResolveThreeStates(t *testing.T) {
+	mgr, repo, hits := newTestOAuthManager(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"at-new","refresh_token":"rt-new","expires_in":7776000}`))
+	})
+	ctx := context.Background()
+
+	// 1) 未授权 → ErrOAuthUnavailable
+	if _, _, err := mgr.ResolveAccessToken(ctx, 1); !errors.Is(err, ErrOAuthUnavailable) {
+		t.Fatalf("expected ErrOAuthUnavailable, got %v", err)
+	}
+
+	// 授权
+	seedOAuthCredential(t, mgr, 1)
+
+	// 2) 未进刷新窗口 → cache
+	tok, source, err := mgr.ResolveAccessToken(ctx, 1)
+	if err != nil || source != "cache" || tok != "at-new" {
+		t.Fatalf("expected cache hit, got tok=%q source=%q err=%v", tok, source, err)
+	}
+
+	// 3) 进入刷新窗口 → refreshed（access_token 距过期 < refresh_before）
+	repo.mu.Lock()
+	repo.recs[1].ExpiresAt = time.Now().Add(2 * time.Hour) // < refresh_before(24h)
+	repo.mu.Unlock()
+
+	tok, source, err = mgr.ResolveAccessToken(ctx, 1)
+	if err != nil || source != "refreshed" || tok != "at-new" {
+		t.Fatalf("expected refreshed, got tok=%q source=%q err=%v", tok, source, err)
+	}
+	if *hits < 1 {
+		t.Fatal("expected token endpoint to be called for refresh")
+	}
+
+	// 4) 状态非 active → 不可用
+	repo.mu.Lock()
+	repo.recs[1].Status = models.OAuthTokenStatusRevoked
+	repo.mu.Unlock()
+	if _, _, err := mgr.ResolveAccessToken(ctx, 1); !errors.Is(err, ErrOAuthUnavailable) {
+		t.Fatalf("expected ErrOAuthUnavailable for revoked, got %v", err)
+	}
+}
+
+func TestOAuthTokenManager_RefreshFailureMarksInvalidAfterThree(t *testing.T) {
+	ctx := context.Background()
+
+	// 先用成功服务器落一条凭证
+	mgrOK, repoOK, _ := newTestOAuthManager(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"at-x","refresh_token":"rt-x","expires_in":7200}`))
+	})
+	seedOAuthCredential(t, mgrOK, 5)
+
+	// 换成持续失败的服务器（共享 repo，重建管理器）
+	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"server error"}`))
+	}))
+	defer failSrv.Close()
+	mgrFail := NewOAuthTokenManager(newTestOAuthConfig(failSrv.URL), repoOK, failSrv.Client())
+
+	// 连续失败 3 次 → invalid
+	for i := 0; i < 3; i++ {
+		if _, _, err := mgrFail.ResolveAccessToken(ctx, 5); err == nil {
+			t.Fatalf("iteration %d: expected error", i)
+		}
+	}
+	rec, err := repoOK.FindByUser(ctx, 5, OAuthProvider)
+	if err != nil {
+		t.Fatalf("FindByUser: %v", err)
+	}
+	if rec.Status != models.OAuthTokenStatusInvalid {
+		t.Fatalf("expected status invalid after 3 failures, got %q", rec.Status)
+	}
+}
+
+func TestOAuthTokenManager_SingleflightConcurrentRefresh(t *testing.T) {
+	var calls int64
+	release := make(chan struct{})
+	repoShared := newFakeOAuthTokenRepo()
+
+	// 共享 repo：先用成功服务器落凭证
+	mgrSeed, _, _ := newTestOAuthManager(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"at-seed","refresh_token":"rt-seed","expires_in":7200}`))
+	})
+	// 用共享 repo 的管理器落库
+	mgrSeedShared := NewOAuthTokenManager(newTestOAuthConfig(mgrSeed.cfg.TokenURL), repoShared, mgrSeed.httpClient)
+	seedOAuthCredential(t, mgrSeedShared, 9)
+
+	// 阻塞式刷新服务器
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt64(&calls, 1)
+		<-release // 阻塞第一个请求，制造并发窗口
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"at-conc","refresh_token":"rt-conc","expires_in":7200}`))
+	}))
+	defer srv.Close()
+	mgr := NewOAuthTokenManager(newTestOAuthConfig(srv.URL), repoShared, srv.Client())
+
+	ctx := context.Background()
+	// 把到期时间调进刷新窗口
+	repoShared.mu.Lock()
+	repoShared.recs[9].ExpiresAt = time.Now().Add(time.Hour)
+	repoShared.mu.Unlock()
+
+	var wg sync.WaitGroup
+	errs := make([]error, 5)
+	for i := 0; i < 5; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_, _, errs[idx] = mgr.ResolveAccessToken(ctx, 9)
+		}(i)
+	}
+	time.Sleep(200 * time.Millisecond) // 等并发请求都到达阻塞点
+	close(release)
+	wg.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("goroutine %d: %v", i, err)
+		}
+	}
+	if n := atomic.LoadInt64(&calls); n != 1 {
+		t.Fatalf("expected singleflight to collapse refresh into 1 call, got %d", n)
+	}
+}
+
+func TestOAuthTokenManager_RefreshLoopRefreshesExpiring(t *testing.T) {
+	mgr, repo, _ := newTestOAuthManager(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"at-loop","refresh_token":"rt-loop","expires_in":7776000}`))
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// 授权后把到期时间调进刷新窗口
+	seedOAuthCredential(t, mgr, 11)
+	repo.mu.Lock()
+	repo.recs[11].ExpiresAt = time.Now().Add(time.Hour)
+	repo.mu.Unlock()
+
+	// 直接触发批量刷新（不等待 1h ticker）
+	mgr.refreshExpiring(ctx)
+
+	rec, err := repo.FindByUser(ctx, 11, OAuthProvider)
+	if err != nil {
+		t.Fatalf("FindByUser: %v", err)
+	}
+	plain, err := utils.DecryptAESGCM(rec.AccessTokenEnc, mgr.cfg.EncKey)
+	if err != nil || plain != "at-loop" {
+		t.Fatalf("expected refreshed token persisted, got %q err=%v", plain, err)
+	}
+	if !rec.ExpiresAt.After(time.Now().Add(80 * 24 * time.Hour)) {
+		t.Fatalf("expected expiry reset to ~90d, got %v", rec.ExpiresAt)
+	}
+}
+
+func TestOAuthTokenManager_DisabledManager(t *testing.T) {
+	repo := newFakeOAuthTokenRepo()
+	mgr := NewOAuthTokenManager(models.CodeHubOAuthConfig{Enabled: false}, repo, http.DefaultClient)
+	if mgr.Enabled() {
+		t.Fatal("expected disabled")
+	}
+	if _, _, err := mgr.ResolveAccessToken(context.Background(), 1); !errors.Is(err, ErrOAuthUnavailable) {
+		t.Fatalf("expected ErrOAuthUnavailable, got %v", err)
+	}
+	// nil 安全
+	var nilMgr *OAuthTokenManager
+	nilMgr.StartBackground(context.Background())
+	nilMgr.Stop()
+}
+
+func TestOAuthTokenManager_StatusAndRevoke(t *testing.T) {
+	mgr, _, _ := newTestOAuthManager(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"at-s","refresh_token":"rt-s","expires_in":7200}`))
+	})
+	ctx := context.Background()
+
+	// 未授权
+	st := mgr.Status(ctx, 3)
+	if st.Authorized {
+		t.Fatal("expected not authorized")
+	}
+
+	redirect, _ := mgr.BuildAuthorizeURL(ctx, 3)
+	state := redirect[strings.Index(redirect, "state=")+len("state="):]
+	if _, err := mgr.ExchangeCallback(ctx, "code", state); err != nil {
+		t.Fatalf("ExchangeCallback: %v", err)
+	}
+	st = mgr.Status(ctx, 3)
+	if !st.Authorized || st.Status != models.OAuthTokenStatusActive {
+		t.Fatalf("unexpected status: %+v", st)
+	}
+	// 状态视图绝不能带 token 字段
+	if strings.Contains(fmt.Sprintf("%+v", st), "at-s") {
+		t.Fatal("status view must not contain token")
+	}
+
+	if err := mgr.Revoke(ctx, 3); err != nil {
+		t.Fatalf("Revoke: %v", err)
+	}
+	if st := mgr.Status(ctx, 3); st.Authorized {
+		t.Fatal("expected revoked to clear authorization")
+	}
+}
+
+func TestOAuthTokenManager_LifecycleStopSafety(t *testing.T) {
+	// 1. disabled manager: StartBackground + Stop 不死锁
+	disabled := NewOAuthTokenManager(models.CodeHubOAuthConfig{Enabled: false}, newFakeOAuthTokenRepo(), http.DefaultClient)
+	disabled.StartBackground(context.Background())
+	disabled.Stop()
+	disabled.Stop()
+
+	// 2. enabled manager 未调用 StartBackground 时 Stop 不死锁
+	enabledIdle, _, _ := newTestOAuthManager(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"access_token":"a","refresh_token":"r","expires_in":7200}`))
+	})
+	done := make(chan struct{})
+	go func() {
+		enabledIdle.Stop()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Stop() deadlocked when StartBackground was not called")
+	}
+
+	// 3. enabled manager 多次 StartBackground 与多次 Stop 不 panic 且正常退出
+	enabledActive, _, _ := newTestOAuthManager(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"access_token":"a","refresh_token":"r","expires_in":7200}`))
+	})
+	enabledActive.StartBackground(context.Background())
+	enabledActive.StartBackground(context.Background())
+	enabledActive.Stop()
+	enabledActive.Stop()
+}
+
+func TestOAuthTokenManager_StatusInvalidAndCacheDecryptFailure(t *testing.T) {
+	mgr, repo, _ := newTestOAuthManager(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"at-1","refresh_token":"rt-1","expires_in":7776000}`))
+	})
+	ctx := context.Background()
+	seedOAuthCredential(t, mgr, 8)
+
+	// 破坏密文，触发缓存命中路径的解密失败
+	repo.mu.Lock()
+	repo.recs[8].AccessTokenEnc = "corrupted-ciphertext"
+	repo.mu.Unlock()
+
+	if _, _, err := mgr.ResolveAccessToken(ctx, 8); err == nil {
+		t.Fatal("expected decrypt error")
+	}
+	st := mgr.Status(ctx, 8)
+	if st.Authorized {
+		t.Fatal("expected Authorized=false when token status is invalid")
+	}
+	if st.Status != models.OAuthTokenStatusInvalid {
+		t.Fatalf("expected status=invalid, got %q", st.Status)
+	}
+}
+
+func TestOAuthTokenManager_CreateCIToken(t *testing.T) {
+	cases := []struct {
+		name    string
+		payload string
+	}{
+		{"flat", `{"token":"ci-tok-1","expires_in":1800}`},
+		{"wrapped", `{"status":"ok","result":{"token":"ci-tok-1","expires_in":900}}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotAuth, gotAppCode, gotPath string
+			var gotBody map[string]interface{}
+			mgr, _, _ := newTestOAuthManager(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == "/oauth/token" {
+					_, _ = w.Write([]byte(`{"access_token":"user-at-99","refresh_token":"rt-99","expires_in":7776000}`))
+					return
+				}
+				gotPath = r.URL.Path
+				gotAuth = r.Header.Get("Authorization")
+				gotAppCode = r.Header.Get("X-Apig-AppCode")
+				_ = json.NewDecoder(r.Body).Decode(&gotBody)
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte(tc.payload))
+			})
+			mgr.cfg.EncStr = "enc-str-secret"
+			mgr.cfg.TokenHeaders = map[string]string{"X-Apig-AppCode": "apig-code-1"}
+
+			seedOAuthCredential(t, mgr, 15)
+			tok, exp, err := mgr.CreateCIToken(context.Background(), 15, "101")
+			if err != nil {
+				t.Fatalf("CreateCIToken: %v", err)
+			}
+			if tok != "ci-tok-1" || !exp.After(time.Now()) {
+				t.Fatalf("unexpected ci token result: tok=%q exp=%v", tok, exp)
+			}
+			if gotPath != "/projects/101/ci_tokens" || gotAuth != "Bearer user-at-99" || gotAppCode != "apig-code-1" {
+				t.Fatalf("unexpected request: path=%q auth=%q appcode=%q", gotPath, gotAuth, gotAppCode)
+			}
+			if gotBody["enc_str"] != "enc-str-secret" {
+				t.Fatalf("expected enc_str in payload, got %+v", gotBody)
+			}
+		})
+	}
+
+	// 空 projectID 与缺 enc_str 拦截
+	mgrNoEnc, _, _ := newTestOAuthManager(t, func(w http.ResponseWriter, r *http.Request) {})
+	if _, _, err := mgrNoEnc.CreateCIToken(context.Background(), 1, ""); err == nil {
+		t.Fatal("expected error for empty projectID")
+	}
+	if _, _, err := mgrNoEnc.CreateCIToken(context.Background(), 1, "101"); err == nil || !strings.Contains(err.Error(), "enc_str") {
+		t.Fatalf("expected enc_str error, got %v", err)
+	}
+}
+
+func TestSanitizeReturnToAndReturnToExchange(t *testing.T) {
+	badPaths := []string{
+		"",
+		"https://evil.com/phish",
+		"//evil.com/phish",
+		"/\\evil.com",
+		"relative/path",
+		"/bad\r\nheader",
+		"/" + strings.Repeat("a", 600),
+	}
+	for _, p := range badPaths {
+		if got := sanitizeReturnTo(p); got != "" {
+			t.Fatalf("sanitizeReturnTo(%q) = %q, want empty", p, got)
+		}
+	}
+	if got := sanitizeReturnTo("/pipeline/managed-repos?tab=compliance"); got != "/pipeline/managed-repos?tab=compliance" {
+		t.Fatalf("expected safe relative path preserved, got %q", got)
+	}
+
+	mgr, _, _ := newTestOAuthManager(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"at-r","refresh_token":"rt-r","expires_in":7200}`))
+	})
+	redirect, err := mgr.BuildAuthorizeURLWithReturnTo(context.Background(), 22, "/managed-repos?group=1")
+	if err != nil {
+		t.Fatalf("BuildAuthorizeURLWithReturnTo: %v", err)
+	}
+	state := redirect[strings.Index(redirect, "state=")+len("state="):]
+	uid, rt, err := mgr.ExchangeCallbackWithReturnTo(context.Background(), "code-1", state)
+	if err != nil || uid != 22 || rt != "/managed-repos?group=1" {
+		t.Fatalf("unexpected exchange result: uid=%d rt=%q err=%v", uid, rt, err)
+	}
+}

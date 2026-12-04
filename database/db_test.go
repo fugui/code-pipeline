@@ -4,6 +4,7 @@ import (
 	commonModels "code-common/backend/models"
 	"code-common/backend/testdb"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,6 +14,8 @@ import (
 
 	"code-pipeline/internal/testutil"
 	"code-pipeline/models"
+	"code-pipeline/repositories"
+	"code-pipeline/utils"
 
 	"gorm.io/datatypes"
 )
@@ -45,8 +48,8 @@ func TestOwnModels_ExplicitTableNames(t *testing.T) {
 	}
 
 	own := OwnModels()
-	if len(own) != 20 {
-		t.Fatalf("expected 20 own models, got %d", len(own))
+	if len(own) != 21 {
+		t.Fatalf("expected 21 own models, got %d", len(own))
 	}
 
 	expected := map[reflect.Type]string{
@@ -70,6 +73,7 @@ func TestOwnModels_ExplicitTableNames(t *testing.T) {
 		reflect.TypeOf(&models.ManagedCommitter{}):           "managed_committers",
 		reflect.TypeOf(&models.MergeGateLog{}):               "merge_gate_logs",
 		reflect.TypeOf(&models.ApprovalReviewer{}):           "pipeline_approval_reviewers",
+		reflect.TypeOf(&models.UserOAuthToken{}):             "pipeline_user_oauth_tokens",
 	}
 
 	seen := make(map[string]bool, len(expected))
@@ -355,4 +359,183 @@ func TestLoadConfig_ComplianceAndCodeHubDefaults(t *testing.T) {
 		eff.UpdateRepoSettingsBody != `{"enabled":true}` {
 		t.Fatalf("expected EffectiveCodeHubConfig fallback from PipelineSystem, got %+v", eff)
 	}
+}
+
+func TestGormOAuthTokenRepository_CRUDAndExpiring(t *testing.T) {
+	db := testdb.SetupIsolatedDB(t, "pipeline_oauth_repo", testutil.PipelineModels()...)
+	if db == nil {
+		t.Fatal("isolated test db must not be nil")
+	}
+
+	repo := repositories.NewGormOAuthTokenRepository(db)
+	ctx := t.Context()
+
+	now := time.Now().Truncate(time.Second)
+	rec := &models.UserOAuthToken{
+		UserID:          101,
+		Provider:        models.OAuthProviderCodeHub,
+		AccessTokenEnc:  "enc-a1",
+		RefreshTokenEnc: "enc-r1",
+		TokenType:       "Bearer",
+		ExpiresAt:       now.Add(2 * time.Hour),
+		Status:          models.OAuthTokenStatusActive,
+		LastRefreshedAt: &now,
+	}
+	if err := repo.Upsert(ctx, rec); err != nil {
+		t.Fatalf("Upsert create failed: %v", err)
+	}
+
+	got, err := repo.FindByUser(ctx, 101, models.OAuthProviderCodeHub)
+	if err != nil {
+		t.Fatalf("FindByUser failed: %v", err)
+	}
+	if got.AccessTokenEnc != "enc-a1" || got.Status != models.OAuthTokenStatusActive {
+		t.Fatalf("unexpected record: %+v", got)
+	}
+
+	// Upsert 覆盖同一用户
+	rec2 := &models.UserOAuthToken{
+		UserID:          101,
+		Provider:        models.OAuthProviderCodeHub,
+		AccessTokenEnc:  "enc-a2",
+		RefreshTokenEnc: "enc-r2",
+		TokenType:       "Bearer",
+		ExpiresAt:       now.Add(1 * time.Hour),
+		Status:          models.OAuthTokenStatusActive,
+	}
+	if err := repo.Upsert(ctx, rec2); err != nil {
+		t.Fatalf("Upsert update failed: %v", err)
+	}
+	got2, err := repo.FindByUser(ctx, 101, models.OAuthProviderCodeHub)
+	if err != nil || got2.AccessTokenEnc != "enc-a2" {
+		t.Fatalf("expected updated AccessTokenEnc='enc-a2', got %+v err=%v", got2, err)
+	}
+
+	// ListExpiring 仅返回过期窗口内 active 记录
+	expiring, err := repo.ListExpiring(ctx, now.Add(3*time.Hour))
+	if err != nil || len(expiring) != 1 || expiring[0].UserID != 101 {
+		t.Fatalf("expected 1 expiring record for user 101, got %+v err=%v", expiring, err)
+	}
+
+	// UpdateRefreshed
+	newExp := now.Add(24 * time.Hour)
+	if err := repo.UpdateRefreshed(ctx, got2.ID, "enc-a3", "enc-r3", newExp, now); err != nil {
+		t.Fatalf("UpdateRefreshed failed: %v", err)
+	}
+	expiringAfter, err := repo.ListExpiring(ctx, now.Add(3*time.Hour))
+	if err != nil || len(expiringAfter) != 0 {
+		t.Fatalf("expected 0 expiring after refresh, got %+v err=%v", expiringAfter, err)
+	}
+
+	// UpdateStatus -> invalid 不再出现在 ListExpiring
+	if err := repo.UpdateStatus(ctx, got2.ID, models.OAuthTokenStatusInvalid, "bad refresh"); err != nil {
+		t.Fatalf("UpdateStatus failed: %v", err)
+	}
+	got3, err := repo.FindByUser(ctx, 101, models.OAuthProviderCodeHub)
+	if err != nil || got3.Status != models.OAuthTokenStatusInvalid || got3.LastRefreshError != "bad refresh" {
+		t.Fatalf("unexpected status after UpdateStatus: %+v err=%v", got3, err)
+	}
+
+	// Delete
+	if err := repo.Delete(ctx, 101, models.OAuthProviderCodeHub); err != nil {
+		t.Fatalf("Delete failed: %v", err)
+	}
+	if _, err := repo.FindByUser(ctx, 101, models.OAuthProviderCodeHub); err != repositories.ErrNotFound {
+		t.Fatalf("expected ErrNotFound after Delete, got %v", err)
+	}
+}
+
+func TestLoadConfig_CodeHubOAuthValidationAndEffective(t *testing.T) {
+	oldCfg := models.AppConfig
+	t.Cleanup(func() { models.AppConfig = oldCfg })
+
+	exampleData, err := os.ReadFile("../config.yaml.example")
+	if err != nil {
+		t.Fatalf("failed to read config.yaml.example: %v", err)
+	}
+	validKey, err := utils.GenerateAESKeyBase64()
+	if err != nil {
+		t.Fatalf("GenerateAESKeyBase64: %v", err)
+	}
+
+	makeCfg := func(oauthBlock string) string {
+		base := strings.Split(string(exampleData), "\ncodehub_oauth:")[0]
+		return base + "\n" + oauthBlock
+	}
+
+	// 1. 启用但缺字段 -> fail-fast
+	t.Run("missing required fields", func(t *testing.T) {
+		models.AppConfig = models.Config{}
+		p := filepath.Join(t.TempDir(), "config.yaml")
+		_ = os.WriteFile(p, []byte(makeCfg("codehub_oauth:\n  enabled: true\n  client_id: cid\n")), 0600)
+		if err := models.LoadConfig(p); err == nil || !strings.Contains(err.Error(), "missing required fields") {
+			t.Fatalf("expected missing required fields error, got %v", err)
+		}
+	})
+
+	// 2. 非法 enc_key -> fail-fast
+	t.Run("bad enc_key", func(t *testing.T) {
+		models.AppConfig = models.Config{}
+		p := filepath.Join(t.TempDir(), "config.yaml")
+		yamlStr := makeCfg(`codehub_oauth:
+  enabled: true
+  client_id: "cid"
+  client_secret: "sec"
+  authorize_url: "https://codehub.example.com/oauth/authorize"
+  token_url: "https://codehub.example.com"
+  redirect_url: "http://127.0.0.1:8082/api/codehub/oauth/callback"
+  enc_key: "too-short"
+`)
+		_ = os.WriteFile(p, []byte(yamlStr), 0600)
+		if err := models.LoadConfig(p); err == nil || !strings.Contains(err.Error(), "enc_key") {
+			t.Fatalf("expected enc_key error, got %v", err)
+		}
+	})
+
+	// 3. 非法 URL -> fail-fast
+	t.Run("invalid url", func(t *testing.T) {
+		models.AppConfig = models.Config{}
+		p := filepath.Join(t.TempDir(), "config.yaml")
+		yamlStr := makeCfg(fmt.Sprintf(`codehub_oauth:
+  enabled: true
+  client_id: "cid"
+  client_secret: "sec"
+  authorize_url: "ftp://codehub.example.com/oauth/authorize"
+  token_url: "https://codehub.example.com"
+  redirect_url: "http://127.0.0.1:8082/api/codehub/oauth/callback"
+  enc_key: %q
+`, validKey))
+		_ = os.WriteFile(p, []byte(yamlStr), 0600)
+		if err := models.LoadConfig(p); err == nil || !strings.Contains(err.Error(), "authorize_url") {
+			t.Fatalf("expected authorize_url error, got %v", err)
+		}
+	})
+
+	// 4. 合法配置 + UserAPIBaseURL 回落至 CodeHub.BaseURL
+	t.Run("valid and effective fallback", func(t *testing.T) {
+		models.AppConfig = models.Config{}
+		p := filepath.Join(t.TempDir(), "config.yaml")
+		yamlStr := makeCfg(fmt.Sprintf(`codehub_oauth:
+  enabled: true
+  client_id: "cid"
+  client_secret: "sec"
+  authorize_url: "https://codehub.example.com/oauth/authorize"
+  token_url: "https://codehub.example.com"
+  redirect_url: "http://127.0.0.1:8082/api/codehub/oauth/callback"
+  enc_key: %q
+  token_headers:
+    X-Apig-AppCode: "app-code-1"
+`, validKey))
+		_ = os.WriteFile(p, []byte(yamlStr), 0600)
+		if err := models.LoadConfig(p); err != nil {
+			t.Fatalf("LoadConfig failed: %v", err)
+		}
+		eff := models.AppConfig.EffectiveCodeHubOAuthConfig()
+		if eff.UserAPIBaseURL != models.AppConfig.EffectiveCodeHubConfig().BaseURL {
+			t.Fatalf("expected UserAPIBaseURL fallback to %q, got %q", models.AppConfig.EffectiveCodeHubConfig().BaseURL, eff.UserAPIBaseURL)
+		}
+		if eff.TokenHeaders["X-Apig-AppCode"] != "app-code-1" {
+			t.Fatalf("expected TokenHeaders copied, got %+v", eff.TokenHeaders)
+		}
+	})
 }

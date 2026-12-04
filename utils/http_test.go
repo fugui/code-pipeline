@@ -322,3 +322,39 @@ func TestSendHTTPRequest_SuppressBodyLogIncludesURLWithoutBody(t *testing.T) {
 		}
 	}
 }
+
+func TestLogHTTPErrorDetails_MasksSensitiveHeaders(t *testing.T) {
+	var logBuf bytes.Buffer
+	log.SetOutput(&logBuf)
+	defer log.SetOutput(os.Stderr)
+
+	req, err := http.NewRequest(http.MethodPost, "http://example.com/api/v4/projects/1", bytes.NewBufferString(`{"visibility":"private"}`))
+	if err != nil {
+		t.Fatalf("failed to create request: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer secret-oauth-access-token-1234")
+	req.Header.Set("private-token", "svc-private-token-9876")
+	req.Header.Set("X-Apig-AppCode", "apig-appcode-secret-5555")
+	req.Header.Set("Cookie", "session=cookie-secret-9999")
+	req.Header.Set("X-Trace-Id", "trace-public-id")
+
+	LogHTTPErrorDetails("TestMask", req, http.StatusForbidden, []byte(`{"error":"forbidden"}`))
+
+	out := logBuf.String()
+	for _, secret := range []string{
+		"secret-oauth-access-token-1234",
+		"svc-private-token-9876",
+		"apig-appcode-secret-5555",
+		"cookie-secret-9999",
+	} {
+		if strings.Contains(out, secret) {
+			t.Fatalf("sensitive header value %q leaked into LogHTTPErrorDetails output: %s", secret, out)
+		}
+	}
+	if !strings.Contains(out, "Bearer secr***1234") {
+		t.Errorf("expected masked Bearer token in log output, got: %s", out)
+	}
+	if !strings.Contains(out, "trace-public-id") || !strings.Contains(out, `{"visibility":"private"}`) {
+		t.Errorf("expected non-sensitive header and body preserved, got: %s", out)
+	}
+}
