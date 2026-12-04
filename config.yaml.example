@@ -116,15 +116,15 @@ pipeline_system:
     JAVASCRIPT: "rule_id_js_1"
   pipeline_link_template: "http://192.168.56.18:9080/workspace/{OWNER_ID}/service/{SERVICE_ID}/pipeline/{PIPELINE_ID}"
   link_checker_task_url: "http://192.168.56.18:9080/shield/public/report/{TASK_ID}"
-  get_webhooks_url: "http://192.168.56.18:8080/api/v1/projects/{REPO_ID}/hooks?page=1"          # 查询项目 Webhook 列表
-  create_webhook_url: "http://192.168.56.18:8080/api/v1/projects/{REPO_ID}/hooks"              # 创建 Webhook
+  get_webhooks_url: "http://192.168.56.18:9080/api/v4/projects/{REPO_ID}/hooks"          # 查询项目 Webhook 列表（生产配 APIG 网关如 https://repo-api.example.com/api/v4/projects/{REPO_ID}/hooks；分页参数由代码注入，鉴权复用 codehub.headers）
+  create_webhook_url: "http://192.168.56.18:9080/api/v4/projects/{REPO_ID}/hooks"        # 创建 Webhook（APIG 网关通道，鉴权复用 codehub.headers）
   create_webhook_body: |
     {
       "webhookUrl": "{WEBHOOK_URL}",
       "events": ["merge_request"]
     }
   webhook_callback_url: "http://192.168.56.18:8082/api/webhook"                # code-pipeline 接收 Webhook 事件的回调 URL
-  update_repo_settings_url: "http://192.168.56.18:8080/api/v1/projects/{REPO_ID}/settings"      # 修改代码仓设置
+  update_repo_settings_url: "http://192.168.56.18:9080/api/v4/projects/{REPO_ID}/merge_requests/setting"      # 修改代码仓设置（APIG 网关单数 /merge_requests/setting 路径）
   update_repo_settings_body: |                                                                  # 修改代码仓设置的请求 Body 模板
     {
       "merge_requests_enabled": true
@@ -154,11 +154,7 @@ codehub:
     }
   configure_protection_body: |
     {
-      "name": "{BRANCH_PATTERN}",
-      "push_access_level": 0,
-      "merge_access_level": 30,
-      "code_review_required": true,
-      "status_check_required": true
+      "name": "{BRANCH_PATTERN}"
     }
   configure_acl_body: |
     {

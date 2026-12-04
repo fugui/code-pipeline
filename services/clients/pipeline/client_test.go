@@ -1129,3 +1129,114 @@ func TestHTTPClient_Webhook429TriggersSharedCooldown(t *testing.T) {
 		t.Fatalf("expected cooldown to prevent second hit, got %d", got)
 	}
 }
+
+func TestCodeHubHeadersResolution(t *testing.T) {
+	t.Parallel()
+
+	type capturedHeaders struct {
+		method string
+		path   string
+		header http.Header
+	}
+	var calls []capturedHeaders
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, capturedHeaders{
+			method: r.Method,
+			path:   r.URL.Path,
+			header: r.Header.Clone(),
+		})
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/projects/101/hooks":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`[{"id":1,"url":"http://callback.local/api/webhook"}]`))
+		case r.Method == http.MethodPost && r.URL.Path == "/projects/101/hooks":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":2}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/projects/101/merge_requests/setting":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	cfg := models.PipelineSystemConfig{
+		GetWebhooksURL:         server.URL + "/projects/{REPO_ID}/hooks",
+		CreateWebhookURL:       server.URL + "/projects/{REPO_ID}/hooks",
+		CreateWebhookBody:      `{"url":"{WEBHOOK_URL}"}`,
+		WebhookCallbackURL:     "http://callback.local/api/webhook",
+		UpdateRepoSettingsURL:  server.URL + "/projects/{REPO_ID}/merge_requests/setting",
+		UpdateRepoSettingsBody: `{"merge_requests_enabled":true}`,
+	}
+	baseHeaders := map[string]string{
+		"X-Apig-AppCode": "appcode-secret",
+		"private-token":  "svc-token-001",
+	}
+	client := NewHTTPClient(cfg, nil, nil, server.Client())
+	client.SetCodeHubHeaders(baseHeaders)
+
+	// 修改原 map 不应影响客户端内部注入的鉴权头
+	baseHeaders["private-token"] = "mutated-outside"
+
+	// 1) 调用方传 nil：CheckWebhookRegistered 与 RegisterWebhook（含 UpdateRepoSettings）均携带默认 APIG 鉴权头
+	ok, err := client.CheckWebhookRegistered(context.Background(), "101", nil)
+	if err != nil || !ok {
+		t.Fatalf("CheckWebhookRegistered(nil) failed: ok=%v err=%v", ok, err)
+	}
+	if err := client.RegisterWebhook(context.Background(), "101", nil); err != nil {
+		t.Fatalf("RegisterWebhook(nil) failed: %v", err)
+	}
+
+	// 2) 调用方传 prepareRequestHeaders 风格非空 map：必须保留 APIG 鉴权头并合并透传头
+	uiHeaders := map[string]string{
+		"Cookie":           "prod_session=abc",
+		"x-requested-with": "XMLHttpRequest",
+	}
+	ok, err = client.CheckWebhookRegistered(context.Background(), "101", uiHeaders)
+	if err != nil || !ok {
+		t.Fatalf("CheckWebhookRegistered(uiHeaders) failed: ok=%v err=%v", ok, err)
+	}
+	if err := client.RegisterWebhook(context.Background(), "101", uiHeaders); err != nil {
+		t.Fatalf("RegisterWebhook(uiHeaders) failed: %v", err)
+	}
+
+	// 3) 调用方显式传大小写不同同名键与空白值：仅非空白值按小写去重覆盖，不污染原注入配置
+	overrideHeaders := map[string]string{
+		"Private-Token":  "caller-override-token",
+		"X-Apig-AppCode": "   ",
+	}
+	if err := client.UpdateRepoSettings(context.Background(), "101", overrideHeaders); err != nil {
+		t.Fatalf("UpdateRepoSettings(overrideHeaders) failed: %v", err)
+	}
+
+	if len(calls) != 7 {
+		t.Fatalf("expected 7 HTTP calls, got %d", len(calls))
+	}
+	for i := 0; i < 6; i++ {
+		if got := calls[i].header.Get("X-Apig-AppCode"); got != "appcode-secret" {
+			t.Fatalf("call %d (%s %s) missing X-Apig-AppCode, got %q", i, calls[i].method, calls[i].path, got)
+		}
+		if got := calls[i].header.Get("private-token"); got != "svc-token-001" {
+			t.Fatalf("call %d (%s %s) expected private-token=svc-token-001, got %q", i, calls[i].method, calls[i].path, got)
+		}
+	}
+	for i := 3; i < 6; i++ {
+		if got := calls[i].header.Get("Cookie"); got != "prod_session=abc" {
+			t.Fatalf("call %d expected merged Cookie header, got %q", i, got)
+		}
+		if got := calls[i].header.Get("x-requested-with"); got != "XMLHttpRequest" {
+			t.Fatalf("call %d expected merged x-requested-with header, got %q", i, got)
+		}
+	}
+	if got := calls[6].header.Get("private-token"); got != "caller-override-token" {
+		t.Fatalf("expected case-insensitive override private-token=caller-override-token, got %q", got)
+	}
+	if got := calls[6].header.Get("X-Apig-AppCode"); got != "appcode-secret" {
+		t.Fatalf("blank caller override must not erase X-Apig-AppCode, got %q", got)
+	}
+	if _, leaked := uiHeaders["X-Apig-AppCode"]; leaked {
+		t.Fatalf("resolveCodeHubHeaders must not mutate caller map: %#v", uiHeaders)
+	}
+}

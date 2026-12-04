@@ -160,24 +160,49 @@ func (c *HTTPClient) DeleteRemoteBranch(ctx context.Context, projectID, branchNa
 
 // ConfigureBranchProtection 在远程 Git 平台设置保护分支规则
 func (c *HTTPClient) ConfigureBranchProtection(ctx context.Context, projectID, branchPattern string) error {
+	name := strings.TrimSpace(branchPattern)
+	if name == "" {
+		return fmt.Errorf("protected branch name cannot be empty")
+	}
 	baseURL, err := c.baseURL()
 	if err != nil {
 		return err
 	}
-	apiURL := fmt.Sprintf("%s/projects/%s/protected_branches", baseURL, projectID)
 
-	payload, err := utils.RenderJSONTemplate(c.cfg.ConfigureProtectionBody, map[string]string{
-		"BRANCH_PATTERN": branchPattern,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to render branch protection template: %w", err)
+	// 两步建规（实测结论）：POST 只能建空规则（角色字段全部被静默忽略），
+	// push/merge 角色必须经 PUT /repository/branches/protect 以 access_level_string 写入。
+	apiURL := fmt.Sprintf("%s/projects/%s/protected_branches", baseURL, projectID)
+	var payload interface{} = map[string]string{"name": name}
+	if strings.TrimSpace(c.cfg.ConfigureProtectionBody) != "" {
+		rendered, renderErr := utils.RenderJSONTemplate(c.cfg.ConfigureProtectionBody, map[string]string{
+			"BRANCH_PATTERN": name,
+		})
+		if renderErr != nil {
+			return fmt.Errorf("failed to render branch protection template: %w", renderErr)
+		}
+		payload = rendered
 	}
 
 	_, err = c.sendRequest(ctx, "POST", apiURL, payload, utils.HTTPOptions{
 		Headers: c.buildHeaders(true, nil),
 	}, []int{http.StatusOK, http.StatusCreated, http.StatusAccepted, http.StatusNoContent}, "ConfigureBranchProtection")
-	if err != nil {
+	if err != nil && !IsProtectedBranchExistsErr(err) {
 		return fmt.Errorf("failed to configure branch protection: %w", err)
+	}
+
+	pushLevels := strings.TrimSpace(c.cfg.ProtectPushLevels)
+	mergeLevels := strings.TrimSpace(c.cfg.ProtectMergeLevels)
+	if mergeLevels == "" {
+		mergeLevels = "35,40,50"
+	}
+	emptyUser := ""
+	if err := c.UpdateProtectedBranch(ctx, projectID, UpdateProtectedBranchInput{
+		Name:              name,
+		PushAccessLevels:  &pushLevels,
+		MergeAccessLevels: &mergeLevels,
+		PushUser:          &emptyUser,
+	}); err != nil {
+		return fmt.Errorf("failed to configure branch protection roles: %w", err)
 	}
 	return nil
 }
@@ -327,12 +352,12 @@ type UpdateProtectedBranchInput struct {
 	Name              string
 	PushAccessLevels  *string
 	MergeAccessLevels *string
-	AccessLevelString *string
 	PushUser          *string
 	MergeUser         *string
 }
 
 // UpdateProtectedBranch 调用 PUT /projects/{id}/repository/branches/protect 局部更新保护分支权限角色
+// 注意：push/merge 角色必须放在 access_level_string 包裹对象内（现网 A/B 实验实测顶层同名字段会被服务端误解，push 不生效且 merge 被清乱）
 func (c *HTTPClient) UpdateProtectedBranch(ctx context.Context, projectID string, req UpdateProtectedBranchInput) error {
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
@@ -340,7 +365,6 @@ func (c *HTTPClient) UpdateProtectedBranch(ctx context.Context, projectID string
 	}
 	if req.PushAccessLevels == nil &&
 		req.MergeAccessLevels == nil &&
-		req.AccessLevelString == nil &&
 		req.PushUser == nil &&
 		req.MergeUser == nil {
 		return fmt.Errorf("at least one protected branch permission field must be provided")
@@ -354,14 +378,15 @@ func (c *HTTPClient) UpdateProtectedBranch(ctx context.Context, projectID string
 	payload := map[string]interface{}{
 		"name": name,
 	}
-	if req.PushAccessLevels != nil {
-		payload["push_access_levels"] = *req.PushAccessLevels
-	}
-	if req.MergeAccessLevels != nil {
-		payload["merge_access_levels"] = *req.MergeAccessLevels
-	}
-	if req.AccessLevelString != nil {
-		payload["access_level_string"] = *req.AccessLevelString
+	if req.PushAccessLevels != nil || req.MergeAccessLevels != nil {
+		accessLevelString := map[string]string{}
+		if req.PushAccessLevels != nil {
+			accessLevelString["push_access_levels"] = *req.PushAccessLevels
+		}
+		if req.MergeAccessLevels != nil {
+			accessLevelString["merge_access_levels"] = *req.MergeAccessLevels
+		}
+		payload["access_level_string"] = accessLevelString
 	}
 	if req.PushUser != nil {
 		payload["push_user"] = *req.PushUser

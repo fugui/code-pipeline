@@ -247,7 +247,7 @@ func TestGetRemoteProjectsPagination(t *testing.T) {
 func TestManagedGitPlatformAPI(t *testing.T) {
 	t.Parallel()
 
-	var receivedPostRepo, receivedPostBranch, receivedPostProtect, receivedPostACL string
+	var receivedPostRepo, receivedPostBranch, receivedPostProtect, receivedPutProtect, receivedPostACL string
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -269,6 +269,12 @@ func TestManagedGitPlatformAPI(t *testing.T) {
 			receivedPostProtect = string(body)
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"status":"success"}`))
+			return
+		}
+		if r.Method == "PUT" && path == "/api/v1/projects/456/repository/branches/protect" {
+			receivedPutProtect = string(body)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"name":"feature-*"}`))
 			return
 		}
 		if r.Method == "POST" && path == "/api/v1/projects/456/members" {
@@ -300,7 +306,7 @@ func TestManagedGitPlatformAPI(t *testing.T) {
 		BaseURL:                 server.URL + "/api/v1",
 		CreateRepoBody:          `{"name":"{REPO_NAME}","namespace_path":"{GROUP_PATH}","namespace_id":"{GROUP_ID}","tag_list":[{TAG_LIST}],"description":"{DESCRIPTION}","visibility":"private"}`,
 		CreateBranchBody:        `{"branch_name":"{BRANCH_NAME}","ref":"{SOURCE_REF}"}`,
-		ConfigureProtectionBody: `{"name":"{BRANCH_PATTERN}","push_access_level":0}`,
+		ConfigureProtectionBody: `{"name":"{BRANCH_PATTERN}"}`,
 		ConfigureACLBody:        `{"principal_type":"{PRINCIPAL_TYPE}","principal_id":"{PRINCIPAL_ID}","access_level":{ACCESS_LEVEL}}`,
 	}
 	client := NewHTTPClient(cfg, server.Client())
@@ -328,7 +334,21 @@ func TestManagedGitPlatformAPI(t *testing.T) {
 		t.Fatalf("ConfigureBranchProtection failed: %v", err)
 	}
 	if !strings.Contains(receivedPostProtect, `"name":"feature-*"`) {
-		t.Errorf("unexpected ConfigureBranchProtection body: %s", receivedPostProtect)
+		t.Errorf("unexpected ConfigureBranchProtection POST body: %s", receivedPostProtect)
+	}
+	var putProtectBody map[string]interface{}
+	if err := json.Unmarshal([]byte(receivedPutProtect), &putProtectBody); err != nil {
+		t.Fatalf("expected valid JSON in ConfigureBranchProtection PUT body %q: %v", receivedPutProtect, err)
+	}
+	putALS, ok := putProtectBody["access_level_string"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("expected two-step ConfigureBranchProtection to PUT access_level_string object, got: %s", receivedPutProtect)
+	}
+	if putALS["push_access_levels"] != "" || putALS["merge_access_levels"] != "35,40,50" {
+		t.Fatalf("unexpected default access_level_string in ConfigureBranchProtection: %#v", putALS)
+	}
+	if v, exists := putProtectBody["push_user"]; !exists || v != "" {
+		t.Fatalf("expected push_user=\"\" in ConfigureBranchProtection PUT body, got: %s", receivedPutProtect)
 	}
 
 	if err := client.ConfigureRemoteACL(ctx, "repository", "456", "user", "1001", 30); err != nil {
@@ -833,14 +853,42 @@ func TestProtectedBranchWriteMethods(t *testing.T) {
 	if protectCalls != 1 {
 		t.Fatalf("expected 1 protect PUT call, got %d", protectCalls)
 	}
-	if v, ok := lastProtectBody["push_access_levels"]; !ok || v != "" {
-		t.Fatalf("expected push_access_levels=\"\", got %#v", lastProtectBody)
+	als, ok := lastProtectBody["access_level_string"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("expected access_level_string object in body, got %#v", lastProtectBody)
 	}
-	if lastProtectBody["merge_access_levels"] != "35,40,50" {
-		t.Fatalf("expected merge_access_levels=35,40,50, got %#v", lastProtectBody["merge_access_levels"])
+	if v, ok := als["push_access_levels"]; !ok || v != "" {
+		t.Fatalf("expected access_level_string.push_access_levels=\"\", got %#v", als)
+	}
+	if als["merge_access_levels"] != "35,40,50" {
+		t.Fatalf("expected access_level_string.merge_access_levels=35,40,50, got %#v", als["merge_access_levels"])
+	}
+	if _, bad := lastProtectBody["push_access_levels"]; bad {
+		t.Fatalf("top-level push_access_levels must not be sent (server misinterprets it), got %#v", lastProtectBody)
+	}
+	if _, bad := lastProtectBody["merge_access_levels"]; bad {
+		t.Fatalf("top-level merge_access_levels must not be sent (server misinterprets it), got %#v", lastProtectBody)
 	}
 	if v, ok := lastProtectBody["push_user"]; !ok || v != "" {
 		t.Fatalf("expected push_user=\"\", got %#v", lastProtectBody)
+	}
+
+	// 验证 ConfigureBranchProtection 容忍 409 CH.00404001 并读取自定义 ProtectPushLevels/ProtectMergeLevels
+	customClient := NewHTTPClient(models.CodeHubConfig{
+		BaseURL:                 server.URL,
+		ConfigureProtectionBody: `{"name":"{BRANCH_PATTERN}"}`,
+		ProtectPushLevels:       "40",
+		ProtectMergeLevels:      "40,50",
+	}, server.Client())
+	if err := customClient.ConfigureBranchProtection(context.Background(), "101", "main"); err != nil {
+		t.Fatalf("ConfigureBranchProtection should tolerate 409 CH.00404001 and proceed to PUT, got: %v", err)
+	}
+	if protectCalls != 2 {
+		t.Fatalf("expected 2nd protect PUT call after 409, got %d", protectCalls)
+	}
+	als2, ok := lastProtectBody["access_level_string"].(map[string]interface{})
+	if !ok || als2["push_access_levels"] != "40" || als2["merge_access_levels"] != "40,50" {
+		t.Fatalf("expected custom protect levels in access_level_string, got %#v", lastProtectBody)
 	}
 }
 

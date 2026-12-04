@@ -624,13 +624,22 @@ func (p *Proxy) handleUpdateProtectedBranch(w http.ResponseWriter, r *http.Reque
 		p.protectedBranches[rawID][branchName] = rec
 	}
 
-	if v, exists := bodyMap["push_access_levels"]; exists {
-		applyProtectedAccessLevels(rec, "push", fmt.Sprint(v))
-	}
-	if v, exists := bodyMap["merge_access_levels"]; exists {
-		applyProtectedAccessLevels(rec, "merge", fmt.Sprint(v))
-	} else if v, exists := bodyMap["access_level_string"]; exists {
-		applyAccessLevelString(rec, fmt.Sprint(v))
+	if als, ok := bodyMap["access_level_string"].(map[string]interface{}); ok {
+		if v, exists := als["push_access_levels"]; exists {
+			applyProtectedAccessLevels(rec, "push", fmt.Sprint(v))
+		}
+		if v, exists := als["merge_access_levels"]; exists {
+			applyProtectedAccessLevels(rec, "merge", fmt.Sprint(v))
+		}
+	} else {
+		if v, exists := bodyMap["push_access_levels"]; exists {
+			applyProtectedAccessLevels(rec, "push", fmt.Sprint(v))
+		}
+		if v, exists := bodyMap["merge_access_levels"]; exists {
+			applyProtectedAccessLevels(rec, "merge", fmt.Sprint(v))
+		} else if v, exists := bodyMap["access_level_string"]; exists {
+			applyAccessLevelString(rec, fmt.Sprint(v))
+		}
 	}
 	if v, exists := bodyMap["push_user"]; exists {
 		rec["push_users"] = parseProtectedUsersInput(fmt.Sprint(v))

@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"code-pipeline/models"
@@ -62,6 +63,7 @@ type HTTPClient struct {
 	store          Store
 	httpClient     *http.Client
 	codehubLimiter *utils.RateLimiter
+	codehubHeaders map[string]string
 }
 
 // NewHTTPClient 构造可注入配置、TokenProvider、Store 与 *http.Client 的流水线客户端
@@ -77,6 +79,53 @@ func NewHTTPClient(cfg models.PipelineSystemConfig, tokenProvider TokenProvider,
 // SetCodeHubRateLimiter 注入与 CodeHub 客户端共享的托管平台请求限流器（用于 Webhook 与仓设置接口）
 func (c *HTTPClient) SetCodeHubRateLimiter(limiter *utils.RateLimiter) {
 	c.codehubLimiter = limiter
+}
+
+// SetCodeHubHeaders 注入 CodeHub APIG 网关鉴权头（X-Apig-AppCode + private-token），
+// 作为 Webhook/仓设置等 CodeHub 接口的默认鉴权基底
+func (c *HTTPClient) SetCodeHubHeaders(headers map[string]string) {
+	if len(headers) == 0 {
+		c.codehubHeaders = nil
+		return
+	}
+	copied := make(map[string]string, len(headers))
+	for k, v := range headers {
+		copied[k] = v
+	}
+	c.codehubHeaders = copied
+}
+
+// resolveCodeHubHeaders 以注入的 CodeHub 鉴权头为基底，合并调用方显式传入的非空白请求头；
+// 即使调用方传入了 Cookie / x-requested-with 等透传头，仍保留 APIG 鉴权头并按小写键去重覆盖。
+func (c *HTTPClient) resolveCodeHubHeaders(headers map[string]string) map[string]string {
+	if len(c.codehubHeaders) == 0 {
+		return headers
+	}
+	merged := make(map[string]string, len(c.codehubHeaders)+len(headers))
+	lowerKeyMap := make(map[string]string, len(c.codehubHeaders)+len(headers))
+	for k, v := range c.codehubHeaders {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if lk == "" {
+			continue
+		}
+		if prevKey, exists := lowerKeyMap[lk]; exists && prevKey != k {
+			delete(merged, prevKey)
+		}
+		lowerKeyMap[lk] = k
+		merged[k] = v
+	}
+	for k, v := range headers {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if lk == "" || strings.TrimSpace(v) == "" {
+			continue
+		}
+		if prevKey, exists := lowerKeyMap[lk]; exists && prevKey != k {
+			delete(merged, prevKey)
+		}
+		lowerKeyMap[lk] = k
+		merged[k] = v
+	}
+	return merged
 }
 
 func (c *HTTPClient) waitCodeHubRateLimit(ctx context.Context) error {

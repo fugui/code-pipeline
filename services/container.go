@@ -91,6 +91,7 @@ func NewContainer(db *gorm.DB, cfg *models.Config, opts *ContainerOptions) *Cont
 		}
 		pc := pipeline.NewHTTPClient(cfg.PipelineSystem, tokenMgr, pStore, httpClient)
 		pc.SetCodeHubRateLimiter(codehubLimiter)
+		pc.SetCodeHubHeaders(cfg.CodeHub.Headers)
 		pipelineClient = pc
 	}
 

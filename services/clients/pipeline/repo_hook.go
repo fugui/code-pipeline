@@ -202,7 +202,7 @@ func (c *HTTPClient) CheckWebhookRegistered(ctx context.Context, projectID strin
 		pageURL.RawQuery = q.Encode()
 
 		body, respHeaders, reqErr := c.sendCodeHubRequestWithMeta(ctx, "GET", pageURL.String(), nil, utils.HTTPOptions{
-			Headers:         headers,
+			Headers:         c.resolveCodeHubHeaders(headers),
 			SuppressBodyLog: true,
 		}, []int{http.StatusOK}, "CheckWebhookRegistered")
 		if reqErr != nil {
@@ -261,7 +261,7 @@ func (c *HTTPClient) RegisterWebhook(ctx context.Context, projectID string, head
 	}
 
 	_, _, err = c.sendCodeHubRequestWithMeta(ctx, "POST", apiURLStr, payload, utils.HTTPOptions{
-		Headers: headers,
+		Headers: c.resolveCodeHubHeaders(headers),
 	}, []int{http.StatusOK, http.StatusCreated}, "RegisterWebhook")
 	if err != nil {
 		return err
@@ -294,7 +294,7 @@ func (c *HTTPClient) UpdateRepoSettings(ctx context.Context, projectID string, h
 	}
 
 	_, _, err = c.sendCodeHubRequestWithMeta(ctx, "PUT", apiURLStr, payload, utils.HTTPOptions{
-		Headers: headers,
+		Headers: c.resolveCodeHubHeaders(headers),
 	}, []int{http.StatusOK, http.StatusAccepted, http.StatusNoContent}, "UpdateRepoSettings")
 	if err != nil {
 		return err

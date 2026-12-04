@@ -92,11 +92,10 @@ codehub:
 **示例模板：**
 ```json
 {
-  "name": "{BRANCH_PATTERN}",
-  "push_access_level": 0,
-  "merge_access_level": 30
+  "name": "{BRANCH_PATTERN}"
 }
 ```
+> 注：CodeHub `POST /protected_branches` 仅建空规则（角色字段会被静默忽略），角色等级由客户端第二步自动调用 `PUT /repository/branches/protect`（读取 `codehub.protect_push_levels` / `codehub.protect_merge_levels` 并以 `access_level_string` 对象格式写入）。
 
 ---
 

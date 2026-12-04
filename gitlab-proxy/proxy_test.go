@@ -593,12 +593,14 @@ func TestProtectedBranchesIsomorphicTwoStepAndWrapper(t *testing.T) {
 		t.Fatalf("初始空规则权限标记异常: %#v", listEmpty.ProtectedBranches[0])
 	}
 
-	// Step 2: PUT /repository/branches/protect 写入 push="" / merge="35,40,50"
+	// Step 2: PUT /repository/branches/protect 使用真实 access_level_string 对象写入 push="" / merge="35,40,50"
 	recUpdate := doProxyRequest(t, proxy, http.MethodPut, "/api/v4/projects/31/repository/branches/protect", map[string]interface{}{
-		"name":                "main",
-		"push_access_levels":  "",
-		"merge_access_levels": "35,40,50",
-		"push_user":           "",
+		"name": "main",
+		"access_level_string": map[string]string{
+			"push_access_levels":  "",
+			"merge_access_levels": "35,40,50",
+		},
+		"push_user": "",
 	})
 	if recUpdate.Code != http.StatusOK {
 		t.Fatalf("PUT /repository/branches/protect 失败: %d %s", recUpdate.Code, recUpdate.Body.String())
@@ -617,6 +619,30 @@ func TestProtectedBranchesIsomorphicTwoStepAndWrapper(t *testing.T) {
 		pb["maintainer_can_merge"] != true ||
 		pb["owner_can_merge"] != true {
 		t.Fatalf("更新后保护分支权限未正确映射: %#v", pb)
+	}
+
+	// Step 3: 仅更新 access_level_string.push_access_levels 时，保留原有 merge 权限
+	recPartial := doProxyRequest(t, proxy, http.MethodPut, "/api/v4/projects/31/repository/branches/protect", map[string]interface{}{
+		"name": "main",
+		"access_level_string": map[string]string{
+			"push_access_levels": "40",
+		},
+	})
+	if recPartial.Code != http.StatusOK {
+		t.Fatalf("局部更新 access_level_string 失败: %d %s", recPartial.Code, recPartial.Body.String())
+	}
+	recListPartial := doProxyRequest(t, proxy, http.MethodGet, "/api/v4/projects/31/protected_branches", nil)
+	var listPartial struct {
+		Total             int                      `json:"total"`
+		ProtectedBranches []map[string]interface{} `json:"protected_branches"`
+	}
+	_ = json.Unmarshal(recListPartial.Body.Bytes(), &listPartial)
+	pbPartial := listPartial.ProtectedBranches[0]
+	if pbPartial["no_one_can_push"] != false ||
+		pbPartial["maintainer_can_push"] != true ||
+		pbPartial["committer_can_merge"] != true ||
+		pbPartial["no_one_can_merge"] != false {
+		t.Fatalf("局部更新 push_access_levels 后状态异常或误清 merge 权限: %#v", pbPartial)
 	}
 }
 
