@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"code-pipeline/models"
 	"code-pipeline/utils"
@@ -91,6 +92,17 @@ func (c *HTTPClient) sendRequest(ctx context.Context, method, rawURL string, pay
 
 func (c *HTTPClient) sendRequestWithMeta(ctx context.Context, method, rawURL string, payload interface{}, opt utils.HTTPOptions, expectedStatuses []int, contextMsg string) ([]byte, http.Header, error) {
 	return utils.SendHTTPRequestWithMeta(ctx, c.httpClient, method, rawURL, payload, opt, expectedStatuses, contextMsg)
+}
+
+func (c *HTTPClient) sendCodeHubRequestWithMeta(ctx context.Context, method, rawURL string, payload interface{}, opt utils.HTTPOptions, expectedStatuses []int, contextMsg string) ([]byte, http.Header, error) {
+	if err := c.waitCodeHubRateLimit(ctx); err != nil {
+		return nil, nil, err
+	}
+	body, headers, err := c.sendRequestWithMeta(ctx, method, rawURL, payload, opt, expectedStatuses, contextMsg)
+	if err != nil && c.codehubLimiter != nil && utils.IsHTTPStatus(err, http.StatusTooManyRequests) {
+		c.codehubLimiter.NotifyRateLimited(utils.ParseRetryAfter(headers, time.Now()))
+	}
+	return body, headers, err
 }
 
 func (c *HTTPClient) lookupPipelineBusinessID(localPipelineID uint, allowUnscoped bool) string {

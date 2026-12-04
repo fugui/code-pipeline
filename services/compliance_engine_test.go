@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -707,5 +708,107 @@ func TestAuditRepoCompliance_ExemptionActiveAndExpired(t *testing.T) {
 	}
 	if rep2.ExemptedChecks != 0 {
 		t.Fatalf("expected ExemptedChecks=0 after revoke, got %d", rep2.ExemptedChecks)
+	}
+}
+
+func TestAuditRepoCompliance_OnDemandCallsAnd429ShortCircuit(t *testing.T) {
+	db := setupIsolatedTestDB(t, "comp_ondemand_429")
+	store := repositories.NewStore(db)
+	ctx := context.Background()
+
+	var (
+		mu       sync.Mutex
+		hitPaths []string
+	)
+	var return429OnDetail bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hitPaths = append(hitPaths, r.URL.Path)
+		is429 := return429OnDetail
+		mu.Unlock()
+
+		if is429 && r.URL.Path == "/projects/101" {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":"rate limit"}`))
+			return
+		}
+		switch r.URL.Path {
+		case "/projects/101":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"id":101,"visibility":"private","security":"confidential","request_access_enabled":false,"statistics":{"storage_size":10}}`))
+		case "/projects/101/merge_requests/setting":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"merge_request_setting":{"disable_merge_by_self":true}}`))
+		case "/projects/101/protected_branches":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"total":1,"protected_branches":[{"name":"master","no_one_can_push":true,"no_one_can_merge":false,"committer_can_merge":true}]}`))
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`[]`))
+		}
+	}))
+	defer server.Close()
+
+	mg := models.ManagedGroup{ID: 1, Name: "grp", Path: "grp", FullPath: "grp"}
+	db.Create(&mg)
+	repo := models.ManagedRepository{
+		ID: 101, ManagedGroupID: 1, Name: "ondemand-repo", SSHURL: "s",
+		Description: "已有描述", Language: "Go", DefaultBranch: "master", IsActive: true,
+	}
+	db.Create(&repo)
+
+	cfg := &models.Config{}
+	cfg.CodeHub.BaseURL = server.URL
+	cfg.PipelineSystem.GetWebhooksURL = server.URL + "/hooks"
+	cfg.PipelineSystem.WebhookCallbackURL = "http://pipeline.local:8082/api/webhook"
+	cfg.PipelineSystem.MergeGateCallbackURL = "http://pipeline.local:8082/api/merge-gate"
+
+	chClient := codehub.NewHTTPClient(cfg.CodeHub, server.Client())
+	pClient := &mockWebhookPipelineClient{registered: true}
+	svc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, pClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+
+	// 场景 1：仅启用 private_repo_required + disable_merge_by_self + default_branch_protected
+	// 不应触发 /members/all、/mr_verify_services、/hooks 等未启用项接口
+	rulesOnlyThree := []models.ComplianceRule{
+		{Dimension: "global_config", CheckKey: "private_repo_required", Label: "私有仓", Severity: "critical", Enabled: true},
+		{Dimension: "mr_review_security", CheckKey: "disable_merge_by_self", Label: "禁止自合", Severity: "critical", Enabled: true},
+		{Dimension: "branch_protection", CheckKey: "default_branch_protected", Label: "保护分支", Severity: "critical", Enabled: true},
+		{Dimension: "ownership", CheckKey: "committer_group_required", Label: "群组Committer", Severity: "important", Enabled: false},
+		{Dimension: "engineering", CheckKey: "webhook_registered", Label: "Webhook", Severity: "important", Enabled: false},
+		{Dimension: "engineering", CheckKey: "merge_gate_registered", Label: "Merge Gate", Severity: "important", Enabled: false},
+	}
+	rulesJSON, _ := json.Marshal(rulesOnlyThree)
+	baseline := &models.ComplianceBaseline{Name: "subset", Rules: rulesJSON, GroupIDs: datatypes.JSON(`[]`)}
+	db.Create(baseline)
+
+	rep, err := svc.AuditRepoCompliance(ctx, &repo, baseline)
+	if err != nil {
+		t.Fatalf("AuditRepoCompliance on-demand failed: %v", err)
+	}
+	if rep.PassedChecks != 3 || rep.UnknownChecks != 0 {
+		t.Fatalf("expected 3 passed and 0 unknown, got passed=%d unknown=%d", rep.PassedChecks, rep.UnknownChecks)
+	}
+	mu.Lock()
+	gotPaths := append([]string(nil), hitPaths...)
+	hitPaths = nil
+	return429OnDetail = true
+	mu.Unlock()
+	if len(gotPaths) != 3 {
+		t.Fatalf("expected exactly 3 on-demand HTTP calls, got %d: %v", len(gotPaths), gotPaths)
+	}
+
+	// 场景 2：首个接口返回 429 时，短路跳过后续 MR / 保护分支等调用，且全部记为 unknown
+	rep429, err := svc.AuditRepoCompliance(ctx, &repo, baseline)
+	if err != nil {
+		t.Fatalf("AuditRepoCompliance 429 short-circuit failed: %v", err)
+	}
+	if rep429.UnknownChecks != 3 {
+		t.Fatalf("expected all 3 checks marked unknown on 429 short-circuit, got %d", rep429.UnknownChecks)
+	}
+	mu.Lock()
+	got429Paths := append([]string(nil), hitPaths...)
+	mu.Unlock()
+	if len(got429Paths) != 1 || got429Paths[0] != "/projects/101" {
+		t.Fatalf("expected short-circuit after first 429 (/projects/101), got %v", got429Paths)
 	}
 }

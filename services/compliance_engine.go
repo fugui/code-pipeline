@@ -578,38 +578,132 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 	hasCodeHubBase := s.codehubClient != nil && (s.cfg == nil || strings.TrimSpace(s.cfg.CodeHub.BaseURL) != "")
 	hasMembersCfg := s.codehubClient != nil && (s.cfg == nil || strings.TrimSpace(s.cfg.CodeHub.BaseURL) != "" || strings.TrimSpace(s.cfg.CodeHub.GetMembersURL) != "")
 
+	var (
+		needDetail            bool
+		needMRSetting         bool
+		needProtectedBranches bool
+		needVerifyServices    bool
+		needMembers           bool
+		needWebhook           bool
+	)
+	for _, rule := range rules {
+		if !rule.Enabled {
+			continue
+		}
+		switch rule.CheckKey {
+		case "private_repo_required", "non_open_source_required", "request_access_disabled", "repo_storage_limit":
+			needDetail = true
+		case "has_description":
+			if strings.TrimSpace(repo.Description) == "" {
+				needDetail = true
+			}
+		case "has_language":
+			if strings.TrimSpace(repo.Language) == "" {
+				needDetail = true
+			}
+		case "discussions_resolved_required", "pipeline_succeed_required":
+			needDetail = true
+			needMRSetting = true
+		case "disable_merge_by_self", "can_force_merge_disabled", "reset_approvals_on_push",
+			"approval_min_approvers", "must_pass_quality_gate", "mr_codecheck_enabled",
+			"forced_rebuild_required", "must_relate_issue", "issues_check_passed_required",
+			"auto_delete_source_branch":
+			needMRSetting = true
+		case "default_branch_protected", "force_push_disabled", "mr_audit_required":
+			needProtectedBranches = true
+		case "merge_gate_registered":
+			needMRSetting = true
+			needVerifyServices = true
+		case "committer_group_required":
+			needMembers = true
+		case "webhook_registered":
+			needWebhook = true
+		}
+	}
+
+	var rateLimitErr error
 	if hasCodeHubBase {
-		remoteDetail, rdErr = s.codehubClient.GetRemoteRepoDetail(ctx, repoStrID)
-		remoteMRSetting, msErr = s.codehubClient.GetRemoteMrSetting(ctx, repoStrID)
-		remoteProtectedBranches, pbErr = s.codehubClient.GetRemoteProtectedBranches(ctx, repoStrID)
-		remoteVerifyServices, vsErr = s.codehubClient.GetRemoteVerifyServices(ctx, repoStrID)
+		if needDetail {
+			remoteDetail, rdErr = s.codehubClient.GetRemoteRepoDetail(ctx, repoStrID)
+			if codehub.IsTooManyRequestsErr(rdErr) {
+				rateLimitErr = rdErr
+			}
+		}
+		if needMRSetting {
+			if rateLimitErr != nil {
+				msErr = rateLimitErr
+			} else {
+				remoteMRSetting, msErr = s.codehubClient.GetRemoteMrSetting(ctx, repoStrID)
+				if codehub.IsTooManyRequestsErr(msErr) {
+					rateLimitErr = msErr
+				}
+			}
+		}
+		if needProtectedBranches {
+			if rateLimitErr != nil {
+				pbErr = rateLimitErr
+			} else {
+				remoteProtectedBranches, pbErr = s.codehubClient.GetRemoteProtectedBranches(ctx, repoStrID)
+				if codehub.IsTooManyRequestsErr(pbErr) {
+					rateLimitErr = pbErr
+				}
+			}
+		}
+		if needVerifyServices {
+			if rateLimitErr != nil {
+				vsErr = rateLimitErr
+			} else {
+				remoteVerifyServices, vsErr = s.codehubClient.GetRemoteVerifyServices(ctx, repoStrID)
+				if codehub.IsTooManyRequestsErr(vsErr) {
+					rateLimitErr = vsErr
+				}
+			}
+		}
 	} else {
 		notCfgErr := errors.New("not_configured: codehub.base_url")
 		rdErr, msErr, pbErr, vsErr = notCfgErr, notCfgErr, notCfgErr, notCfgErr
 	}
 
-	if hasMembersCfg {
-		remoteMembers, memErr = s.codehubClient.GetRemoteRepoMembers(ctx, repoStrID)
-	} else {
-		memErr = errors.New("not_configured: codehub members endpoint")
+	if needMembers {
+		if hasMembersCfg {
+			if rateLimitErr != nil {
+				memErr = rateLimitErr
+			} else {
+				remoteMembers, memErr = s.codehubClient.GetRemoteRepoMembers(ctx, repoStrID)
+				if codehub.IsTooManyRequestsErr(memErr) {
+					rateLimitErr = memErr
+				}
+			}
+		} else {
+			memErr = errors.New("not_configured: codehub members endpoint")
+		}
 	}
 
 	hasWebhookCfg := s.pipelineClient != nil && s.cfg != nil &&
 		strings.TrimSpace(s.cfg.PipelineSystem.GetWebhooksURL) != "" &&
 		strings.TrimSpace(s.cfg.PipelineSystem.WebhookCallbackURL) != ""
-	if hasWebhookCfg {
-		whRegistered, whErr = s.pipelineClient.CheckWebhookRegistered(ctx, repoStrID, nil)
-		if whErr == nil && whRegistered != repo.WebhookRegistered {
-			if updErr := s.managedRepo.UpdateFields(ctx, repo.ID, map[string]interface{}{
-				"webhook_registered": whRegistered,
-			}); updErr != nil {
-				log.Printf("[Compliance] 回写修正仓库 %d WebhookRegistered=%v 失败: %v", repo.ID, whRegistered, updErr)
+	if needWebhook {
+		if hasWebhookCfg {
+			if rateLimitErr != nil {
+				whErr = rateLimitErr
 			} else {
-				repo.WebhookRegistered = whRegistered
+				whRegistered, whErr = s.pipelineClient.CheckWebhookRegistered(ctx, repoStrID, nil)
+				if codehub.IsTooManyRequestsErr(whErr) {
+					rateLimitErr = whErr
+				}
+				if whErr == nil && whRegistered != repo.WebhookRegistered {
+					if updErr := s.managedRepo.UpdateFields(ctx, repo.ID, map[string]interface{}{
+						"webhook_registered": whRegistered,
+					}); updErr != nil {
+						log.Printf("[Compliance] 回写修正仓库 %d WebhookRegistered=%v 失败: %v", repo.ID, whRegistered, updErr)
+					} else {
+						repo.WebhookRegistered = whRegistered
+					}
+				}
 			}
+		} else {
+			whErr = errors.New("not_configured: webhook check")
 		}
-	} else {
-		whErr = errors.New("not_configured: webhook check")
 	}
 
 	matchedProtected := findProtectedBranchMatch(remoteProtectedBranches, defaultBranch)

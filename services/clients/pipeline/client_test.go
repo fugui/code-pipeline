@@ -1088,3 +1088,44 @@ func TestHTTPClient_SharedCodeHubRateLimiter(t *testing.T) {
 		t.Fatalf("expected canceled request not to hit remote server, got %d hits", got)
 	}
 }
+
+func TestHTTPClient_Webhook429TriggersSharedCooldown(t *testing.T) {
+	t.Parallel()
+
+	var hitCount int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&hitCount, 1)
+		if n == 1 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":"rate limit"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`[{"id":1,"url":"http://pipeline.local:8082/api/webhook"}]`))
+	}))
+	defer server.Close()
+
+	client := NewHTTPClient(models.PipelineSystemConfig{
+		GetWebhooksURL:     server.URL + "/projects/{REPO_ID}/hooks",
+		WebhookCallbackURL: "http://pipeline.local:8082/api/webhook",
+	}, nil, nil, server.Client())
+	client.SetCodeHubRateLimiter(utils.NewRateLimiter(utils.RateLimiterOptions{
+		PerMinute:       6000,
+		DefaultCooldown: 50 * time.Millisecond,
+		MaxCooldown:     120 * time.Millisecond,
+	}))
+
+	if _, err := client.CheckWebhookRegistered(context.Background(), "101", nil); !utils.IsHTTPStatus(err, http.StatusTooManyRequests) {
+		t.Fatalf("expected 429 error on first webhook check, got %v", err)
+	}
+
+	shortCtx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if _, err := client.CheckWebhookRegistered(shortCtx, "101", nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected second webhook check during cooldown to time out, got %v", err)
+	}
+	if got := atomic.LoadInt32(&hitCount); got != 1 {
+		t.Fatalf("expected cooldown to prevent second hit, got %d", got)
+	}
+}

@@ -246,6 +246,12 @@ func TestLoadConfig_ComplianceAndCodeHubDefaults(t *testing.T) {
 	if models.AppConfig.CodeHub.RateLimitPerMinute != 300 {
 		t.Errorf("expected CodeHub.RateLimitPerMinute=300, got %d", models.AppConfig.CodeHub.RateLimitPerMinute)
 	}
+	if models.AppConfig.CodeHub.RateLimitPerHour != 4800 {
+		t.Errorf("expected CodeHub.RateLimitPerHour=4800, got %d", models.AppConfig.CodeHub.RateLimitPerHour)
+	}
+	if models.AppConfig.CodeHub.RateLimitHourBurst != 0 {
+		t.Errorf("expected CodeHub.RateLimitHourBurst=0, got %d", models.AppConfig.CodeHub.RateLimitHourBurst)
+	}
 	if models.AppConfig.Compliance.AuditConcurrency != 10 {
 		t.Errorf("expected Compliance.AuditConcurrency=10, got %d", models.AppConfig.Compliance.AuditConcurrency)
 	}
@@ -283,6 +289,42 @@ func TestLoadConfig_ComplianceAndCodeHubDefaults(t *testing.T) {
 			}
 			if models.AppConfig.CodeHub.RateLimitPerMinute != tc.want {
 				t.Errorf("expected RateLimitPerMinute=%d, got %d", tc.want, models.AppConfig.CodeHub.RateLimitPerMinute)
+			}
+		})
+	}
+
+	// 验证 rate_limit_per_hour 与 rate_limit_hour_burst 缺省、自定义与 -1 关闭
+	const targetHourLine = "  rate_limit_per_hour: 4800                                            # CodeHub 远端接口全局每小时严格上限（次/小时，默认 4800，约为单用户 6000 次/小时配额的 80%；设 -1 可关闭小时限流）"
+	const targetBurstLine = "  rate_limit_hour_burst: 0                                             # 小时令牌桶突发额度（0 表示自动计算，默认 min(每分钟限额*2, 每小时限额/8)，耗尽后自动平滑降至稳态速率）"
+	if !strings.Contains(string(exampleData), targetHourLine) || !strings.Contains(string(exampleData), targetBurstLine) {
+		t.Fatalf("config.yaml.example missing expected rate_limit_per_hour / rate_limit_hour_burst lines")
+	}
+	hourCases := []struct {
+		name      string
+		hourRep   string
+		burstRep  string
+		wantHour  int
+		wantBurst int
+	}{
+		{name: "omitted defaults to 4800 and 0", hourRep: "", burstRep: "", wantHour: 4800, wantBurst: 0},
+		{name: "explicit 3600 and burst 400", hourRep: "  rate_limit_per_hour: 3600", burstRep: "  rate_limit_hour_burst: 400", wantHour: 3600, wantBurst: 400},
+		{name: "explicit -1 disables hour limit", hourRep: "  rate_limit_per_hour: -1", burstRep: "  rate_limit_hour_burst: 0", wantHour: -1, wantBurst: 0},
+	}
+	for _, tc := range hourCases {
+		t.Run("hour_"+tc.name, func(t *testing.T) {
+			models.AppConfig = models.Config{}
+			yamlContent := strings.Replace(string(exampleData), targetHourLine, tc.hourRep, 1)
+			yamlContent = strings.Replace(yamlContent, targetBurstLine, tc.burstRep, 1)
+			casePath := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(casePath, []byte(yamlContent), 0600); err != nil {
+				t.Fatalf("failed to write temp config: %v", err)
+			}
+			if err := models.LoadConfig(casePath); err != nil {
+				t.Fatalf("LoadConfig failed: %v", err)
+			}
+			if models.AppConfig.CodeHub.RateLimitPerHour != tc.wantHour || models.AppConfig.CodeHub.RateLimitHourBurst != tc.wantBurst {
+				t.Errorf("expected hour=%d burst=%d, got hour=%d burst=%d",
+					tc.wantHour, tc.wantBurst, models.AppConfig.CodeHub.RateLimitPerHour, models.AppConfig.CodeHub.RateLimitHourBurst)
 			}
 		})
 	}

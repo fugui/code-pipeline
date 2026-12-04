@@ -77,7 +77,11 @@ func NewContainer(db *gorm.DB, cfg *models.Config, opts *ContainerOptions) *Cont
 	store := repositories.NewStore(db)
 	tokenMgr := NewTokenManager(cfg.PipelineSystem.APIG, httpClient)
 
-	codehubLimiter := utils.NewRateLimiterPerMinute(cfg.CodeHub.RateLimitPerMinute, 1)
+	codehubLimiter := utils.NewRateLimiter(utils.RateLimiterOptions{
+		PerMinute: cfg.CodeHub.RateLimitPerMinute,
+		PerHour:   cfg.CodeHub.RateLimitPerHour,
+		HourBurst: cfg.CodeHub.RateLimitHourBurst,
+	})
 
 	pipelineClient := o.PipelineClient
 	if pipelineClient == nil {
@@ -130,6 +134,7 @@ func NewContainer(db *gorm.DB, cfg *models.Config, opts *ContainerOptions) *Cont
 	langService := NewLanguageService(cfg)
 	complianceSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, codehubClient, pipelineClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
 	complianceScheduler := NewComplianceScheduler(store.Compliance, store.ManagedRepos, complianceSvc, branchAuditor, cfg)
+	complianceScheduler.SetRateLimiter(codehubLimiter)
 	remediationSvc := NewComplianceRemediationService(complianceSvc, store.Compliance, store.ManagedRepos, codehubClient, pipelineClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
 	approvalsSvc := NewManagedApprovalService(store.Approvals, store.ApprovalReviewers, store.Users, store.ManagedGroups, store.ManagedRepos, codehubClient, pipelineClient, benchClient)
 	approvalsSvc.SetBaselineInitializer(remediationSvc)

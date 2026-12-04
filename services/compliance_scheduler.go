@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -14,11 +15,14 @@ import (
 
 	"code-pipeline/models"
 	"code-pipeline/repositories"
+	"code-pipeline/services/clients/codehub"
+	"code-pipeline/utils"
 )
 
 const (
 	defaultAuditRepoTimeout  = 10 * time.Second
 	defaultAuditBaseBackoff  = 200 * time.Millisecond
+	defaultAudit429Backoff   = 5 * time.Second
 	defaultAuditRetryCount   = 2
 	defaultAuditConcurrency  = 10
 	defaultSnapshotRetention = 90
@@ -35,6 +39,7 @@ type ComplianceScheduler struct {
 	complianceSvc  *ComplianceService
 	branchAuditor  BranchAuditor
 	cfg            *models.Config
+	rateLimiter    *utils.RateLimiter
 
 	repoTimeout  time.Duration
 	baseBackoff  time.Duration
@@ -136,6 +141,11 @@ func NewComplianceScheduler(
 	}
 }
 
+// SetRateLimiter 注入与 CodeHub 客户端共享的全局限流器，用于在单仓重试前等待 429 冷却窗口。
+func (s *ComplianceScheduler) SetRateLimiter(limiter *utils.RateLimiter) {
+	s.rateLimiter = limiter
+}
+
 // WithTiming 允许测试覆写单仓超时、退避基数与重试次数
 func (s *ComplianceScheduler) WithTiming(repoTimeout, baseBackoff time.Duration, retryCount int) *ComplianceScheduler {
 	if repoTimeout > 0 {
@@ -152,14 +162,22 @@ func (s *ComplianceScheduler) WithTiming(repoTimeout, baseBackoff time.Duration,
 }
 
 func (s *ComplianceScheduler) effectiveRepoTimeout(concurrency int) time.Duration {
-	if s.customTiming || s.cfg == nil || s.cfg.CodeHub.RateLimitPerMinute <= 0 {
+	if s.customTiming || s.cfg == nil {
+		return s.repoTimeout
+	}
+	effectivePerMin := utils.EffectiveSustainedRatePerMinute(utils.RateLimiterOptions{
+		PerMinute: s.cfg.CodeHub.RateLimitPerMinute,
+		PerHour:   s.cfg.CodeHub.RateLimitPerHour,
+		HourBurst: s.cfg.CodeHub.RateLimitHourBurst,
+	})
+	if effectivePerMin <= 0 {
 		return s.repoTimeout
 	}
 	if concurrency <= 0 {
 		concurrency = 1
 	}
-	// 按每仓约 6 个基础远端接口及分页余量（concurrency * 10 次请求）预留令牌排队预算，避免误触单仓超时
-	queueBudget := time.Duration(concurrency*10) * time.Minute / time.Duration(s.cfg.CodeHub.RateLimitPerMinute)
+	// 按每仓约 6 个基础远端接口及分页余量（concurrency * 10 次请求）除以有效稳态每分钟速率，预留令牌排队预算，避免误触单仓超时
+	queueBudget := time.Duration(math.Ceil((float64(concurrency*10) / effectivePerMin) * float64(time.Minute)))
 	return s.repoTimeout + queueBudget
 }
 
@@ -415,11 +433,12 @@ func (s *ComplianceScheduler) RunScheduledCycle(ctx context.Context) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	cycleCtx := codehub.WithRepoDetailCache(utils.WithRateLimitPriority(ctx, utils.RateLimitPriorityBackground))
 
 	if s.branchAuditor != nil {
-		s.branchAuditor.AuditAllReposBranches(ctx)
+		s.branchAuditor.AuditAllReposBranches(cycleCtx)
 	}
-	if ctx.Err() != nil {
+	if cycleCtx.Err() != nil {
 		return
 	}
 
@@ -431,15 +450,15 @@ func (s *ComplianceScheduler) RunScheduledCycle(ctx context.Context) {
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}
-	if err := s.complianceRepo.CreateAuditJob(ctx, job); err != nil {
+	if err := s.complianceRepo.CreateAuditJob(cycleCtx, job); err != nil {
 		log.Printf("[ComplianceScheduler] 创建定时巡检任务失败: %v", err)
 	} else {
-		jobCtx, cleanup := s.registerJobCancel(ctx, job.ID)
+		jobCtx, cleanup := s.registerJobCancel(cycleCtx, job.ID)
 		s.runAuditJob(jobCtx, job.ID)
 		cleanup()
 	}
 
-	if ctx.Err() != nil {
+	if cycleCtx.Err() != nil {
 		return
 	}
 
@@ -512,13 +531,24 @@ func (s *ComplianceScheduler) runAuditJob(ctx context.Context, jobID uint) {
 		concurrency = s.cfg.Compliance.AuditConcurrency
 	}
 	repoTimeout := s.effectiveRepoTimeout(concurrency)
-	rateLimit := 0
+	var (
+		rateLimitMin  int
+		rateLimitHour int
+		sustainedMin  float64
+	)
 	if s.cfg != nil {
-		rateLimit = s.cfg.CodeHub.RateLimitPerMinute
+		rateLimitMin = s.cfg.CodeHub.RateLimitPerMinute
+		rateLimitHour = s.cfg.CodeHub.RateLimitPerHour
+		sustainedMin = utils.EffectiveSustainedRatePerMinute(utils.RateLimiterOptions{
+			PerMinute: s.cfg.CodeHub.RateLimitPerMinute,
+			PerHour:   s.cfg.CodeHub.RateLimitPerHour,
+			HourBurst: s.cfg.CodeHub.RateLimitHourBurst,
+		})
 	}
-	log.Printf("[ComplianceScheduler] 启动全量合规巡检任务 job=%d, repos=%d, concurrency=%d, rate_limit=%d/min, repo_timeout=%s",
-		jobID, len(repos), concurrency, rateLimit, repoTimeout)
+	log.Printf("[ComplianceScheduler] 启动全量合规巡检任务 job=%d, repos=%d, concurrency=%d, rate_limit_min=%d/min, rate_limit_hour=%d/h, sustained=%.1f/min, repo_timeout=%s",
+		jobID, len(repos), concurrency, rateLimitMin, rateLimitHour, sustainedMin, repoTimeout)
 
+	bgCtx := utils.WithRateLimitPriority(ctx, utils.RateLimitPriorityBackground)
 	sem := make(chan struct{}, concurrency)
 	var (
 		workerWG     sync.WaitGroup
@@ -551,7 +581,7 @@ func (s *ComplianceScheduler) runAuditJob(ctx context.Context, jobID uint) {
 			defer workerWG.Done()
 			defer func() { <-sem }()
 
-			auditErr := s.auditSingleRepoWithRetryTimeout(ctx, &r, repoTimeout)
+			auditErr := s.auditSingleRepoWithRetryTimeout(bgCtx, &r, repoTimeout)
 
 			progMu.Lock()
 			completed++
@@ -603,13 +633,20 @@ func (s *ComplianceScheduler) auditSingleRepoWithRetryTimeout(ctx context.Contex
 	if repoTimeout <= 0 {
 		repoTimeout = s.repoTimeout
 	}
-	var lastErr error
+	var (
+		lastErr    error
+		lastWas429 bool
+	)
 	for attempt := 0; attempt <= s.retryCount; attempt++ {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if attempt > 0 {
-			backoff := s.baseBackoff << uint(attempt-1)
+			base := s.baseBackoff
+			if lastWas429 && !s.customTiming {
+				base = defaultAudit429Backoff
+			}
+			backoff := base << uint(attempt-1)
 			timer := time.NewTimer(backoff)
 			select {
 			case <-ctx.Done():
@@ -619,11 +656,19 @@ func (s *ComplianceScheduler) auditSingleRepoWithRetryTimeout(ctx context.Contex
 			}
 		}
 
+		// 若触发了全局 429 冷却，等待冷却结束后再开启单仓超时预算，防止排队等待冷却误触发 timeout
+		if s.rateLimiter != nil {
+			if err := s.rateLimiter.WaitCooldown(ctx); err != nil {
+				return err
+			}
+		}
+
 		attemptCtx, cancel := context.WithTimeout(ctx, repoTimeout)
 		baseline, resolveErr := s.complianceSvc.ResolveBaselineForRepo(attemptCtx, repo)
 		if resolveErr != nil {
 			cancel()
 			lastErr = resolveErr
+			lastWas429 = is429AuditReason(resolveErr.Error())
 			if isRetryableAuditReason(resolveErr.Error()) && attempt < s.retryCount {
 				continue
 			}
@@ -635,6 +680,7 @@ func (s *ComplianceScheduler) auditSingleRepoWithRetryTimeout(ctx context.Contex
 
 		if auditErr != nil {
 			lastErr = auditErr
+			lastWas429 = is429AuditReason(auditErr.Error())
 			if isRetryableAuditReason(auditErr.Error()) && attempt < s.retryCount {
 				continue
 			}
@@ -643,6 +689,7 @@ func (s *ComplianceScheduler) auditSingleRepoWithRetryTimeout(ctx context.Contex
 
 		// Fail-Closed 报告若包含由 429/5xx/超时引发的 unknown 项，执行指数退避重试
 		if reportHasRetryableUnknown(report) && attempt < s.retryCount {
+			lastWas429 = reportHas429Unknown(report)
 			continue
 		}
 		s.evaluateAndEmitDrift(ctx, repo, report)
@@ -698,6 +745,27 @@ func reportHasRetryableUnknown(report *models.RepoComplianceReport) bool {
 		}
 	}
 	return false
+}
+
+func reportHas429Unknown(report *models.RepoComplianceReport) bool {
+	if report == nil || report.UnknownChecks <= 0 || len(report.Details) == 0 {
+		return false
+	}
+	var results []models.ComplianceCheckResult
+	if err := json.Unmarshal(report.Details, &results); err != nil {
+		return false
+	}
+	for _, item := range results {
+		if item.Status == models.ComplianceStatusUnknown && is429AuditReason(item.ErrorReason) {
+			return true
+		}
+	}
+	return false
+}
+
+func is429AuditReason(reason string) bool {
+	lower := strings.ToLower(reason)
+	return strings.Contains(lower, "status=429") || strings.Contains(lower, "status code 429")
 }
 
 func isRetryableAuditReason(reason string) bool {

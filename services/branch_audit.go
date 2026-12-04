@@ -10,6 +10,7 @@ import (
 
 	"code-pipeline/models"
 	"code-pipeline/services/clients/codehub"
+	"code-pipeline/utils"
 	"gorm.io/gorm"
 )
 
@@ -39,6 +40,7 @@ func (a *GormBranchAuditor) AuditAllReposBranches(ctx context.Context) {
 		log.Println("[BranchAudit] Database is not initialized, skipping audit.")
 		return
 	}
+	ctx = utils.WithRateLimitPriority(ctx, utils.RateLimitPriorityBackground)
 	log.Println("[BranchAudit] Triggering stale branch audit for all managed repositories...")
 	var repos []models.ManagedRepository
 	if err := a.db.Where("is_active = ? AND is_archived = ?", true, false).Find(&repos).Error; err != nil {

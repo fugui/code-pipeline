@@ -11,6 +11,7 @@ import (
 
 	"code-pipeline/models"
 	"code-pipeline/services/clients/codehub"
+	"code-pipeline/utils"
 	"gorm.io/gorm"
 )
 
@@ -129,7 +130,8 @@ func (q *GroupSyncQueue) processTask(ctx context.Context, task SyncTask) {
 		return
 	}
 
-	if err := q.syncGroupRecursive(ctx, task.GroupID, task.UserID); err != nil {
+	bgCtx := utils.WithRateLimitPriority(ctx, utils.RateLimitPriorityBackground)
+	if err := q.syncGroupRecursive(bgCtx, task.GroupID, task.UserID); err != nil {
 		log.Printf("[SyncQueue] Error syncing group %d recursively: %v", task.GroupID, err)
 	}
 

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	"code-pipeline/models"
 	"code-pipeline/utils"
@@ -74,6 +76,69 @@ func IsVerifyServiceProbeErr(err error) bool {
 // IsVerifyServiceInvalidURLErr 判断错误是否为 Merge Gate verify_url 非法或不可达 (422 CH.00408040)
 func IsVerifyServiceInvalidURLErr(err error) bool {
 	return IsCodeHubErrorCode(err, ErrCodeVerifyServiceInvalidURL)
+}
+
+// IsTooManyRequestsErr 判断错误是否为远端 HTTP 429 限流错误（兼容 CodeHubAPIError 与 HTTPStatusError）。
+func IsTooManyRequestsErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var apiErr *CodeHubAPIError
+	if errors.As(err, &apiErr) && apiErr.HTTPStatus == http.StatusTooManyRequests {
+		return true
+	}
+	return utils.IsHTTPStatus(err, http.StatusTooManyRequests)
+}
+
+type repoDetailCacheCtxKey struct{}
+
+type repoDetailCache struct {
+	mu    sync.RWMutex
+	items map[string]RemoteRepoDetail
+}
+
+// WithRepoDetailCache 返回附带单周期仓详情内存缓存的上下文，供同周期跨步骤复用 GetRemoteRepoDetail。
+func WithRepoDetailCache(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if repoDetailCacheFromContext(ctx) != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, repoDetailCacheCtxKey{}, &repoDetailCache{
+		items: make(map[string]RemoteRepoDetail),
+	})
+}
+
+func repoDetailCacheFromContext(ctx context.Context) *repoDetailCache {
+	if ctx == nil {
+		return nil
+	}
+	cache, _ := ctx.Value(repoDetailCacheCtxKey{}).(*repoDetailCache)
+	return cache
+}
+
+func (c *repoDetailCache) get(projectID string) (*RemoteRepoDetail, bool) {
+	if c == nil {
+		return nil, false
+	}
+	c.mu.RLock()
+	item, ok := c.items[projectID]
+	c.mu.RUnlock()
+	if !ok {
+		return nil, false
+	}
+	copied := item
+	return &copied, true
+}
+
+func (c *repoDetailCache) set(projectID string, detail *RemoteRepoDetail) {
+	if c == nil || detail == nil {
+		return
+	}
+	c.mu.Lock()
+	c.items[projectID] = *detail
+	c.mu.Unlock()
 }
 
 func parseCodeHubError(err error) error {
@@ -153,9 +218,13 @@ type HTTPClient struct {
 // NewHTTPClient 构造注入 CodeHubConfig 与 *http.Client 的客户端实例
 func NewHTTPClient(cfg models.CodeHubConfig, httpClient *http.Client) *HTTPClient {
 	return &HTTPClient{
-		cfg:         cfg,
-		httpClient:  httpClient,
-		rateLimiter: utils.NewRateLimiterPerMinute(cfg.RateLimitPerMinute, 1),
+		cfg:        cfg,
+		httpClient: httpClient,
+		rateLimiter: utils.NewRateLimiter(utils.RateLimiterOptions{
+			PerMinute: cfg.RateLimitPerMinute,
+			PerHour:   cfg.RateLimitPerHour,
+			HourBurst: cfg.RateLimitHourBurst,
+		}),
 	}
 }
 
@@ -205,6 +274,9 @@ func (c *HTTPClient) sendRequestWithMeta(ctx context.Context, method, rawURL str
 	}
 	body, headers, err := utils.SendHTTPRequestWithMeta(ctx, c.httpClient, method, rawURL, payload, opt, expectedStatuses, contextMsg)
 	if err != nil {
+		if c.rateLimiter != nil && utils.IsHTTPStatus(err, http.StatusTooManyRequests) {
+			c.rateLimiter.NotifyRateLimited(utils.ParseRetryAfter(headers, time.Now()))
+		}
 		return nil, headers, parseCodeHubError(err)
 	}
 	return body, headers, nil

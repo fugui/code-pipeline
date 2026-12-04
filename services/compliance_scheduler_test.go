@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"code-pipeline/models"
 	"code-pipeline/repositories"
 	"code-pipeline/services/clients/codehub"
+	"code-pipeline/utils"
 
 	"gorm.io/datatypes"
 )
@@ -487,37 +489,59 @@ func TestComplianceScheduler_EffectiveRepoTimeoutWithRateLimit(t *testing.T) {
 	cases := []struct {
 		name               string
 		rateLimitPerMinute int
+		rateLimitPerHour   int
+		rateLimitHourBurst int
 		concurrency        int
 		customTimeout      time.Duration
 		want               time.Duration
 	}{
 		{
-			name:               "default 300/min with 10 concurrency extends to 30s",
+			name:               "minute-only 300/min with 10 concurrency extends to 30s",
 			rateLimitPerMinute: 300,
+			rateLimitPerHour:   -1,
 			concurrency:        10,
 			want:               30 * time.Second,
 		},
 		{
-			name:               "60/min with 5 concurrency extends to 60s",
+			name:               "default dual 300/min + 4800/h (70/min sustained) with 10 concurrency",
+			rateLimitPerMinute: 300,
+			rateLimitPerHour:   4800,
+			concurrency:        10,
+			want:               defaultAuditRepoTimeout + time.Duration(math.Ceil((100.0/70.0)*float64(time.Minute))),
+		},
+		{
+			name:               "60/min dominates 4800/h (70/min) with 5 concurrency extends to 60s",
 			rateLimitPerMinute: 60,
+			rateLimitPerHour:   4800,
 			concurrency:        5,
 			want:               60 * time.Second,
 		},
 		{
+			name:               "hour-only 3600/h with burst 600 (50/min sustained) and 5 concurrency",
+			rateLimitPerMinute: -1,
+			rateLimitPerHour:   3600,
+			rateLimitHourBurst: 600,
+			concurrency:        5,
+			want:               70 * time.Second,
+		},
+		{
 			name:               "disabled with -1 keeps default 10s",
 			rateLimitPerMinute: -1,
+			rateLimitPerHour:   -1,
 			concurrency:        10,
 			want:               defaultAuditRepoTimeout,
 		},
 		{
-			name:               "zero rate limit keeps default 10s",
+			name:               "zero rate limits keep default 10s",
 			rateLimitPerMinute: 0,
+			rateLimitPerHour:   0,
 			concurrency:        10,
 			want:               defaultAuditRepoTimeout,
 		},
 		{
 			name:               "custom WithTiming keeps explicit timeout",
 			rateLimitPerMinute: 60,
+			rateLimitPerHour:   4800,
 			concurrency:        10,
 			customTimeout:      3 * time.Second,
 			want:               3 * time.Second,
@@ -528,6 +552,8 @@ func TestComplianceScheduler_EffectiveRepoTimeoutWithRateLimit(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := &models.Config{}
 			cfg.CodeHub.RateLimitPerMinute = tc.rateLimitPerMinute
+			cfg.CodeHub.RateLimitPerHour = tc.rateLimitPerHour
+			cfg.CodeHub.RateLimitHourBurst = tc.rateLimitHourBurst
 			sched := NewComplianceScheduler(nil, nil, nil, nil, cfg)
 			if tc.customTimeout > 0 {
 				sched.WithTiming(tc.customTimeout, 0, 0)
@@ -738,5 +764,121 @@ func TestComplianceScheduler_CancelRunningAuditJobAndReEnqueue(t *testing.T) {
 	}
 	if finalOld.Status != models.AuditJobStatusCancelled || finalOld.ErrorMessage != manualCancelAuditReason {
 		t.Fatalf("unexpected persisted state for cancelled job: %+v", finalOld)
+	}
+}
+
+func TestComplianceScheduler_ScheduledCycleSharesRepoDetailCache(t *testing.T) {
+	db := setupIsolatedTestDB(t, "comp_sched_detail_cache")
+	store := repositories.NewStore(db)
+
+	var detailCalls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/projects/101":
+			atomic.AddInt32(&detailCalls, 1)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"id":101,"visibility":"private","security":"confidential","branch_count":1,"statistics":{"storage_size":10}}`))
+		case "/projects/101/repository/branches":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer server.Close()
+
+	mg := models.ManagedGroup{ID: 1, Name: "grp", Path: "grp", FullPath: "grp"}
+	db.Create(&mg)
+	db.Create(&models.ManagedRepository{ID: 101, ManagedGroupID: 1, Name: "r1", SSHURL: "s", IsActive: true})
+
+	rulesJSON, _ := json.Marshal([]models.ComplianceRule{
+		{Dimension: "global_config", CheckKey: "private_repo_required", Label: "私有仓", Severity: "critical", Enabled: true},
+	})
+	db.Create(&models.ComplianceBaseline{Name: "b", IsDefault: true, Rules: rulesJSON, GroupIDs: datatypes.JSON(`[]`)})
+
+	cfg := &models.Config{}
+	cfg.CodeHub.BaseURL = server.URL
+	chClient := codehub.NewHTTPClient(cfg.CodeHub, server.Client())
+	branchAuditor := NewBranchAuditor(db, chClient)
+	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, nil, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	sched := NewComplianceScheduler(store.Compliance, store.ManagedRepos, compSvc, branchAuditor, cfg).
+		WithTiming(5*time.Second, 5*time.Millisecond, 0)
+	t.Cleanup(func() {
+		sched.Stop()
+		sched.Wait()
+	})
+
+	sched.RunScheduledCycle(context.Background())
+
+	// 分支审计调用一次 GetRemoteProjectBranchCount，随后的合规巡检应命中同周期 GetRemoteRepoDetail 缓存
+	if got := atomic.LoadInt32(&detailCalls); got != 1 {
+		t.Fatalf("expected /projects/101 to be requested once via cycle cache, got %d", got)
+	}
+}
+
+func TestComplianceScheduler_429CooldownRecoveryWithoutTimeout(t *testing.T) {
+	db := setupIsolatedTestDB(t, "comp_sched_429_cooldown")
+	store := repositories.NewStore(db)
+
+	var detailCalls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/projects/101" {
+			if atomic.AddInt32(&detailCalls, 1) == 1 {
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"error":"rate limit"}`))
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"id":101,"visibility":"private","security":"confidential","statistics":{"storage_size":10}}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer server.Close()
+
+	mg := models.ManagedGroup{ID: 1, Name: "grp", Path: "grp", FullPath: "grp"}
+	db.Create(&mg)
+	db.Create(&models.ManagedRepository{ID: 101, ManagedGroupID: 1, Name: "cooldown-repo", SSHURL: "s", IsActive: true})
+
+	rulesJSON, _ := json.Marshal([]models.ComplianceRule{
+		{Dimension: "global_config", CheckKey: "private_repo_required", Label: "私有仓", Severity: "critical", Enabled: true},
+	})
+	db.Create(&models.ComplianceBaseline{Name: "b", IsDefault: true, Rules: rulesJSON, GroupIDs: datatypes.JSON(`[]`)})
+
+	cfg := &models.Config{}
+	cfg.CodeHub.BaseURL = server.URL
+
+	lim := utils.NewRateLimiter(utils.RateLimiterOptions{
+		PerMinute:       6000,
+		DefaultCooldown: 80 * time.Millisecond,
+		MaxCooldown:     200 * time.Millisecond,
+	})
+	chClient := codehub.NewHTTPClient(cfg.CodeHub, server.Client())
+	chClient.SetRateLimiter(lim)
+	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, nil, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	// 单仓超时 50ms < 80ms 冷却，验证 WaitCooldown 在开启单仓 attemptCtx 前等待，不误触发 timeout
+	sched := NewComplianceScheduler(store.Compliance, store.ManagedRepos, compSvc, &spyBranchAuditor{}, cfg).
+		WithTiming(50*time.Millisecond, 5*time.Millisecond, 1)
+	sched.SetRateLimiter(lim)
+	t.Cleanup(func() {
+		sched.Stop()
+		sched.Wait()
+	})
+
+	repo := models.ManagedRepository{ID: 101, ManagedGroupID: 1, Name: "cooldown-repo", SSHURL: "s", IsActive: true}
+	if err := sched.auditSingleRepoWithRetry(context.Background(), &repo); err != nil {
+		t.Fatalf("auditSingleRepoWithRetry with cooldown failed: %v", err)
+	}
+	if got := atomic.LoadInt32(&detailCalls); got != 2 {
+		t.Fatalf("expected 2 calls (1st 429 + 2nd success after cooldown), got %d", got)
+	}
+	report, err := store.Compliance.FindLatestReportByRepoID(context.Background(), 101)
+	if err != nil {
+		t.Fatalf("FindLatestReportByRepoID failed: %v", err)
+	}
+	if report.UnknownChecks != 0 || report.PassedChecks != 1 {
+		t.Fatalf("expected passed=1 unknown=0 after cooldown recovery, got passed=%d unknown=%d", report.PassedChecks, report.UnknownChecks)
 	}
 }

@@ -85,6 +85,9 @@ type PipelineSystemConfig struct {
 // DefaultCodeHubRateLimitPerMinute 定义 CodeHub 远端接口默认全局调用速率上限（次/分钟）
 const DefaultCodeHubRateLimitPerMinute = 300
 
+// DefaultCodeHubRateLimitPerHour 定义 CodeHub 远端接口默认每小时严格调用上限（次/小时，约为单用户 6000 次/小时配额的 80%）
+const DefaultCodeHubRateLimitPerHour = 4800
+
 type CodeHubConfig struct {
 	BaseURL                 string            `yaml:"base_url"`
 	GetMRsURL               string            `yaml:"get_mrs_url"`
@@ -99,6 +102,8 @@ type CodeHubConfig struct {
 	ProtectMergeLevels      string            `yaml:"protect_merge_levels"`
 	ServiceAccountName      string            `yaml:"service_account_name"`
 	RateLimitPerMinute      int               `yaml:"rate_limit_per_minute"`
+	RateLimitPerHour        int               `yaml:"rate_limit_per_hour"`
+	RateLimitHourBurst      int               `yaml:"rate_limit_hour_burst"`
 }
 
 // ComplianceConfig 配置合规巡检并发、快照保留周期与定时调度窗口。
@@ -246,6 +251,9 @@ func applyDefaults() {
 	}
 	if AppConfig.CodeHub.RateLimitPerMinute == 0 {
 		AppConfig.CodeHub.RateLimitPerMinute = DefaultCodeHubRateLimitPerMinute
+	}
+	if AppConfig.CodeHub.RateLimitPerHour == 0 {
+		AppConfig.CodeHub.RateLimitPerHour = DefaultCodeHubRateLimitPerHour
 	}
 	if AppConfig.Compliance.AuditConcurrency <= 0 {
 		AppConfig.Compliance.AuditConcurrency = 10

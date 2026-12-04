@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"code-pipeline/models"
+	"code-pipeline/utils"
 )
 
 func TestGetMrListFromGitRemote(t *testing.T) {
@@ -1040,5 +1041,111 @@ func TestHTTPClient_RateLimitContextCancel(t *testing.T) {
 	}
 	if got := atomic.LoadInt32(&hitCount); got != 1 {
 		t.Fatalf("expected only 1 remote request when second timed out waiting for limiter, got %d", got)
+	}
+}
+
+func TestHTTPClient_429TriggersLimiterCooldown(t *testing.T) {
+	t.Parallel()
+
+	var hitCount int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&hitCount, 1)
+		if n == 1 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":"too many requests"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"merge_request_setting":{"project_id":101}}`))
+	}))
+	defer server.Close()
+
+	client := NewHTTPClient(models.CodeHubConfig{
+		BaseURL: server.URL + "/api/v4",
+	}, server.Client())
+	lim := utils.NewRateLimiter(utils.RateLimiterOptions{
+		PerMinute:       6000,
+		DefaultCooldown: 50 * time.Millisecond,
+		MaxCooldown:     120 * time.Millisecond,
+	})
+	client.SetRateLimiter(lim)
+
+	_, err := client.GetRemoteMrSetting(context.Background(), "101")
+	if !IsTooManyRequestsErr(err) {
+		t.Fatalf("expected 429 error on first request, got %v", err)
+	}
+
+	// 立即发起第二次请求，应被全局冷却阻塞并超时（不会打到远端）
+	shortCtx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if _, err := client.GetRemoteMrSetting(shortCtx, "101"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected second request during cooldown to time out, got %v", err)
+	}
+	if got := atomic.LoadInt32(&hitCount); got != 1 {
+		t.Fatalf("expected second request blocked by cooldown, got hits=%d", got)
+	}
+
+	// 冷却结束后再次请求应成功恢复
+	if _, err := client.GetRemoteMrSetting(context.Background(), "101"); err != nil {
+		t.Fatalf("expected request after cooldown to succeed, got %v", err)
+	}
+	if got := atomic.LoadInt32(&hitCount); got != 2 {
+		t.Fatalf("expected 2 remote hits after recovery, got %d", got)
+	}
+}
+
+func TestHTTPClient_WithRepoDetailCache(t *testing.T) {
+	t.Parallel()
+
+	var hitCount int32
+	var returnErr atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hitCount, 1)
+		if returnErr.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"boom"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":101,"name":"demo","branch_count":3}`))
+	}))
+	defer server.Close()
+
+	client := NewHTTPClient(models.CodeHubConfig{
+		BaseURL: server.URL + "/api/v4",
+	}, server.Client())
+
+	// 错误响应不缓存
+	returnErr.Store(true)
+	cachedCtx := WithRepoDetailCache(context.Background())
+	if _, err := client.GetRemoteRepoDetail(cachedCtx, "101"); err == nil {
+		t.Fatalf("expected error when server returns 500")
+	}
+
+	// 成功响应后写入缓存，第二次调用复用缓存且不修改缓存副本
+	returnErr.Store(false)
+	d1, err := client.GetRemoteRepoDetail(cachedCtx, "101")
+	if err != nil {
+		t.Fatalf("GetRemoteRepoDetail failed: %v", err)
+	}
+	d1.Name = "mutated-local-copy"
+	d2, err := client.GetRemoteRepoDetail(cachedCtx, "101")
+	if err != nil {
+		t.Fatalf("cached GetRemoteRepoDetail failed: %v", err)
+	}
+	if d2.Name != "demo" || d2.BranchCount != 3 {
+		t.Fatalf("expected isolated cached detail, got %+v", d2)
+	}
+	if got := atomic.LoadInt32(&hitCount); got != 2 {
+		t.Fatalf("expected 2 HTTP hits (1 failed + 1 cached miss), got %d", got)
+	}
+
+	// 未携带缓存的普通 ctx 仍正常请求远端
+	if _, err := client.GetRemoteRepoDetail(context.Background(), "101"); err != nil {
+		t.Fatalf("uncached GetRemoteRepoDetail failed: %v", err)
+	}
+	if got := atomic.LoadInt32(&hitCount); got != 3 {
+		t.Fatalf("expected 3rd HTTP hit for uncached context, got %d", got)
 	}
 }

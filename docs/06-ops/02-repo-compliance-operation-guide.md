@@ -39,7 +39,9 @@ codehub:
   protect_push_levels: ""             # 默认保护分支允许直推的角色等级（"" 表示禁止任何人直推）
   protect_merge_levels: "35,40,50"    # 默认允许合入角色（30=Dev, 35=Committer, 40=Maintainer, 50=Owner）
   service_account_name: "svc-bot"     # 遇 403 CH.00401008 时在界面提示管理员加权的服务账号名（不含密钥）
-  rate_limit_per_minute: 300          # CodeHub 远端接口全局调用速率上限（次/分钟，默认 300；设 -1 可关闭限流）
+  rate_limit_per_minute: 300          # CodeHub 远端接口全局调用速率上限（次/分钟，默认 300；设 -1 可关闭分钟限流）
+  rate_limit_per_hour: 4800           # CodeHub 远端接口全局每小时严格上限（次/小时，默认 4800，约为单用户 6000/h 的 80%；设 -1 可关闭小时限流）
+  rate_limit_hour_burst: 0            # 小时令牌桶突发额度（0 表示自动计算，耗尽后自动平滑降至稳态速率）
 
 compliance:
   audit_concurrency: 10               # 全量合规巡检并发 Worker 数上限（默认 10）
@@ -49,7 +51,9 @@ compliance:
 ```
 
 > **提示**：
-> - `codehub.rate_limit_per_minute` 对所有 CodeHub 远端读写调用全局生效（默认 `300` 次/分钟），全量巡检调度器会自动根据并发数与限流速率为单仓超时追加令牌排队预算，降低大批量巡检触发远端限流（429）的概率。
+> - `codehub.rate_limit_per_minute`（默认 `300/min`）与 `codehub.rate_limit_per_hour`（默认 `4800/h`）串联成双层平滑令牌桶对所有 CodeHub 远端读写调用全局生效：短时小批量操作可使用小时突发额度维持高速响应，全量巡检或批量同步在突发耗尽后自动平滑降至小时稳态速率（默认 `70 次/分钟`），保证任意连续 60 分钟不超过小时上限；
+> - 共享限流器默认预留 15% 小时突发额度给前台交互请求，并优先放行人工交互调用；任一远端请求返回 `429` 时自动进入全局冷却窗口并触发单仓短路重试；
+> - 全量巡检调度器会自动根据并发数与有效稳态速率为单仓超时追加令牌排队预算，降低大批量巡检触发远端限流（429）或误超时的概率。
 > - 如需在本地通过原生 GitLab 进行联调验证，可参考 [gitlab-proxy/README.md](../../gitlab-proxy/README.md) 启动本地同构转换代理。
 
 ---

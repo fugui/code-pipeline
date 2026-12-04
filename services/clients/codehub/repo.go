@@ -194,6 +194,11 @@ type RemoteVerifyService struct {
 
 // GetRemoteRepoDetail 调用托管平台接口获取特定代码仓的详细信息
 func (c *HTTPClient) GetRemoteRepoDetail(ctx context.Context, projectID string) (*RemoteRepoDetail, error) {
+	cache := repoDetailCacheFromContext(ctx)
+	if cached, ok := cache.get(projectID); ok {
+		return cached, nil
+	}
+
 	baseURL, err := c.baseURL()
 	if err != nil {
 		return nil, err
@@ -215,6 +220,7 @@ func (c *HTTPClient) GetRemoteRepoDetail(ctx context.Context, projectID string) 
 
 	var resp WrappedResp
 	if err := json.Unmarshal(body, &resp); err == nil && resp.Status == "success" && resp.Result.ID > 0 {
+		cache.set(projectID, &resp.Result)
 		return &resp.Result, nil
 	}
 
@@ -223,6 +229,7 @@ func (c *HTTPClient) GetRemoteRepoDetail(ctx context.Context, projectID string) 
 		return nil, fmt.Errorf("failed to parse project details JSON: %w", err)
 	}
 
+	cache.set(projectID, &detail)
 	return &detail, nil
 }
 

@@ -224,3 +224,9 @@ func SendHTTPRequestWithMeta(ctx context.Context, client *http.Client, method, r
 	}
 	return body, resp.Header.Clone(), nil
 }
+
+// IsHTTPStatus 判断错误链中是否包含指定 HTTP 状态码的 HTTPStatusError。
+func IsHTTPStatus(err error, statusCode int) bool {
+	var statusErr *HTTPStatusError
+	return errors.As(err, &statusErr) && statusErr.StatusCode == statusCode
+}
