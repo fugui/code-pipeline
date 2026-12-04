@@ -90,14 +90,12 @@ func NewContainer(db *gorm.DB, cfg *models.Config, opts *ContainerOptions) *Cont
 			pStore = NewGormPipelineStore(db)
 		}
 		pc := pipeline.NewHTTPClient(cfg.PipelineSystem, tokenMgr, pStore, httpClient)
-		pc.SetCodeHubRateLimiter(codehubLimiter)
-		pc.SetCodeHubHeaders(cfg.CodeHub.Headers)
 		pipelineClient = pc
 	}
 
 	codehubClient := o.CodeHubClient
 	if codehubClient == nil {
-		ch := codehub.NewHTTPClient(cfg.CodeHub, httpClient)
+		ch := codehub.NewHTTPClient(cfg.EffectiveCodeHubConfig(), httpClient)
 		ch.SetRateLimiter(codehubLimiter)
 		codehubClient = ch
 	}
@@ -133,11 +131,11 @@ func NewContainer(db *gorm.DB, cfg *models.Config, opts *ContainerOptions) *Cont
 	committerCache := NewCommitterCache()
 	mergeGateEngine := NewDefaultMergeGateEngine(committerCache)
 	langService := NewLanguageService(cfg)
-	complianceSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, codehubClient, pipelineClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	complianceSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, codehubClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
 	complianceScheduler := NewComplianceScheduler(store.Compliance, store.ManagedRepos, complianceSvc, branchAuditor, cfg)
 	complianceScheduler.SetRateLimiter(codehubLimiter)
-	remediationSvc := NewComplianceRemediationService(complianceSvc, store.Compliance, store.ManagedRepos, codehubClient, pipelineClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
-	approvalsSvc := NewManagedApprovalService(store.Approvals, store.ApprovalReviewers, store.Users, store.ManagedGroups, store.ManagedRepos, codehubClient, pipelineClient, benchClient)
+	remediationSvc := NewComplianceRemediationService(complianceSvc, store.Compliance, store.ManagedRepos, codehubClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	approvalsSvc := NewManagedApprovalService(store.Approvals, store.ApprovalReviewers, store.Users, store.ManagedGroups, store.ManagedRepos, codehubClient, benchClient)
 	approvalsSvc.SetBaselineInitializer(remediationSvc)
 
 	return &Container{
@@ -158,12 +156,12 @@ func NewContainer(db *gorm.DB, cfg *models.Config, opts *ContainerOptions) *Cont
 		Languages:             langService,
 		MR:                    NewMRService(store.MrExec, store.CodeRepos, codehubClient),
 		Execution:             NewExecutionService(store.MrExec, store.Pipelines, store.ManagedRepos, store.CodeRepos, cfg),
-		Repos:                 NewRepoService(store.CodeRepos, store.Users, store.Pipelines, pipelineClient, cfg),
+		Repos:                 NewRepoService(store.CodeRepos, store.Users, store.Pipelines, pipelineClient, codehubClient, cfg),
 		Pipelines:             NewPipelineService(store.Pipelines, store, pipelineClient, cfg),
 		Schemes:               NewExecutionSchemeService(store.Pipelines, store.CodeRepos, pipelineClient, langService, cfg),
 		PipelineSync:          NewPipelineSyncService(store.Pipelines, store.CodeRepos, store, pipelineClient),
 		ManagedGroups:         NewManagedGroupService(store.ManagedGroups, store.ManagedRepos, store.Compliance, store, codehubClient, syncQueue),
-		ManagedRepos:          NewManagedRepoService(store.ManagedRepos, store.ManagedGroups, store.Users, store.CodeRepos, codehubClient, pipelineClient, benchClient, branchAuditor),
+		ManagedRepos:          NewManagedRepoService(store.ManagedRepos, store.ManagedGroups, store.Users, store.CodeRepos, codehubClient, benchClient, branchAuditor),
 		Approvals:             approvalsSvc,
 		ApprovalReviewers:     NewApprovalReviewerService(store.ApprovalReviewers, store.Approvals, store.Users, store.ManagedGroups),
 		Compliance:            complianceSvc,

@@ -17,7 +17,6 @@ import (
 	"code-pipeline/models"
 	"code-pipeline/repositories"
 	"code-pipeline/services/clients/codehub"
-	"code-pipeline/services/clients/pipeline"
 
 	"gorm.io/datatypes"
 )
@@ -100,7 +99,6 @@ type ComplianceRemediationService struct {
 	complianceRepo repositories.ComplianceRepository
 	managedRepo    repositories.ManagedRepoRepository
 	codehubClient  codehub.Client
-	pipelineClient pipeline.Client
 	codeRepoRepo   repositories.CodeRepoRepository
 	pipelineRepo   repositories.PipelineRepository
 	committerRepo  repositories.CommitterRepository
@@ -108,13 +106,12 @@ type ComplianceRemediationService struct {
 	repoLocks      sync.Map // key: uint (repoID) -> *sync.Mutex
 }
 
-// NewComplianceRemediationService 构造注入合规服务、仓储、外部客户端与配置的一键合格引擎
+// NewComplianceRemediationService 构造注入合规服务、仓储、CodeHub 客户端与配置的一键合格引擎
 func NewComplianceRemediationService(
 	complianceSvc *ComplianceService,
 	complianceRepo repositories.ComplianceRepository,
 	managedRepo repositories.ManagedRepoRepository,
 	codehubClient codehub.Client,
-	pipelineClient pipeline.Client,
 	codeRepoRepo repositories.CodeRepoRepository,
 	pipelineRepo repositories.PipelineRepository,
 	committerRepo repositories.CommitterRepository,
@@ -125,7 +122,6 @@ func NewComplianceRemediationService(
 		complianceRepo: complianceRepo,
 		managedRepo:    managedRepo,
 		codehubClient:  codehubClient,
-		pipelineClient: pipelineClient,
 		codeRepoRepo:   codeRepoRepo,
 		pipelineRepo:   pipelineRepo,
 		committerRepo:  committerRepo,
@@ -217,14 +213,15 @@ func (s *ComplianceRemediationService) captureSnapshot(ctx context.Context, repo
 		verifySvcs, vsErr = s.codehubClient.GetRemoteVerifyServices(ctx, repoStrID)
 	}()
 
-	hasWebhookCfg := s.pipelineClient != nil && s.cfg != nil &&
-		strings.TrimSpace(s.cfg.PipelineSystem.GetWebhooksURL) != "" &&
-		strings.TrimSpace(s.cfg.PipelineSystem.WebhookCallbackURL) != ""
+	effectiveCH := s.cfg.EffectiveCodeHubConfig()
+	hasWebhookCfg := s.codehubClient != nil && s.cfg != nil &&
+		(strings.TrimSpace(effectiveCH.BaseURL) != "" || strings.TrimSpace(effectiveCH.GetWebhooksURL) != "") &&
+		strings.TrimSpace(effectiveCH.WebhookCallbackURL) != ""
 	if hasWebhookCfg {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			whRegistered, whErr = s.pipelineClient.CheckWebhookRegistered(ctx, repoStrID, nil)
+			whRegistered, whErr = s.codehubClient.CheckWebhookRegistered(ctx, repoStrID, nil)
 		}()
 	}
 
@@ -307,7 +304,8 @@ func ComputePlanHash(snap *RemediationSnapshot, baselineID uint) string {
 func (s *ComplianceRemediationService) collectPreflightInfo(ctx context.Context, repo *models.ManagedRepository) remediationPreflightInfo {
 	info := remediationPreflightInfo{}
 	if s.cfg != nil {
-		info.hasWebhookCfg = s.pipelineClient != nil && strings.TrimSpace(s.cfg.PipelineSystem.WebhookCallbackURL) != ""
+		effectiveCH := s.cfg.EffectiveCodeHubConfig()
+		info.hasWebhookCfg = s.codehubClient != nil && strings.TrimSpace(effectiveCH.WebhookCallbackURL) != ""
 		info.callbackURL = strings.TrimRight(strings.TrimSpace(s.cfg.PipelineSystem.MergeGateCallbackURL), "/")
 		info.hasMergeGateCfg = info.callbackURL != ""
 	}
@@ -1063,10 +1061,10 @@ func (s *ComplianceRemediationService) executeApplySteps(
 		var whErr error
 		if before.WebhookRegistered {
 			r.Status = "success"
-		} else if s.pipelineClient == nil {
-			whErr = errors.New("pipeline client not configured")
+		} else if s.codehubClient == nil {
+			whErr = errors.New("codehub client not configured")
 		} else {
-			whErr = s.pipelineClient.RegisterWebhook(ctx, repoStrID, nil)
+			whErr = s.codehubClient.RegisterWebhook(ctx, repoStrID, nil)
 			if whErr == nil {
 				if updErr := s.managedRepo.UpdateFields(ctx, repo.ID, map[string]interface{}{
 					"webhook_registered": true,

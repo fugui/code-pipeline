@@ -206,6 +206,9 @@ type Client interface {
 	GetRemoteProjects(ctx context.Context, groupID uint) ([]RemoteProject, error)
 	ConfigureRemoteACL(ctx context.Context, targetType, targetID, principalType, principalID string, accessLevel int) error
 	GetRemoteRepoMembers(ctx context.Context, projectID string) ([]RemoteRepoMember, error)
+	CheckWebhookRegistered(ctx context.Context, projectID string, extraHeaders map[string]string) (bool, error)
+	RegisterWebhook(ctx context.Context, projectID string, extraHeaders map[string]string) error
+	UpdateRepoSettings(ctx context.Context, projectID string, extraHeaders map[string]string) error
 }
 
 // HTTPClient 为 CodeHub 平台客户端的默认 HTTP 实现
@@ -246,17 +249,33 @@ func (c *HTTPClient) baseURL() (string, error) {
 	return base, nil
 }
 
+func setHeaderCaseInsensitive(headers, lowerKeyMap map[string]string, key, value string) {
+	lk := strings.ToLower(strings.TrimSpace(key))
+	if lk == "" {
+		return
+	}
+	if prevKey, exists := lowerKeyMap[lk]; exists && prevKey != key {
+		delete(headers, prevKey)
+	}
+	lowerKeyMap[lk] = key
+	headers[key] = value
+}
+
 func (c *HTTPClient) buildHeaders(withJSONContentType bool, extra map[string]string) map[string]string {
 	reqHeaders := make(map[string]string, len(c.cfg.Headers)+len(extra)+2)
+	lowerKeyMap := make(map[string]string, len(c.cfg.Headers)+len(extra)+2)
 	for k, v := range c.cfg.Headers {
-		reqHeaders[k] = v
+		setHeaderCaseInsensitive(reqHeaders, lowerKeyMap, k, v)
 	}
-	reqHeaders["Accept"] = "application/json"
+	setHeaderCaseInsensitive(reqHeaders, lowerKeyMap, "Accept", "application/json")
 	if withJSONContentType {
-		reqHeaders["Content-Type"] = "application/json"
+		setHeaderCaseInsensitive(reqHeaders, lowerKeyMap, "Content-Type", "application/json")
 	}
 	for k, v := range extra {
-		reqHeaders[k] = v
+		if strings.TrimSpace(v) == "" {
+			continue
+		}
+		setHeaderCaseInsensitive(reqHeaders, lowerKeyMap, k, v)
 	}
 	return reqHeaders
 }

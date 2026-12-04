@@ -17,7 +17,6 @@ import (
 	"code-pipeline/models"
 	"code-pipeline/repositories"
 	"code-pipeline/services/clients/codehub"
-	"code-pipeline/services/clients/pipeline"
 
 	"gorm.io/gorm"
 )
@@ -43,6 +42,9 @@ type statefulRemediationCodeHub struct {
 	createBranchForce409 bool
 	nextVerifyID         uint
 	nextCreatedRepoID    uint
+	webhookRegistered    bool
+	registerErr          error
+	registerCalls        int
 }
 
 func newStatefulRemediationCodeHub() *statefulRemediationCodeHub {
@@ -301,31 +303,28 @@ func (m *statefulRemediationCodeHub) CreateRemoteBranch(_ context.Context, _, _,
 	return nil
 }
 
-type statefulRemediationPipeline struct {
-	pipeline.Client
-	webhookRegistered bool
-	registerErr       error
-	registerCalls     int
+func (m *statefulRemediationCodeHub) CheckWebhookRegistered(_ context.Context, _ string, _ map[string]string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.webhookRegistered, nil
 }
 
-func (p *statefulRemediationPipeline) CheckWebhookRegistered(_ context.Context, _ string, _ map[string]string) (bool, error) {
-	return p.webhookRegistered, nil
-}
-
-func (p *statefulRemediationPipeline) RegisterWebhook(_ context.Context, _ string, _ map[string]string) error {
-	p.registerCalls++
-	if p.registerErr != nil {
-		return p.registerErr
+func (m *statefulRemediationCodeHub) RegisterWebhook(_ context.Context, _ string, _ map[string]string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.registerCalls++
+	if m.registerErr != nil {
+		return m.registerErr
 	}
-	p.webhookRegistered = true
+	m.webhookRegistered = true
 	return nil
 }
 
-func (p *statefulRemediationPipeline) UpdateRepoSettings(_ context.Context, _ string, _ map[string]string) error {
+func (m *statefulRemediationCodeHub) UpdateRepoSettings(_ context.Context, _ string, _ map[string]string) error {
 	return nil
 }
 
-func setupRemediationTestFixture(t *testing.T, ch codehub.Client, pClient pipeline.Client) (*gorm.DB, *repositories.Store, *ComplianceService, *ComplianceRemediationService, *models.ManagedRepository) {
+func setupRemediationTestFixture(t *testing.T, ch codehub.Client) (*gorm.DB, *repositories.Store, *ComplianceService, *ComplianceRemediationService, *models.ManagedRepository) {
 	t.Helper()
 	db := testdb.SetupIsolatedDB(t, "pipeline_comp_rem", testutil.PipelineModels()...)
 	store := repositories.NewStore(db)
@@ -356,21 +355,20 @@ func setupRemediationTestFixture(t *testing.T, ch codehub.Client, pClient pipeli
 	}
 
 	cfg := &models.Config{}
-	cfg.PipelineSystem.GetWebhooksURL = "https://codehub.local/hooks"
-	cfg.PipelineSystem.WebhookCallbackURL = "https://pipeline.local/api/webhook"
-	cfg.PipelineSystem.MergeGateCallbackURL = "https://pipeline.local/api/merge-gate"
 	cfg.CodeHub.BaseURL = "https://codehub.local/api/v4"
+	cfg.CodeHub.WebhookCallbackURL = "https://pipeline.local/api/webhook"
+	cfg.PipelineSystem.MergeGateCallbackURL = "https://pipeline.local/api/merge-gate"
 	cfg.CodeHub.ProtectPushLevels = ""
 	cfg.CodeHub.ProtectMergeLevels = "35,40,50"
 	cfg.CodeHub.ServiceAccountName = "svc-code-bot"
 
 	compSvc := NewComplianceService(
 		store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals,
-		ch, pClient, store.CodeRepos, store.Pipelines, store.Committers, cfg,
+		ch, store.CodeRepos, store.Pipelines, store.Committers, cfg,
 	)
 	compSvc.EnsureDefaultBaseline(ctx)
 	remSvc := NewComplianceRemediationService(
-		compSvc, store.Compliance, store.ManagedRepos, ch, pClient,
+		compSvc, store.Compliance, store.ManagedRepos, ch,
 		store.CodeRepos, store.Pipelines, store.Committers, cfg,
 	)
 	return db, store, compSvc, remSvc, &repo
@@ -378,8 +376,7 @@ func setupRemediationTestFixture(t *testing.T, ch codehub.Client, pClient pipeli
 
 func TestComplianceRemediation_PlanPreflightAndSafeSelection(t *testing.T) {
 	ch := newStatefulRemediationCodeHub()
-	pClient := &statefulRemediationPipeline{}
-	_, _, _, remSvc, _ := setupRemediationTestFixture(t, ch, pClient)
+	_, _, _, remSvc, _ := setupRemediationTestFixture(t, ch)
 
 	ctx := context.Background()
 	plan, err := remSvc.Plan(ctx, 101, 501, []string{"user"})
@@ -444,8 +441,7 @@ func TestComplianceRemediation_PlanPreflightAndSafeSelection(t *testing.T) {
 
 func TestComplianceRemediation_ApplyVerifyAndRollbackSelective(t *testing.T) {
 	ch := newStatefulRemediationCodeHub()
-	pClient := &statefulRemediationPipeline{}
-	_, store, _, remSvc, _ := setupRemediationTestFixture(t, ch, pClient)
+	_, store, _, remSvc, _ := setupRemediationTestFixture(t, ch)
 	ctx := context.Background()
 
 	plan, err := remSvc.Plan(ctx, 101, 501, []string{"user"})
@@ -548,8 +544,7 @@ func TestComplianceRemediation_ApplyVerifyAndRollbackSelective(t *testing.T) {
 
 func TestComplianceRemediation_ErrorsAndPerRepoMutex(t *testing.T) {
 	ch := newStatefulRemediationCodeHub()
-	pClient := &statefulRemediationPipeline{}
-	_, _, _, remSvc, _ := setupRemediationTestFixture(t, ch, pClient)
+	_, _, _, remSvc, _ := setupRemediationTestFixture(t, ch)
 	ctx := context.Background()
 
 	// 1. CH.00401008 与 CH.00405174 错误码精确记录 + CH.00404001 降级
@@ -645,8 +640,7 @@ func (s *successBenchClient) SyncUserDepartmentsInBench(_ context.Context, _ []u
 
 func TestManagedApproval_InitBaselineOnCreateAndTwoStepProtectedBranch(t *testing.T) {
 	ch := newStatefulRemediationCodeHub()
-	pClient := &statefulRemediationPipeline{}
-	db, store, _, remSvc, _ := setupRemediationTestFixture(t, ch, pClient)
+	db, store, _, remSvc, _ := setupRemediationTestFixture(t, ch)
 	ctx := context.Background()
 
 	// 构建审核人、申请人、架构模块与部门
@@ -667,7 +661,7 @@ func TestManagedApproval_InitBaselineOnCreateAndTwoStepProtectedBranch(t *testin
 
 	approvalSvc := NewManagedApprovalService(
 		store.Approvals, store.ApprovalReviewers, store.Users,
-		store.ManagedGroups, store.ManagedRepos, ch, pClient, &successBenchClient{},
+		store.ManagedGroups, store.ManagedRepos, ch, &successBenchClient{},
 	)
 	approvalSvc.SetBaselineInitializer(remSvc)
 
@@ -766,11 +760,11 @@ func TestComplianceRemediation_BatchPlanAndApply(t *testing.T) {
 	cfg.CodeHub.BaseURL = "https://codehub.example.test"
 	cfg.Compliance.AuditConcurrency = 2
 
-	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, ch, nil, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, ch, store.CodeRepos, store.Pipelines, store.Committers, cfg)
 	if _, err := compSvc.GetGlobalBaseline(ctx); err != nil {
 		t.Fatalf("GetGlobalBaseline failed: %v", err)
 	}
-	remSvc := NewComplianceRemediationService(compSvc, store.Compliance, store.ManagedRepos, ch, nil, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	remSvc := NewComplianceRemediationService(compSvc, store.Compliance, store.ManagedRepos, ch, store.CodeRepos, store.Pipelines, store.Committers, cfg)
 
 	adminRoles := []string{commonAuth.RolePipelineAdmin}
 	planResp, err := remSvc.BatchPlan(ctx, 1, adminRoles, BatchRemediationPlanRequest{

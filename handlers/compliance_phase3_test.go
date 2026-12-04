@@ -89,10 +89,9 @@ func TestCompliancePhase3_BaselinesExemptionsAndBatchRemediationHTTP(t *testing.
 	userToken := makeToken(normalUser, []string{"user"}, false)
 	adminToken := makeToken(adminUser, []string{"pipeline_admin"}, true)
 
-	chClient := codehub.NewHTTPClient(cfg.CodeHub, mockCodeHub.Client())
+	chClient := codehub.NewHTTPClient(cfg.EffectiveCodeHubConfig(), mockCodeHub.Client())
 	svc := services.NewContainer(db, &cfg, &services.ContainerOptions{
-		CodeHubClient:  chClient,
-		PipelineClient: &mockRemHandlerPipelineClient{},
+		CodeHubClient: chClient,
 	})
 	h := New(svc, &cfg, db)
 	r := gin.New()

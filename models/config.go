@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -71,15 +72,15 @@ type PipelineSystemConfig struct {
 	CreateExecutionPlanBody   string            `yaml:"create_execution_plan_body"`
 	GetExecutionPlanURL       string            `yaml:"get_execution_plan_url"`
 	RuleSets                  map[string]string `yaml:"rule_sets"`
-	PipelineLinkTemplate      string            `yaml:"pipeline_link_template"`
-	LinkCheckerTaskURL        string            `yaml:"link_checker_task_url"`
-	GetWebhooksURL            string            `yaml:"get_webhooks_url"`     // 查询仓库 Webhook 列表的托管平台 API
-	CreateWebhookURL          string            `yaml:"create_webhook_url"`   // 创建 Webhook 的托管平台 API
-	CreateWebhookBody         string            `yaml:"create_webhook_body"`  // 创建 Webhook 的请求 Body 模板
-	WebhookCallbackURL        string            `yaml:"webhook_callback_url"` // 托管平台配置的完整 Webhook 回调 URL
-	UpdateRepoSettingsURL     string            `yaml:"update_repo_settings_url"`
-	UpdateRepoSettingsBody    string            `yaml:"update_repo_settings_body"`
-	MergeGateCallbackURL      string            `yaml:"merge_gate_callback_url"`
+	PipelineLinkTemplate   string `yaml:"pipeline_link_template"`
+	LinkCheckerTaskURL     string `yaml:"link_checker_task_url"`
+	GetWebhooksURL         string `yaml:"get_webhooks_url"`          // [兼容别名，已迁至 codehub.get_webhooks_url]
+	CreateWebhookURL       string `yaml:"create_webhook_url"`        // [兼容别名，已迁至 codehub.create_webhook_url]
+	CreateWebhookBody      string `yaml:"create_webhook_body"`       // [兼容别名，已迁至 codehub.create_webhook_body]
+	WebhookCallbackURL     string `yaml:"webhook_callback_url"`      // [兼容别名，已迁至 codehub.webhook_callback_url]
+	UpdateRepoSettingsURL  string `yaml:"update_repo_settings_url"`  // [兼容别名，已迁至 codehub.update_repo_settings_url]
+	UpdateRepoSettingsBody string `yaml:"update_repo_settings_body"` // [兼容别名，已迁至 codehub.update_repo_settings_body]
+	MergeGateCallbackURL   string `yaml:"merge_gate_callback_url"`
 }
 
 // DefaultCodeHubRateLimitPerMinute 定义 CodeHub 远端接口默认全局调用速率上限（次/分钟）
@@ -92,6 +93,12 @@ type CodeHubConfig struct {
 	BaseURL                 string            `yaml:"base_url"`
 	GetMRsURL               string            `yaml:"get_mrs_url"`
 	GetMembersURL           string            `yaml:"get_members_url"`
+	GetWebhooksURL          string            `yaml:"get_webhooks_url"`          // 可选覆写；留空默认基于 base_url 派生 /projects/{REPO_ID}/hooks
+	CreateWebhookURL        string            `yaml:"create_webhook_url"`        // 可选覆写；留空默认基于 base_url 派生 /projects/{REPO_ID}/hooks
+	CreateWebhookBody       string            `yaml:"create_webhook_body"`       // 创建 Webhook 的请求 Body 模板
+	WebhookCallbackURL      string            `yaml:"webhook_callback_url"`      // 本平台接收 Webhook 事件的回调 URL
+	UpdateRepoSettingsURL   string            `yaml:"update_repo_settings_url"`  // 可选覆写；留空默认基于 base_url 派生 /projects/{REPO_ID}/merge_requests/setting
+	UpdateRepoSettingsBody  string            `yaml:"update_repo_settings_body"` // 可选；修改代码仓设置的请求 Body 模板
 	Headers                 map[string]string `yaml:"headers"`
 	CreateRepoBody          string            `yaml:"create_repo_body"`
 	CreateBranchBody        string            `yaml:"create_branch_body"`
@@ -133,6 +140,33 @@ type Config struct {
 	Compliance     ComplianceConfig     `yaml:"compliance"`
 }
 
+// EffectiveCodeHubConfig 返回归一化后的 CodeHub 配置副本，并向后兼容老的 pipeline_system.* Webhook/仓设置配置项。
+func (c *Config) EffectiveCodeHubConfig() CodeHubConfig {
+	if c == nil {
+		return CodeHubConfig{}
+	}
+	ch := c.CodeHub
+	if strings.TrimSpace(ch.GetWebhooksURL) == "" {
+		ch.GetWebhooksURL = c.PipelineSystem.GetWebhooksURL
+	}
+	if strings.TrimSpace(ch.CreateWebhookURL) == "" {
+		ch.CreateWebhookURL = c.PipelineSystem.CreateWebhookURL
+	}
+	if strings.TrimSpace(ch.CreateWebhookBody) == "" {
+		ch.CreateWebhookBody = c.PipelineSystem.CreateWebhookBody
+	}
+	if strings.TrimSpace(ch.WebhookCallbackURL) == "" {
+		ch.WebhookCallbackURL = c.PipelineSystem.WebhookCallbackURL
+	}
+	if strings.TrimSpace(ch.UpdateRepoSettingsURL) == "" {
+		ch.UpdateRepoSettingsURL = c.PipelineSystem.UpdateRepoSettingsURL
+	}
+	if strings.TrimSpace(ch.UpdateRepoSettingsBody) == "" {
+		ch.UpdateRepoSettingsBody = c.PipelineSystem.UpdateRepoSettingsBody
+	}
+	return ch
+}
+
 var AppConfig Config
 
 func LoadConfig(filename string) error {
@@ -167,15 +201,6 @@ func LoadConfig(filename string) error {
 	if AppConfig.PipelineSystem.GetExecutionPlanURL == "" {
 		return fmt.Errorf("pipeline_system.get_execution_plan_url is required")
 	}
-	if AppConfig.PipelineSystem.CreateWebhookBody == "" {
-		return fmt.Errorf("pipeline_system.create_webhook_body is required")
-	}
-	if AppConfig.PipelineSystem.UpdateRepoSettingsURL == "" {
-		return fmt.Errorf("pipeline_system.update_repo_settings_url is required")
-	}
-	if AppConfig.PipelineSystem.UpdateRepoSettingsBody == "" {
-		return fmt.Errorf("pipeline_system.update_repo_settings_body is required")
-	}
 	if AppConfig.CodeHub.BaseURL == "" {
 		return fmt.Errorf("codehub.base_url is required")
 	}
@@ -184,9 +209,6 @@ func LoadConfig(filename string) error {
 	}
 	if AppConfig.CodeHub.CreateBranchBody == "" {
 		return fmt.Errorf("codehub.create_branch_body is required")
-	}
-	if AppConfig.CodeHub.ConfigureProtectionBody == "" {
-		return fmt.Errorf("codehub.configure_protection_body is required")
 	}
 	if AppConfig.CodeHub.ConfigureACLBody == "" {
 		return fmt.Errorf("codehub.configure_acl_body is required")
@@ -225,8 +247,13 @@ func applyDefaults() {
 		AppConfig.Auth.JWTSecret = hex.EncodeToString(randomBytes)
 		log.Println("[Auth] WARNING: jwt_secret not configured. Using ephemeral random secret.")
 	}
-	if AppConfig.CodeHub.GetMRsURL == "" {
-		AppConfig.CodeHub.GetMRsURL = "http://192.168.56.18:9080/api/v1/projects/{REPO_ID}/merge_requests"
+	AppConfig.CodeHub = AppConfig.EffectiveCodeHubConfig()
+	if strings.TrimSpace(AppConfig.CodeHub.GetMRsURL) == "" {
+		if base := strings.TrimRight(strings.TrimSpace(AppConfig.CodeHub.BaseURL), "/"); base != "" {
+			AppConfig.CodeHub.GetMRsURL = base + "/projects/{REPO_ID}/merge_requests"
+		} else {
+			AppConfig.CodeHub.GetMRsURL = "http://192.168.56.18:9080/api/v1/projects/{REPO_ID}/merge_requests"
+		}
 	}
 	if AppConfig.CodeHub.Headers == nil {
 		AppConfig.CodeHub.Headers = map[string]string{

@@ -3,7 +3,6 @@ package services
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -13,20 +12,9 @@ import (
 	"code-pipeline/models"
 	"code-pipeline/repositories"
 	"code-pipeline/services/clients/codehub"
-	"code-pipeline/services/clients/pipeline"
 
 	"gorm.io/datatypes"
 )
-
-type mockWebhookPipelineClient struct {
-	pipeline.Client
-	registered bool
-	err        error
-}
-
-func (m *mockWebhookPipelineClient) CheckWebhookRegistered(_ context.Context, _ string, _ map[string]string) (bool, error) {
-	return m.registered, m.err
-}
 
 func TestDefaultComplianceRules(t *testing.T) {
 	rules := DefaultComplianceRules()
@@ -64,7 +52,7 @@ func TestDefaultComplianceRules(t *testing.T) {
 func TestEnsureDefaultBaselineAndGetGlobalBaseline(t *testing.T) {
 	db := setupIsolatedTestDB(t, "pipeline_compliance")
 	store := repositories.NewStore(db)
-	svc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, nil, nil, store.CodeRepos, store.Pipelines, store.Committers, &models.Config{})
+	svc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, nil, store.CodeRepos, store.Pipelines, store.Committers, &models.Config{})
 	ctx := context.Background()
 
 	baseline, err := svc.GetGlobalBaseline(ctx)
@@ -189,6 +177,9 @@ func TestAuditRepoComplianceWithMockServer(t *testing.T) {
 					"new_member_roles": [{"access_level": 35, "role_name": "Committer"}]
 				}
 			]`))
+		case "/projects/101/hooks":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`[{"id":1,"url":"http://192.168.56.18:8082/api/webhook"}]`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -198,13 +189,11 @@ func TestAuditRepoComplianceWithMockServer(t *testing.T) {
 	cfg := &models.Config{}
 	cfg.CodeHub.BaseURL = mockServer.URL
 	cfg.CodeHub.StorageSizeUnit = "mb"
-	cfg.PipelineSystem.GetWebhooksURL = mockServer.URL + "/hooks"
-	cfg.PipelineSystem.WebhookCallbackURL = "http://192.168.56.18:8082/api/webhook"
+	cfg.CodeHub.WebhookCallbackURL = "http://192.168.56.18:8082/api/webhook"
 	cfg.PipelineSystem.MergeGateCallbackURL = "http://192.168.56.18:8082/api/merge-gate"
 
-	chClient := codehub.NewHTTPClient(cfg.CodeHub, mockServer.Client())
-	pClient := &mockWebhookPipelineClient{registered: true}
-	svc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, pClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	chClient := codehub.NewHTTPClient(cfg.EffectiveCodeHubConfig(), mockServer.Client())
+	svc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
 
 	depID := uint(1)
 	subID := uint(2)
@@ -291,13 +280,11 @@ func TestAuditRepoCompliance_FailClosedUnknownOnRemoteError(t *testing.T) {
 
 	cfg := &models.Config{}
 	cfg.CodeHub.BaseURL = mockServer.URL
-	cfg.PipelineSystem.GetWebhooksURL = mockServer.URL + "/hooks"
-	cfg.PipelineSystem.WebhookCallbackURL = "http://192.168.56.18:8082/api/webhook"
+	cfg.CodeHub.WebhookCallbackURL = "http://192.168.56.18:8082/api/webhook"
 	cfg.PipelineSystem.MergeGateCallbackURL = "http://192.168.56.18:8082/api/merge-gate"
 
-	chClient := codehub.NewHTTPClient(cfg.CodeHub, mockServer.Client())
-	pClient := &mockWebhookPipelineClient{err: errors.New("webhook api 500")}
-	svc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, pClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	chClient := codehub.NewHTTPClient(cfg.EffectiveCodeHubConfig(), mockServer.Client())
+	svc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
 
 	repo := models.ManagedRepository{ID: 101, Name: "err-repo", DefaultBranch: "master", OwnerID: 1, WebhookRegistered: true}
 	db.Create(&repo)
@@ -398,7 +385,7 @@ func TestAuditRepoCompliance_ProtectedBranchTruthTable(t *testing.T) {
 			cfg := &models.Config{}
 			cfg.CodeHub.BaseURL = server.URL
 			chClient := codehub.NewHTTPClient(cfg.CodeHub, server.Client())
-			svc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, nil, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+			svc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
 			repo := models.ManagedRepository{ID: 101, Name: "pb-repo", DefaultBranch: "master"}
 			db.Create(&repo)
 
@@ -441,6 +428,9 @@ func TestAuditRepoCompliance_MergeGateDualCheckAndWebhookSync(t *testing.T) {
 		case "/projects/101/mr_verify_services":
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(verifySvcJSON))
+		case "/projects/101/hooks":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`[]`))
 		default:
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{}`))
@@ -450,13 +440,11 @@ func TestAuditRepoCompliance_MergeGateDualCheckAndWebhookSync(t *testing.T) {
 
 	cfg := &models.Config{}
 	cfg.CodeHub.BaseURL = server.URL
-	cfg.PipelineSystem.GetWebhooksURL = server.URL + "/hooks"
-	cfg.PipelineSystem.WebhookCallbackURL = "http://192.168.56.18:8082/api/webhook"
+	cfg.CodeHub.WebhookCallbackURL = "http://192.168.56.18:8082/api/webhook"
 	cfg.PipelineSystem.MergeGateCallbackURL = "http://192.168.56.18:8082/api/merge-gate"
 
-	chClient := codehub.NewHTTPClient(cfg.CodeHub, server.Client())
-	pClient := &mockWebhookPipelineClient{registered: false}
-	svc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, pClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	chClient := codehub.NewHTTPClient(cfg.EffectiveCodeHubConfig(), server.Client())
+	svc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
 
 	// 本地错误缓存 WebhookRegistered=true，远端实际为 false，巡检应修正为 false
 	repo := models.ManagedRepository{ID: 101, Name: "mg-repo", DefaultBranch: "master", WebhookRegistered: true}
@@ -535,7 +523,7 @@ func TestAuditRepoCompliance_StorageUnitMBAndBytes(t *testing.T) {
 	cfgBytes := &models.Config{}
 	cfgBytes.CodeHub.BaseURL = server.URL
 	cfgBytes.CodeHub.StorageSizeUnit = "bytes"
-	svcBytes := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, codehub.NewHTTPClient(cfgBytes.CodeHub, server.Client()), nil, store.CodeRepos, store.Pipelines, store.Committers, cfgBytes)
+	svcBytes := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, codehub.NewHTTPClient(cfgBytes.CodeHub, server.Client()), store.CodeRepos, store.Pipelines, store.Committers, cfgBytes)
 	baseline, _ := svcBytes.GetGlobalBaseline(context.Background())
 
 	repBytes, err := svcBytes.AuditRepoCompliance(context.Background(), &repo, baseline)
@@ -553,7 +541,7 @@ func TestAuditRepoCompliance_StorageUnitMBAndBytes(t *testing.T) {
 	cfgMB := &models.Config{}
 	cfgMB.CodeHub.BaseURL = server.URL
 	cfgMB.CodeHub.StorageSizeUnit = "mb"
-	svcMB := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, codehub.NewHTTPClient(cfgMB.CodeHub, server.Client()), nil, store.CodeRepos, store.Pipelines, store.Committers, cfgMB)
+	svcMB := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, codehub.NewHTTPClient(cfgMB.CodeHub, server.Client()), store.CodeRepos, store.Pipelines, store.Committers, cfgMB)
 	repMB, err := svcMB.AuditRepoCompliance(context.Background(), &repo, baseline)
 	if err != nil {
 		t.Fatalf("audit mb failed: %v", err)
@@ -584,7 +572,7 @@ func TestResolveBaselineForRepo_GroupPrecedence(t *testing.T) {
 	db.Create(&repoInChild)
 	db.Create(&repoInOther)
 
-	svc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, nil, nil, store.CodeRepos, store.Pipelines, store.Committers, &models.Config{})
+	svc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, nil, store.CodeRepos, store.Pipelines, store.Committers, &models.Config{})
 	defBaseline, err := svc.GetGlobalBaseline(ctx)
 	if err != nil {
 		t.Fatalf("GetGlobalBaseline failed: %v", err)
@@ -652,7 +640,7 @@ func TestAuditRepoCompliance_ExemptionActiveAndExpired(t *testing.T) {
 
 	cfg := &models.Config{}
 	cfg.CodeHub.BaseURL = server.URL
-	svc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, codehub.NewHTTPClient(cfg.CodeHub, server.Client()), nil, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	svc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, codehub.NewHTTPClient(cfg.CodeHub, server.Client()), store.CodeRepos, store.Pipelines, store.Committers, cfg)
 	baseline, err := svc.GetGlobalBaseline(ctx)
 	if err != nil {
 		t.Fatalf("GetGlobalBaseline failed: %v", err)
@@ -759,13 +747,11 @@ func TestAuditRepoCompliance_OnDemandCallsAnd429ShortCircuit(t *testing.T) {
 
 	cfg := &models.Config{}
 	cfg.CodeHub.BaseURL = server.URL
-	cfg.PipelineSystem.GetWebhooksURL = server.URL + "/hooks"
-	cfg.PipelineSystem.WebhookCallbackURL = "http://pipeline.local:8082/api/webhook"
+	cfg.CodeHub.WebhookCallbackURL = "http://pipeline.local:8082/api/webhook"
 	cfg.PipelineSystem.MergeGateCallbackURL = "http://pipeline.local:8082/api/merge-gate"
 
-	chClient := codehub.NewHTTPClient(cfg.CodeHub, server.Client())
-	pClient := &mockWebhookPipelineClient{registered: true}
-	svc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, pClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	chClient := codehub.NewHTTPClient(cfg.EffectiveCodeHubConfig(), server.Client())
+	svc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
 
 	// 场景 1：仅启用 private_repo_required + disable_merge_by_self + default_branch_protected
 	// 不应触发 /members/all、/mr_verify_services、/hooks 等未启用项接口

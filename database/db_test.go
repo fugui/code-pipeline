@@ -328,4 +328,31 @@ func TestLoadConfig_ComplianceAndCodeHubDefaults(t *testing.T) {
 			}
 		})
 	}
+
+	// 验证 GetMRsURL 由 CodeHub.BaseURL 自动派生，且老 pipeline_system.* Webhook 配置向 CodeHub.* 兼容回落
+	if models.AppConfig.CodeHub.GetMRsURL != "http://192.168.56.18:9080/api/v1/projects/{REPO_ID}/merge_requests" {
+		t.Errorf("expected derived CodeHub.GetMRsURL, got %q", models.AppConfig.CodeHub.GetMRsURL)
+	}
+	if models.AppConfig.CodeHub.WebhookCallbackURL != "http://192.168.56.18:8082/api/webhook" {
+		t.Errorf("expected CodeHub.WebhookCallbackURL populated, got %q", models.AppConfig.CodeHub.WebhookCallbackURL)
+	}
+	legacyCfg := models.Config{
+		CodeHub: models.CodeHubConfig{
+			BaseURL: "https://repo-api.example.com/api/v4",
+		},
+		PipelineSystem: models.PipelineSystemConfig{
+			GetWebhooksURL:         "https://legacy.example.com/hooks",
+			CreateWebhookURL:       "https://legacy.example.com/hooks",
+			CreateWebhookBody:      `{"url":"{WEBHOOK_URL}"}`,
+			WebhookCallbackURL:     "http://legacy.local/api/webhook",
+			UpdateRepoSettingsURL:  "https://legacy.example.com/settings",
+			UpdateRepoSettingsBody: `{"enabled":true}`,
+		},
+	}
+	eff := legacyCfg.EffectiveCodeHubConfig()
+	if eff.GetWebhooksURL != "https://legacy.example.com/hooks" ||
+		eff.WebhookCallbackURL != "http://legacy.local/api/webhook" ||
+		eff.UpdateRepoSettingsBody != `{"enabled":true}` {
+		t.Fatalf("expected EffectiveCodeHubConfig fallback from PipelineSystem, got %+v", eff)
+	}
 }

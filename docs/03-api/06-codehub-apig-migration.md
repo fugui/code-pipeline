@@ -24,22 +24,28 @@
 
 ## 三、修改内容
 
-### 3.1 配置层（`config.yaml` / `config.yaml.example`）
+### 3.1 配置层收敛（`config.yaml` / `config.yaml.example`）
 
-| 配置项 | 修改 |
+在完成 APIG 迁移后，所有 CodeHub 域端点路径已确定且统一收敛到 `codehub.*` 下，以 `codehub.base_url` 作为单一事实源：
+
+| 配置项 | 变更与默认值 |
 | :--- | :--- |
-| `pipeline_system.get_webhooks_url` | 切换至 APIG 网关 `.../api/v4/projects/{REPO_ID}/hooks`（去掉会被覆盖的 query 串） |
-| `pipeline_system.create_webhook_url` | 切换至 APIG 网关 `.../api/v4/projects/{REPO_ID}/hooks` |
-| `pipeline_system.update_repo_settings_url` | 切换至 APIG 网关单数路径 `.../api/v4/projects/{REPO_ID}/merge_requests/setting` |
-| `codehub.configure_protection_body` | 精简为两步建规第一步 `{"name":"{BRANCH_PATTERN}"}`（旧字段全部被 POST 静默忽略） |
+| `codehub.get_webhooks_url` | **可选覆写**（留空自动派生 `{codehub.base_url}/projects/{REPO_ID}/hooks`） |
+| `codehub.create_webhook_url` | **可选覆写**（留空自动派生 `{codehub.base_url}/projects/{REPO_ID}/hooks`） |
+| `codehub.update_repo_settings_url` | **可选覆写**（留空自动派生 `{codehub.base_url}/projects/{REPO_ID}/merge_requests/setting`） |
+| `codehub.get_mrs_url` | **可选覆写**（留空自动派生 `{codehub.base_url}/projects/{REPO_ID}/merge_requests`） |
+| `codehub.webhook_callback_url` / `create_webhook_body` | 由 `pipeline_system.*` 归位至 `codehub.*` |
+| `codehub.update_repo_settings_body` | **可选**（留空时 `RegisterWebhook` 不额外调用仓设置修改） |
+| `codehub.configure_protection_body` | **可选**（留空默认发送 `{"name":"{BRANCH_PATTERN}"}`） |
 
-> 说明：`config.yaml.example` 中默认保留本地 `gitlab-proxy` 地址，生产部署请在 `config.yaml`（不入库）中将上述三个 URL 指向生产 `repo-api` APIG 网关。
+> **向下兼容**：现网 `config.yaml` 中仍保留在 `pipeline_system.*` 下的老字段会由 `Config.EffectiveCodeHubConfig()` 自动回落读取，无需强制停机改配置；新部署只需配置 `codehub.base_url`、`codehub.webhook_callback_url` 与 `codehub.create_webhook_body`。
 
 ### 3.2 代码层
 
-1. **pipeline 客户端注入并合并 CodeHub 鉴权头**（`services/clients/pipeline/`）：
-   - 合规引擎与修复流程调 `CheckWebhookRegistered` / `RegisterWebhook` 时传入 `headers=nil`，而前端 UI 入口（`handlers/repo.go`、`handlers/managed_approval.go`）经 `prepareRequestHeaders(c)` 传入非 nil 的 `Cookie` / `x-requested-with` map；APIG 网关缺少 `X-Apig-AppCode` + `private-token` 会直接返回 `401 APIG.0303`。
-   - 方案：`HTTPClient` 增加 `codehubHeaders` 字段与 `SetCodeHubHeaders` 注入口（镜像 `SetCodeHubRateLimiter` 模式），`container.go` 注入 `cfg.CodeHub.Headers`。`resolveCodeHubHeaders` 以 `codehubHeaders` 为基底，再合并调用方显式传入的非空白请求头（按小写键去重覆盖），保证无论是后台 `nil` 调用还是前端透传调用均携带 APIG 鉴权头。
+1. **Webhook 与仓设置归位 `codehub.Client`**（`services/clients/codehub/webhook.go`、`services/clients/pipeline/`）：
+   - 将 `CheckWebhookRegistered` / `RegisterWebhook` / `UpdateRepoSettings` 从 `pipeline.Client` 迁至 `codehub.Client`，移除 `pipeline.HTTPClient` 上的 `SetCodeHubRateLimiter` 与 `SetCodeHubHeaders` 反向注入，消除跨客户端耦合；
+   - `codehub.HTTPClient.buildHeaders` 统一以 `codehub.headers`（`X-Apig-AppCode` + `private-token`）为基底，合并调用方（如前端 UI `prepareRequestHeaders` 透传 `Cookie`/`x-requested-with`）的非空白头（按小写键去重覆盖），保证所有后台与前台入口均携带 APIG 鉴权头并自动共享 `codehub.rateLimiter` 限流；
+   - `ManagedApprovalService` 在 `repo_create` 时改调 `codehubClient.RegisterWebhook`，仅在其失败时兜底单独调用 `UpdateRepoSettings`，避免与 `RegisterWebhook` 内部调用重复。
 2. **修复 `UpdateProtectedBranch` 顶层字段 bug**（`services/clients/codehub/branch.go`）：
    - 现网 A/B 对照实验证实，顶层 `push_access_levels` / `merge_access_levels` 会被服务端**部分误解**（push 角色不生效、merge 角色被清乱）；正确格式为 `access_level_string: {"push_access_levels": "...", "merge_access_levels": "..."}` 对象包裹。
    - 已移除未使用的字符串字段 `AccessLevelString`，改为统一输出 `access_level_string` 对象（调用方接口 `UpdateProtectedBranchInput` 不变）；并同步更新 `gitlab-proxy/proxy.go` 同构支持对象格式。

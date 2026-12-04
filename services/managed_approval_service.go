@@ -15,7 +15,6 @@ import (
 	"code-pipeline/models"
 	"code-pipeline/repositories"
 	"code-pipeline/services/clients/codehub"
-	"code-pipeline/services/clients/pipeline"
 
 	"gorm.io/datatypes"
 )
@@ -67,15 +66,14 @@ type CreateApprovalInput struct {
 
 // ManagedApprovalService 封装代码仓/保护分支审批单流转服务
 type ManagedApprovalService struct {
-	approvalRepo   repositories.ApprovalRepository
-	reviewerRepo   repositories.ApprovalReviewerRepository
-	userRepo       repositories.UserDeptRepository
-	groupRepo      repositories.ManagedGroupRepository
-	managedRepo    repositories.ManagedRepoRepository
-	codehubClient  codehub.Client
-	pipelineClient pipeline.Client
-	benchClient    BenchSyncClient
-	baselineInit   BaselineInitializer
+	approvalRepo  repositories.ApprovalRepository
+	reviewerRepo  repositories.ApprovalReviewerRepository
+	userRepo      repositories.UserDeptRepository
+	groupRepo     repositories.ManagedGroupRepository
+	managedRepo   repositories.ManagedRepoRepository
+	codehubClient codehub.Client
+	benchClient   BenchSyncClient
+	baselineInit  BaselineInitializer
 }
 
 // SetBaselineInitializer 注入合规基线初始化器（避免容器初始化时的循环依赖）
@@ -91,18 +89,16 @@ func NewManagedApprovalService(
 	groupRepo repositories.ManagedGroupRepository,
 	managedRepo repositories.ManagedRepoRepository,
 	codehubClient codehub.Client,
-	pipelineClient pipeline.Client,
 	benchClient BenchSyncClient,
 ) *ManagedApprovalService {
 	return &ManagedApprovalService{
-		approvalRepo:   approvalRepo,
-		reviewerRepo:   reviewerRepo,
-		userRepo:       userRepo,
-		groupRepo:      groupRepo,
-		managedRepo:    managedRepo,
-		codehubClient:  codehubClient,
-		pipelineClient: pipelineClient,
-		benchClient:    benchClient,
+		approvalRepo:  approvalRepo,
+		reviewerRepo:  reviewerRepo,
+		userRepo:      userRepo,
+		groupRepo:     groupRepo,
+		managedRepo:   managedRepo,
+		codehubClient: codehubClient,
+		benchClient:   benchClient,
 	}
 }
 
@@ -831,14 +827,15 @@ func (s *ManagedApprovalService) Approve(ctx context.Context, id uint, approverI
 
 		projectIDStr := strconv.Itoa(int(remoteID))
 		webhookRegistered := false
-		if s.pipelineClient != nil {
-			if whErr := s.pipelineClient.RegisterWebhook(ctx, projectIDStr, headers); whErr != nil {
+		if s.codehubClient != nil {
+			if whErr := s.codehubClient.RegisterWebhook(ctx, projectIDStr, headers); whErr != nil {
 				log.Printf("[ApproveManagedApproval] Warning: register webhook for repo %d failed: %v", remoteID, whErr)
+				// RegisterWebhook 失败时兜底尝试更新仓设置（成功时内部已按需调用）
+				if setErr := s.codehubClient.UpdateRepoSettings(ctx, projectIDStr, headers); setErr != nil {
+					log.Printf("[ApproveManagedApproval] Warning: update repo settings for repo %d failed: %v", remoteID, setErr)
+				}
 			} else {
 				webhookRegistered = true
-			}
-			if setErr := s.pipelineClient.UpdateRepoSettings(ctx, projectIDStr, headers); setErr != nil {
-				log.Printf("[ApproveManagedApproval] Warning: update repo settings for repo %d failed: %v", remoteID, setErr)
 			}
 		}
 

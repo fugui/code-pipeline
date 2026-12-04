@@ -12,6 +12,7 @@ import (
 
 	"code-pipeline/models"
 	"code-pipeline/repositories"
+	"code-pipeline/services/clients/codehub"
 	"code-pipeline/services/clients/pipeline"
 	"code-pipeline/utils"
 )
@@ -60,6 +61,7 @@ type RepoService struct {
 	userRepo       repositories.UserDeptRepository
 	pipelineRepo   repositories.PipelineRepository
 	pipelineClient pipeline.Client
+	codehubClient  codehub.Client
 	cfg            *models.Config
 }
 
@@ -69,6 +71,7 @@ func NewRepoService(
 	userRepo repositories.UserDeptRepository,
 	pipelineRepo repositories.PipelineRepository,
 	pipelineClient pipeline.Client,
+	codehubClient codehub.Client,
 	cfg *models.Config,
 ) *RepoService {
 	return &RepoService{
@@ -76,6 +79,7 @@ func NewRepoService(
 		userRepo:       userRepo,
 		pipelineRepo:   pipelineRepo,
 		pipelineClient: pipelineClient,
+		codehubClient:  codehubClient,
 		cfg:            cfg,
 	}
 }
@@ -299,7 +303,11 @@ func (s *RepoService) CheckRepoWebhook(ctx context.Context, repoID uint, headers
 		return false, NewServiceError(http.StatusBadRequest, "Repository has no project ID configured")
 	}
 
-	registered, err := s.pipelineClient.CheckWebhookRegistered(ctx, repo.ProjectID, headers)
+	if s.codehubClient == nil {
+		return false, NewServiceError(http.StatusInternalServerError, "CodeHub client not configured")
+	}
+
+	registered, err := s.codehubClient.CheckWebhookRegistered(ctx, repo.ProjectID, headers)
 	if err != nil {
 		return false, WrapServiceError(http.StatusBadGateway, fmt.Sprintf("Failed to check webhook status: %v", err), err)
 	}
@@ -323,7 +331,11 @@ func (s *RepoService) RegisterRepoWebhook(ctx context.Context, repoID uint, head
 		return nil, NewServiceError(http.StatusBadRequest, "Repository has no project ID configured")
 	}
 
-	alreadyRegistered, checkErr := s.pipelineClient.CheckWebhookRegistered(ctx, repo.ProjectID, headers)
+	if s.codehubClient == nil {
+		return nil, NewServiceError(http.StatusInternalServerError, "CodeHub client not configured")
+	}
+
+	alreadyRegistered, checkErr := s.codehubClient.CheckWebhookRegistered(ctx, repo.ProjectID, headers)
 	if checkErr == nil && alreadyRegistered {
 		if updErr := s.codeRepoRepo.UpdateWebhookRegistered(ctx, repo.ID, true); updErr != nil {
 			log.Printf("[RegisterRepoWebhook] Warning: failed to update webhook cache for repo %d: %v", repo.ID, updErr)
@@ -335,7 +347,7 @@ func (s *RepoService) RegisterRepoWebhook(ctx context.Context, repoID uint, head
 		}, nil
 	}
 
-	if err := s.pipelineClient.RegisterWebhook(ctx, repo.ProjectID, headers); err != nil {
+	if err := s.codehubClient.RegisterWebhook(ctx, repo.ProjectID, headers); err != nil {
 		return nil, WrapServiceError(http.StatusBadGateway, fmt.Sprintf("Failed to register webhook: %v", err), err)
 	}
 

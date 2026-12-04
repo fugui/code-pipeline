@@ -16,6 +16,7 @@ type mockCodeHubClient struct {
 	createRepoID       uint
 	createBranchCalled int
 	protectCalled      int
+	registerWebhookErr error
 }
 
 func (m *mockCodeHubClient) CreateRemoteRepo(_ context.Context, name, groupPath string, _ uint, _, _ string) (uint, string, string, error) {
@@ -29,6 +30,14 @@ func (m *mockCodeHubClient) CreateRemoteBranch(_ context.Context, _, _, _ string
 
 func (m *mockCodeHubClient) ConfigureBranchProtection(_ context.Context, _, _ string) error {
 	m.protectCalled++
+	return nil
+}
+
+func (m *mockCodeHubClient) RegisterWebhook(_ context.Context, _ string, _ map[string]string) error {
+	return m.registerWebhookErr
+}
+
+func (m *mockCodeHubClient) UpdateRepoSettings(_ context.Context, _ string, _ map[string]string) error {
 	return nil
 }
 
@@ -143,9 +152,8 @@ func TestManagedApprovalService_BenchSyncFailureIsolationAndProtectedBranch(t *t
 	db.Create(&grp)
 
 	ch := &mockCodeHubClient{createRepoID: 5001}
-	pClient := &mockPipelineClient{}
 	bench := &failingBenchClient{}
-	svc := NewManagedApprovalService(store.Approvals, store.ApprovalReviewers, store.Users, store.ManagedGroups, store.ManagedRepos, ch, pClient, bench)
+	svc := NewManagedApprovalService(store.Approvals, store.ApprovalReviewers, store.Users, store.ManagedGroups, store.ManagedRepos, ch, bench)
 
 	// 1. CreateApproval 强制 sync_to_bench=true 且强制绑定架构元素
 	approval, err := svc.CreateApproval(context.Background(), user.ID, CreateApprovalInput{
@@ -260,10 +268,9 @@ func TestManagedApprovalService_WebhookFailureDoesNotHardcodeTrue(t *testing.T) 
 	grp := models.ManagedGroup{ID: 60, Name: "grp", Path: "grp", FullPath: "org/grp"}
 	db.Create(&grp)
 
-	ch := &mockCodeHubClient{createRepoID: 6001}
-	pClient := &mockPipelineClient{registerWebhookErr: errors.New("webhook registration 500")}
+	ch := &mockCodeHubClient{createRepoID: 6001, registerWebhookErr: errors.New("webhook registration 500")}
 	bench := &failingBenchClient{}
-	svc := NewManagedApprovalService(store.Approvals, store.ApprovalReviewers, store.Users, store.ManagedGroups, store.ManagedRepos, ch, pClient, bench)
+	svc := NewManagedApprovalService(store.Approvals, store.ApprovalReviewers, store.Users, store.ManagedGroups, store.ManagedRepos, ch, bench)
 
 	approval, err := svc.CreateApproval(context.Background(), user.ID, CreateApprovalInput{
 		Type:           "repo_create",

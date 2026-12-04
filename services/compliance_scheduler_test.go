@@ -59,7 +59,7 @@ func TestComplianceScheduler_PreventDuplicateEnqueue(t *testing.T) {
 	db := setupIsolatedTestDB(t, "comp_sched_dup")
 	store := repositories.NewStore(db)
 	cfg := &models.Config{}
-	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, nil, nil, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, nil, store.CodeRepos, store.Pipelines, store.Committers, cfg)
 	sched := NewComplianceScheduler(store.Compliance, store.ManagedRepos, compSvc, &spyBranchAuditor{}, cfg)
 	t.Cleanup(func() {
 		sched.Stop()
@@ -133,7 +133,7 @@ func TestComplianceScheduler_BoundedConcurrency(t *testing.T) {
 	cfg.Compliance.AuditConcurrency = 2
 
 	chClient := codehub.NewHTTPClient(cfg.CodeHub, server.Client())
-	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, nil, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
 	sched := NewComplianceScheduler(store.Compliance, store.ManagedRepos, compSvc, &spyBranchAuditor{}, cfg).
 		WithTiming(5*time.Second, 5*time.Millisecond, 0)
 	t.Cleanup(func() {
@@ -194,6 +194,9 @@ func TestComplianceScheduler_RetryWithBackoffOn429And5xx(t *testing.T) {
 		case "/projects/101/members/all":
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`[]`))
+		case "/projects/101/hooks":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`[{"id":1,"url":"http://192.168.56.18:8082/api/webhook"}]`))
 		default:
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`[]`))
@@ -211,14 +214,12 @@ func TestComplianceScheduler_RetryWithBackoffOn429And5xx(t *testing.T) {
 
 	cfg := &models.Config{}
 	cfg.CodeHub.BaseURL = server.URL
-	cfg.PipelineSystem.GetWebhooksURL = server.URL + "/hooks"
-	cfg.PipelineSystem.WebhookCallbackURL = "http://192.168.56.18:8082/api/webhook"
+	cfg.CodeHub.WebhookCallbackURL = "http://192.168.56.18:8082/api/webhook"
 	cfg.PipelineSystem.MergeGateCallbackURL = "http://192.168.56.18:8082/api/merge-gate"
 	cfg.Compliance.AuditConcurrency = 2
 
-	chClient := codehub.NewHTTPClient(cfg.CodeHub, server.Client())
-	pClient := &mockWebhookPipelineClient{registered: true}
-	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, pClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	chClient := codehub.NewHTTPClient(cfg.EffectiveCodeHubConfig(), server.Client())
+	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
 	sched := NewComplianceScheduler(store.Compliance, store.ManagedRepos, compSvc, &spyBranchAuditor{}, cfg).
 		WithTiming(5*time.Second, 5*time.Millisecond, 2)
 	t.Cleanup(func() {
@@ -292,7 +293,7 @@ func TestComplianceScheduler_ScheduledCycleOrderAndCleanup(t *testing.T) {
 	cfg.CodeHub.BaseURL = server.URL
 	cfg.Compliance.SnapshotRetentionDays = 90
 	chClient := codehub.NewHTTPClient(cfg.CodeHub, server.Client())
-	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, nil, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
 	sched := NewComplianceScheduler(store.Compliance, store.ManagedRepos, compSvc, auditor, cfg).
 		WithTiming(5*time.Second, 5*time.Millisecond, 0)
 	t.Cleanup(func() {
@@ -351,7 +352,7 @@ func TestComplianceScheduler_GracefulStopOnContextCancel(t *testing.T) {
 	cfg.CodeHub.BaseURL = server.URL
 	cfg.Compliance.AuditConcurrency = 1
 	chClient := codehub.NewHTTPClient(cfg.CodeHub, server.Client())
-	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, nil, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
 	sched := NewComplianceScheduler(store.Compliance, store.ManagedRepos, compSvc, &spyBranchAuditor{}, cfg).
 		WithTiming(5*time.Second, 5*time.Millisecond, 0)
 	t.Cleanup(func() {
@@ -447,7 +448,7 @@ func TestComplianceScheduler_CriticalDriftAlert(t *testing.T) {
 	cfg.CodeHub.BaseURL = server.URL
 	cfg.Compliance.AuditConcurrency = 1
 	chClient := codehub.NewHTTPClient(cfg.CodeHub, server.Client())
-	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, nil, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
 	sched := NewComplianceScheduler(store.Compliance, store.ManagedRepos, compSvc, &spyBranchAuditor{}, cfg).
 		WithTiming(5*time.Second, 5*time.Millisecond, 0)
 
@@ -596,7 +597,7 @@ func TestComplianceScheduler_StartRecoversInterruptedJobs(t *testing.T) {
 
 	cfg := &models.Config{}
 	cfg.Compliance.SchedulerEnabled = false
-	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, nil, nil, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, nil, store.CodeRepos, store.Pipelines, store.Committers, cfg)
 	sched := NewComplianceScheduler(store.Compliance, store.ManagedRepos, compSvc, &spyBranchAuditor{}, cfg).
 		WithTiming(5*time.Second, 5*time.Millisecond, 0)
 	t.Cleanup(func() {
@@ -687,7 +688,7 @@ func TestComplianceScheduler_CancelRunningAuditJobAndReEnqueue(t *testing.T) {
 	cfg.CodeHub.BaseURL = server.URL
 	cfg.Compliance.AuditConcurrency = 1
 	chClient := codehub.NewHTTPClient(cfg.CodeHub, server.Client())
-	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, nil, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
 	sched := NewComplianceScheduler(store.Compliance, store.ManagedRepos, compSvc, &spyBranchAuditor{}, cfg).
 		WithTiming(5*time.Second, 5*time.Millisecond, 0)
 	t.Cleanup(func() {
@@ -801,7 +802,7 @@ func TestComplianceScheduler_ScheduledCycleSharesRepoDetailCache(t *testing.T) {
 	cfg.CodeHub.BaseURL = server.URL
 	chClient := codehub.NewHTTPClient(cfg.CodeHub, server.Client())
 	branchAuditor := NewBranchAuditor(db, chClient)
-	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, nil, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
 	sched := NewComplianceScheduler(store.Compliance, store.ManagedRepos, compSvc, branchAuditor, cfg).
 		WithTiming(5*time.Second, 5*time.Millisecond, 0)
 	t.Cleanup(func() {
@@ -857,7 +858,7 @@ func TestComplianceScheduler_429CooldownRecoveryWithoutTimeout(t *testing.T) {
 	})
 	chClient := codehub.NewHTTPClient(cfg.CodeHub, server.Client())
 	chClient.SetRateLimiter(lim)
-	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, nil, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
 	// 单仓超时 50ms < 80ms 冷却，验证 WaitCooldown 在开启单仓 attemptCtx 前等待，不误触发 timeout
 	sched := NewComplianceScheduler(store.Compliance, store.ManagedRepos, compSvc, &spyBranchAuditor{}, cfg).
 		WithTiming(50*time.Millisecond, 5*time.Millisecond, 1)

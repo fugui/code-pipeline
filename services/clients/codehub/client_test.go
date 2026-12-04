@@ -1,12 +1,15 @@
 package codehub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1195,5 +1198,324 @@ func TestHTTPClient_WithRepoDetailCache(t *testing.T) {
 	}
 	if got := atomic.LoadInt32(&hitCount); got != 3 {
 		t.Fatalf("expected 3rd HTTP hit for uncached context, got %d", got)
+	}
+}
+
+func TestRegisterWebhook(t *testing.T) {
+	t.Parallel()
+
+	var receivedPostMethod, receivedPostPath, receivedPostPayload string
+	var receivedPutMethod, receivedPutPath, receivedPutPayload string
+	var putCount int
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if r.Method == http.MethodPost {
+			receivedPostMethod = r.Method
+			receivedPostPath = r.URL.Path
+			receivedPostPayload = string(body)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"status":"success"}`))
+			return
+		}
+		if r.Method == http.MethodPut {
+			putCount++
+			receivedPutMethod = r.Method
+			receivedPutPath = r.URL.Path
+			receivedPutPayload = string(body)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"success"}`))
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer server.Close()
+
+	// 1. 基于 BaseURL 自动派生 /projects/{id}/hooks 与 /projects/{id}/merge_requests/setting
+	cfgDerived := models.CodeHubConfig{
+		BaseURL:                server.URL + "/api/v4",
+		CreateWebhookBody:      `{"url":"{WEBHOOK_URL}","repo_id":"{REPO_ID}"}`,
+		WebhookCallbackURL:     "http://callback.local",
+		UpdateRepoSettingsBody: `{"project_id":"{PROJECT_ID}","enabled":true}`,
+	}
+	client := NewHTTPClient(cfgDerived, server.Client())
+	if err := client.RegisterWebhook(context.Background(), "project-123", nil); err != nil {
+		t.Fatalf("RegisterWebhook(derived) failed: %v", err)
+	}
+	if receivedPostMethod != http.MethodPost || receivedPostPath != "/api/v4/projects/project-123/hooks" {
+		t.Errorf("unexpected POST: %s %s", receivedPostMethod, receivedPostPath)
+	}
+	if receivedPostPayload != `{"repo_id":"project-123","url":"http://callback.local"}` {
+		t.Errorf("unexpected POST body: %q", receivedPostPayload)
+	}
+	if receivedPutMethod != http.MethodPut || receivedPutPath != "/api/v4/projects/project-123/merge_requests/setting" {
+		t.Errorf("unexpected PUT: %s %s", receivedPutMethod, receivedPutPath)
+	}
+	if receivedPutPayload != `{"enabled":true,"project_id":"project-123"}` {
+		t.Errorf("unexpected PUT body: %q", receivedPutPayload)
+	}
+
+	// 2. 留空 UpdateRepoSettingsBody 时仅注册 Webhook，不触发 PUT
+	putCount = 0
+	noSettingsClient := NewHTTPClient(models.CodeHubConfig{
+		BaseURL:            server.URL + "/api/v4",
+		CreateWebhookBody:  `{"url":"{WEBHOOK_URL}"}`,
+		WebhookCallbackURL: "http://callback.local",
+	}, server.Client())
+	if err := noSettingsClient.RegisterWebhook(context.Background(), "project-123", nil); err != nil {
+		t.Fatalf("RegisterWebhook(no settings body) failed: %v", err)
+	}
+	if putCount != 0 {
+		t.Fatalf("expected 0 PUT calls when UpdateRepoSettingsBody is empty, got %d", putCount)
+	}
+
+	// 3. 显式 URL 覆写优先级高于 BaseURL 派生
+	overrideClient := NewHTTPClient(models.CodeHubConfig{
+		BaseURL:                server.URL + "/api/v4",
+		CreateWebhookURL:       server.URL + "/custom/{REPO_ID}/hooks",
+		CreateWebhookBody:      `{"url":"{WEBHOOK_URL}"}`,
+		WebhookCallbackURL:     "http://callback.local",
+		UpdateRepoSettingsURL:  server.URL + "/custom/{REPO_ID}/settings",
+		UpdateRepoSettingsBody: `{"enabled":true}`,
+	}, server.Client())
+	if err := overrideClient.RegisterWebhook(context.Background(), "456", nil); err != nil {
+		t.Fatalf("RegisterWebhook(override) failed: %v", err)
+	}
+	if receivedPostPath != "/custom/456/hooks" || receivedPutPath != "/custom/456/settings" {
+		t.Fatalf("expected override URLs used, got post=%s put=%s", receivedPostPath, receivedPutPath)
+	}
+}
+
+func TestCheckWebhookRegistered_PaginationAndNoTokenLeak(t *testing.T) {
+	var logBuf bytes.Buffer
+	log.SetOutput(&logBuf)
+	defer log.SetOutput(os.Stderr)
+
+	var requestedPaths []string
+	var requestedPages []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestedPaths = append(requestedPaths, r.URL.Path)
+		page := r.URL.Query().Get("page")
+		requestedPages = append(requestedPages, page)
+		if page == "1" {
+			w.Header().Set("x-next-page", "2")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`[{"id":1,"url":"https://other.local/hook","token":"super-secret-token-p1"}]`))
+			return
+		}
+		if page == "2" {
+			w.Header().Set("x-next-page", "")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`[{"id":2,"url":"http://pipeline.local:8082/api/webhook","token":"super-secret-token-p2"}]`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer server.Close()
+
+	cfg := models.CodeHubConfig{
+		BaseURL:            server.URL + "/api/v4",
+		WebhookCallbackURL: "http://pipeline.local:8082/api/webhook",
+	}
+	client := NewHTTPClient(cfg, server.Client())
+
+	registered, err := client.CheckWebhookRegistered(context.Background(), "101", nil)
+	if err != nil {
+		t.Fatalf("CheckWebhookRegistered failed: %v", err)
+	}
+	if !registered {
+		t.Fatalf("expected webhook to be found on page 2")
+	}
+	if len(requestedPaths) != 2 || requestedPaths[0] != "/api/v4/projects/101/hooks" {
+		t.Fatalf("expected BaseURL-derived /api/v4/projects/101/hooks, got %v", requestedPaths)
+	}
+	if strings.Join(requestedPages, ",") != "1,2" {
+		t.Fatalf("expected serial page traversal 1,2, got %v", requestedPages)
+	}
+	if strings.Contains(logBuf.String(), "super-secret-token") {
+		t.Fatalf("webhook secret token must not be leaked to logs")
+	}
+
+	// 验证未配置 WebhookCallbackURL 时返回错误，不误判 true
+	emptyCfgClient := NewHTTPClient(models.CodeHubConfig{BaseURL: server.URL}, server.Client())
+	if _, err := emptyCfgClient.CheckWebhookRegistered(context.Background(), "101", nil); err == nil {
+		t.Fatal("expected error when webhook_callback_url is empty")
+	}
+
+	// 验证 500 报错时不泄漏响应中的明文 token
+	errServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"token":"super-secret-token-err"}`))
+	}))
+	defer errServer.Close()
+	errClient := NewHTTPClient(models.CodeHubConfig{
+		BaseURL:            errServer.URL + "/api/v4",
+		WebhookCallbackURL: "http://pipeline.local:8082/api/webhook",
+	}, errServer.Client())
+	if _, err := errClient.CheckWebhookRegistered(context.Background(), "101", nil); err == nil {
+		t.Fatal("expected error on 500 response")
+	}
+	if strings.Contains(logBuf.String(), "super-secret-token-err") {
+		t.Fatalf("webhook error response secret token must not be leaked to logs")
+	}
+}
+
+func TestHTTPClient_WebhookRateLimitAnd429Cooldown(t *testing.T) {
+	t.Parallel()
+
+	var hitCount int32
+	var return429 atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hitCount, 1)
+		if return429.Swap(false) {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":"rate limit"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`[{"id":1,"url":"http://pipeline.local:8082/api/webhook"}]`))
+	}))
+	defer server.Close()
+
+	client := NewHTTPClient(models.CodeHubConfig{
+		BaseURL:            server.URL + "/api/v4",
+		WebhookCallbackURL: "http://pipeline.local:8082/api/webhook",
+	}, server.Client())
+	client.SetRateLimiter(utils.NewRateLimiter(utils.RateLimiterOptions{
+		PerMinute:       6000,
+		DefaultCooldown: 50 * time.Millisecond,
+		MaxCooldown:     120 * time.Millisecond,
+	}))
+
+	start := time.Now()
+	for i := 0; i < 3; i++ {
+		ok, err := client.CheckWebhookRegistered(context.Background(), "101", nil)
+		if err != nil || !ok {
+			t.Fatalf("CheckWebhookRegistered call %d failed: ok=%v err=%v", i, ok, err)
+		}
+	}
+	if elapsed := time.Since(start); elapsed < 18*time.Millisecond {
+		t.Fatalf("expected 3 calls at 6000/min to take >= 18ms, took %s", elapsed)
+	}
+
+	return429.Store(true)
+	if _, err := client.CheckWebhookRegistered(context.Background(), "101", nil); !IsTooManyRequestsErr(err) {
+		t.Fatalf("expected 429 CodeHubAPIError, got %v", err)
+	}
+	hitsAfter429 := atomic.LoadInt32(&hitCount)
+	shortCtx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if _, err := client.CheckWebhookRegistered(shortCtx, "101", nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected second webhook check during cooldown to time out, got %v", err)
+	}
+	if got := atomic.LoadInt32(&hitCount); got != hitsAfter429 {
+		t.Fatalf("expected cooldown to prevent hit during cooldown, got %d vs %d", got, hitsAfter429)
+	}
+}
+
+func TestHTTPClient_WebhookHeadersMerge(t *testing.T) {
+	t.Parallel()
+
+	type capturedHeaders struct {
+		method string
+		path   string
+		header http.Header
+	}
+	var calls []capturedHeaders
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, capturedHeaders{
+			method: r.Method,
+			path:   r.URL.Path,
+			header: r.Header.Clone(),
+		})
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/101/hooks":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`[{"id":1,"url":"http://callback.local/api/webhook"}]`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v4/projects/101/hooks":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":2}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v4/projects/101/merge_requests/setting":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	cfg := models.CodeHubConfig{
+		BaseURL:                server.URL + "/api/v4",
+		CreateWebhookBody:      `{"url":"{WEBHOOK_URL}"}`,
+		WebhookCallbackURL:     "http://callback.local/api/webhook",
+		UpdateRepoSettingsBody: `{"disable_merge_by_self":true}`,
+		Headers: map[string]string{
+			"X-Apig-AppCode": "appcode-secret",
+			"private-token":  "svc-token-001",
+		},
+	}
+	client := NewHTTPClient(cfg, server.Client())
+
+	// 1) 调用方传 nil：CheckWebhookRegistered 与 RegisterWebhook（含 UpdateRepoSettings）均携带 APIG 鉴权头
+	ok, err := client.CheckWebhookRegistered(context.Background(), "101", nil)
+	if err != nil || !ok {
+		t.Fatalf("CheckWebhookRegistered(nil) failed: ok=%v err=%v", ok, err)
+	}
+	if err := client.RegisterWebhook(context.Background(), "101", nil); err != nil {
+		t.Fatalf("RegisterWebhook(nil) failed: %v", err)
+	}
+
+	// 2) 调用方传 prepareRequestHeaders 风格非空 map：必须保留 APIG 鉴权头并合并透传头
+	uiHeaders := map[string]string{
+		"Cookie":           "prod_session=abc",
+		"x-requested-with": "XMLHttpRequest",
+	}
+	ok, err = client.CheckWebhookRegistered(context.Background(), "101", uiHeaders)
+	if err != nil || !ok {
+		t.Fatalf("CheckWebhookRegistered(uiHeaders) failed: ok=%v err=%v", ok, err)
+	}
+	if err := client.RegisterWebhook(context.Background(), "101", uiHeaders); err != nil {
+		t.Fatalf("RegisterWebhook(uiHeaders) failed: %v", err)
+	}
+
+	// 3) 调用方显式传大小写不同同名键与空白值：仅非空白值按小写去重覆盖，不污染原配置与入参
+	overrideHeaders := map[string]string{
+		"Private-Token":  "caller-override-token",
+		"X-Apig-AppCode": "   ",
+	}
+	if err := client.UpdateRepoSettings(context.Background(), "101", overrideHeaders); err != nil {
+		t.Fatalf("UpdateRepoSettings(overrideHeaders) failed: %v", err)
+	}
+
+	if len(calls) != 7 {
+		t.Fatalf("expected 7 HTTP calls, got %d", len(calls))
+	}
+	for i := 0; i < 6; i++ {
+		if got := calls[i].header.Get("X-Apig-AppCode"); got != "appcode-secret" {
+			t.Fatalf("call %d (%s %s) missing X-Apig-AppCode, got %q", i, calls[i].method, calls[i].path, got)
+		}
+		if got := calls[i].header.Get("private-token"); got != "svc-token-001" {
+			t.Fatalf("call %d (%s %s) expected private-token=svc-token-001, got %q", i, calls[i].method, calls[i].path, got)
+		}
+	}
+	for i := 3; i < 6; i++ {
+		if got := calls[i].header.Get("Cookie"); got != "prod_session=abc" {
+			t.Fatalf("call %d expected merged Cookie header, got %q", i, got)
+		}
+		if got := calls[i].header.Get("x-requested-with"); got != "XMLHttpRequest" {
+			t.Fatalf("call %d expected merged x-requested-with header, got %q", i, got)
+		}
+	}
+	if got := calls[6].header.Get("private-token"); got != "caller-override-token" {
+		t.Fatalf("expected case-insensitive override private-token=caller-override-token, got %q", got)
+	}
+	if got := calls[6].header.Get("X-Apig-AppCode"); got != "appcode-secret" {
+		t.Fatalf("blank caller override must not erase X-Apig-AppCode, got %q", got)
+	}
+	if _, leaked := uiHeaders["X-Apig-AppCode"]; leaked {
+		t.Fatalf("buildHeaders must not mutate caller map: %#v", uiHeaders)
 	}
 }

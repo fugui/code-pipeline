@@ -15,7 +15,6 @@ import (
 	"code-pipeline/models"
 	"code-pipeline/repositories"
 	"code-pipeline/services/clients/codehub"
-	"code-pipeline/services/clients/pipeline"
 
 	"gorm.io/datatypes"
 )
@@ -118,21 +117,19 @@ type ComplianceService struct {
 	groupRepo      repositories.ManagedGroupRepository
 	approvalRepo   repositories.ApprovalRepository
 	codehubClient  codehub.Client
-	pipelineClient pipeline.Client
 	codeRepoRepo   repositories.CodeRepoRepository
 	pipelineRepo   repositories.PipelineRepository
 	committerRepo  repositories.CommitterRepository
 	cfg            *models.Config
 }
 
-// NewComplianceService 构造注入仓储、CodeHub/Pipeline 客户端与配置的合规服务
+// NewComplianceService 构造注入仓储、CodeHub 客户端与配置的合规服务
 func NewComplianceService(
 	complianceRepo repositories.ComplianceRepository,
 	managedRepo repositories.ManagedRepoRepository,
 	groupRepo repositories.ManagedGroupRepository,
 	approvalRepo repositories.ApprovalRepository,
 	codehubClient codehub.Client,
-	pipelineClient pipeline.Client,
 	codeRepoRepo repositories.CodeRepoRepository,
 	pipelineRepo repositories.PipelineRepository,
 	committerRepo repositories.CommitterRepository,
@@ -144,7 +141,6 @@ func NewComplianceService(
 		groupRepo:      groupRepo,
 		approvalRepo:   approvalRepo,
 		codehubClient:  codehubClient,
-		pipelineClient: pipelineClient,
 		codeRepoRepo:   codeRepoRepo,
 		pipelineRepo:   pipelineRepo,
 		committerRepo:  committerRepo,
@@ -679,15 +675,16 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 		}
 	}
 
-	hasWebhookCfg := s.pipelineClient != nil && s.cfg != nil &&
-		strings.TrimSpace(s.cfg.PipelineSystem.GetWebhooksURL) != "" &&
-		strings.TrimSpace(s.cfg.PipelineSystem.WebhookCallbackURL) != ""
+	effectiveCH := s.cfg.EffectiveCodeHubConfig()
+	hasWebhookCfg := s.codehubClient != nil && s.cfg != nil &&
+		(strings.TrimSpace(effectiveCH.BaseURL) != "" || strings.TrimSpace(effectiveCH.GetWebhooksURL) != "") &&
+		strings.TrimSpace(effectiveCH.WebhookCallbackURL) != ""
 	if needWebhook {
 		if hasWebhookCfg {
 			if rateLimitErr != nil {
 				whErr = rateLimitErr
 			} else {
-				whRegistered, whErr = s.pipelineClient.CheckWebhookRegistered(ctx, repoStrID, nil)
+				whRegistered, whErr = s.codehubClient.CheckWebhookRegistered(ctx, repoStrID, nil)
 				if codehub.IsTooManyRequestsErr(whErr) {
 					rateLimitErr = whErr
 				}

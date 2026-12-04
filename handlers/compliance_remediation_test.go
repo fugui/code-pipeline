@@ -17,30 +17,10 @@ import (
 	"code-pipeline/models"
 	"code-pipeline/services"
 	"code-pipeline/services/clients/codehub"
-	"code-pipeline/services/clients/pipeline"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/datatypes"
 )
-
-type mockRemHandlerPipelineClient struct {
-	pipeline.Client
-	mu         sync.Mutex
-	registered bool
-}
-
-func (m *mockRemHandlerPipelineClient) CheckWebhookRegistered(_ context.Context, _ string, _ map[string]string) (bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.registered, nil
-}
-
-func (m *mockRemHandlerPipelineClient) RegisterWebhook(_ context.Context, _ string, _ map[string]string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.registered = true
-	return nil
-}
 
 func TestComplianceRemediationHTTP_RBACPlanApplyRollbackAndAudit(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -60,6 +40,7 @@ func TestComplianceRemediationHTTP_RBACPlanApplyRollbackAndAudit(t *testing.T) {
 	disableSelf := false
 	protectedBranches := []map[string]interface{}{}
 	verifyServices := []map[string]interface{}{}
+	hooks := []map[string]interface{}{}
 	evalGate := false
 
 	mockCodeHub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -149,6 +130,12 @@ func TestComplianceRemediationHTTP_RBACPlanApplyRollbackAndAudit(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodGet && r.URL.Path == "/projects/101/members/all":
 			_, _ = w.Write([]byte(`[]`))
+		case r.Method == http.MethodGet && r.URL.Path == "/projects/101/hooks":
+			_ = json.NewEncoder(w).Encode(hooks)
+		case r.Method == http.MethodPost && r.URL.Path == "/projects/101/hooks":
+			hooks = []map[string]interface{}{{"id": 1, "url": "http://192.168.56.8:8082/api/webhook"}}
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(hooks[0])
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -160,8 +147,8 @@ func TestComplianceRemediationHTTP_RBACPlanApplyRollbackAndAudit(t *testing.T) {
 	cfg.Server.ExecutionLogDir = t.TempDir()
 	cfg.CodeHub.BaseURL = mockCodeHub.URL
 	cfg.CodeHub.ServiceAccountName = "svc-bot"
-	cfg.PipelineSystem.GetWebhooksURL = mockCodeHub.URL + "/hooks"
-	cfg.PipelineSystem.WebhookCallbackURL = "http://192.168.56.8:8082/api/webhook"
+	cfg.CodeHub.WebhookCallbackURL = "http://192.168.56.8:8082/api/webhook"
+	cfg.CodeHub.CreateWebhookBody = `{"webhookUrl":"{WEBHOOK_URL}","events":["merge_request"]}`
 	cfg.PipelineSystem.MergeGateCallbackURL = "http://192.168.56.8:8082/api/merge-gate"
 
 	db := testdb.SetupIsolatedDB(t, "pipeline_comp_rem_http", testutil.PipelineModels()...)
@@ -204,10 +191,9 @@ func TestComplianceRemediationHTTP_RBACPlanApplyRollbackAndAudit(t *testing.T) {
 	otherToken := makeToken(otherUser, []string{"user"}, false)
 	adminToken := makeToken(adminUser, []string{"pipeline_admin"}, true)
 
-	chClient := codehub.NewHTTPClient(cfg.CodeHub, mockCodeHub.Client())
+	chClient := codehub.NewHTTPClient(cfg.EffectiveCodeHubConfig(), mockCodeHub.Client())
 	svc := services.NewContainer(db, &cfg, &services.ContainerOptions{
-		CodeHubClient:  chClient,
-		PipelineClient: &mockRemHandlerPipelineClient{},
+		CodeHubClient: chClient,
 	})
 	h := New(svc, &cfg, db)
 	r := gin.New()

@@ -115,10 +115,9 @@ type mockPipelineClient struct {
 	deleteRemoteErr    error
 	createBindingID    string
 	createPlanID       string
-	deletedSchemes     []models.ExecutionScheme
-	updatedSchemes     []models.ExecutionScheme
-	updatedMRBinding   int
-	registerWebhookErr error
+	deletedSchemes   []models.ExecutionScheme
+	updatedSchemes   []models.ExecutionScheme
+	updatedMRBinding int
 }
 
 func (m *mockPipelineClient) ResolveOperatorIdentifier(_ context.Context) string { return "tester" }
@@ -181,15 +180,6 @@ func (m *mockPipelineClient) CheckRepoAuthorized(_ context.Context, _ string, _ 
 }
 func (m *mockPipelineClient) GetRepoBranchesRemote(_ context.Context, _, _ string, _ map[string]string) ([]string, error) {
 	return []string{"master"}, nil
-}
-func (m *mockPipelineClient) CheckWebhookRegistered(_ context.Context, _ string, _ map[string]string) (bool, error) {
-	return true, nil
-}
-func (m *mockPipelineClient) RegisterWebhook(_ context.Context, _ string, _ map[string]string) error {
-	return m.registerWebhookErr
-}
-func (m *mockPipelineClient) UpdateRepoSettings(_ context.Context, _ string, _ map[string]string) error {
-	return nil
 }
 
 func TestPipelineSyncService_CalculateDiff_FourQuadrants(t *testing.T) {

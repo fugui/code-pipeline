@@ -120,12 +120,12 @@ codehub:
 ---
 
 ### 1.5 URL 动态拼接参数
-针对以 `_url` 结尾的配置（如 `codehub.get_mrs_url`，`pipeline_system.get_webhooks_url` 等）：
+针对以 `_url` 结尾的可选覆写配置（如 `codehub.get_mrs_url`、`codehub.get_webhooks_url` 等，留空均默认从 `codehub.base_url` 自动派生）：
 
 | 占位符 | 说明 | 适用配置项举例 |
 | :--- | :--- | :--- |
 | `{REPO_ID}` | 代码仓远程项目 ID | `http://.../projects/{REPO_ID}/merge_requests` |
-| `{PROJECT_ID}` | 兼容使用的仓库项目 ID 别名 | `http://.../projects/{PROJECT_ID}/settings` |
+| `{PROJECT_ID}` | 兼容使用的仓库项目 ID 别名 | `http://.../projects/{PROJECT_ID}/hooks` |
 
 ---
 

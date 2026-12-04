@@ -14,7 +14,6 @@ import (
 	"code-pipeline/models"
 	"code-pipeline/repositories"
 	"code-pipeline/services/clients/codehub"
-	"code-pipeline/services/clients/pipeline"
 	"code-pipeline/utils"
 
 	"gorm.io/datatypes"
@@ -189,14 +188,13 @@ type ManagedRepoLinkageSummaryResult struct {
 
 // ManagedRepoService 封装被管代码仓治理、分支审计/清理、元数据修订与 CodeBench 同步服务
 type ManagedRepoService struct {
-	managedRepo    repositories.ManagedRepoRepository
-	groupRepo      repositories.ManagedGroupRepository
-	userRepo       repositories.UserDeptRepository
-	codeRepoRepo   repositories.CodeRepoRepository
-	codehubClient  codehub.Client
-	pipelineClient pipeline.Client
-	benchClient    BenchSyncClient
-	branchAuditor  BranchAuditor
+	managedRepo   repositories.ManagedRepoRepository
+	groupRepo     repositories.ManagedGroupRepository
+	userRepo      repositories.UserDeptRepository
+	codeRepoRepo  repositories.CodeRepoRepository
+	codehubClient codehub.Client
+	benchClient   BenchSyncClient
+	branchAuditor BranchAuditor
 }
 
 // NewManagedRepoService 构造被管代码仓领域服务
@@ -206,19 +204,17 @@ func NewManagedRepoService(
 	userRepo repositories.UserDeptRepository,
 	codeRepoRepo repositories.CodeRepoRepository,
 	codehubClient codehub.Client,
-	pipelineClient pipeline.Client,
 	benchClient BenchSyncClient,
 	branchAuditor BranchAuditor,
 ) *ManagedRepoService {
 	return &ManagedRepoService{
-		managedRepo:    managedRepo,
-		groupRepo:      groupRepo,
-		userRepo:       userRepo,
-		codeRepoRepo:   codeRepoRepo,
-		codehubClient:  codehubClient,
-		pipelineClient: pipelineClient,
-		benchClient:    benchClient,
-		branchAuditor:  branchAuditor,
+		managedRepo:   managedRepo,
+		groupRepo:     groupRepo,
+		userRepo:      userRepo,
+		codeRepoRepo:  codeRepoRepo,
+		codehubClient: codehubClient,
+		benchClient:   benchClient,
+		branchAuditor: branchAuditor,
 	}
 }
 

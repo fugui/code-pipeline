@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -14,20 +13,11 @@ import (
 	"code-pipeline/models"
 	"code-pipeline/services"
 	"code-pipeline/services/clients/codehub"
-	"code-pipeline/services/clients/pipeline"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
-
-type mockCompliancePipelineClient struct {
-	pipeline.Client
-}
-
-func (m *mockCompliancePipelineClient) CheckWebhookRegistered(_ context.Context, _ string, _ map[string]string) (bool, error) {
-	return true, nil
-}
 
 type complianceTestEnv struct {
 	r          *gin.Engine
@@ -64,6 +54,8 @@ func setupComplianceTestEnv(t *testing.T) *complianceTestEnv {
 			_, _ = w.Write([]byte(`[{"id":1,"active":true,"verify_url":"http://192.168.56.18:8082/api/merge-gate"}]`))
 		case "/projects/101/members/all":
 			_, _ = w.Write([]byte(`[]`))
+		case "/projects/101/hooks":
+			_, _ = w.Write([]byte(`[{"id":1,"url":"http://192.168.56.18:8082/api/webhook"}]`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -74,8 +66,7 @@ func setupComplianceTestEnv(t *testing.T) *complianceTestEnv {
 	cfg.Auth.JWTSecret = "compliance-handler-test-secret-123456"
 	cfg.Server.ExecutionLogDir = t.TempDir()
 	cfg.CodeHub.BaseURL = mockCodeHub.URL
-	cfg.PipelineSystem.GetWebhooksURL = mockCodeHub.URL + "/hooks"
-	cfg.PipelineSystem.WebhookCallbackURL = "http://192.168.56.18:8082/api/webhook"
+	cfg.CodeHub.WebhookCallbackURL = "http://192.168.56.18:8082/api/webhook"
 	cfg.PipelineSystem.MergeGateCallbackURL = "http://192.168.56.18:8082/api/merge-gate"
 
 	db := testdb.SetupIsolatedDB(t, "pipeline_comp_handler", testutil.PipelineModels()...)
@@ -117,10 +108,9 @@ func setupComplianceTestEnv(t *testing.T) *complianceTestEnv {
 		return tok
 	}
 
-	chClient := codehub.NewHTTPClient(cfg.CodeHub, mockCodeHub.Client())
+	chClient := codehub.NewHTTPClient(cfg.EffectiveCodeHubConfig(), mockCodeHub.Client())
 	svc := services.NewContainer(db, &cfg, &services.ContainerOptions{
-		CodeHubClient:  chClient,
-		PipelineClient: &mockCompliancePipelineClient{},
+		CodeHubClient: chClient,
 	})
 	h := New(svc, &cfg, db)
 	r := gin.New()
