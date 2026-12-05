@@ -184,7 +184,7 @@ func SendHTTPRequestWithMeta(ctx context.Context, client *http.Client, method, r
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to execute remote request: %v", err)
+		return nil, nil, fmt.Errorf("failed to execute remote request: %w", err)
 	}
 	defer resp.Body.Close()
 

@@ -1117,8 +1117,8 @@ func TestHTTPClient_429TriggersLimiterCooldown(t *testing.T) {
 	}, server.Client())
 	lim := utils.NewRateLimiter(utils.RateLimiterOptions{
 		PerMinute:       6000,
-		DefaultCooldown: 50 * time.Millisecond,
-		MaxCooldown:     120 * time.Millisecond,
+		DefaultCooldown: 150 * time.Millisecond,
+		MaxCooldown:     300 * time.Millisecond,
 	})
 	client.SetRateLimiter(lim)
 
@@ -1128,7 +1128,7 @@ func TestHTTPClient_429TriggersLimiterCooldown(t *testing.T) {
 	}
 
 	// 立即发起第二次请求，应被全局冷却阻塞并超时（不会打到远端）
-	shortCtx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	shortCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	if _, err := client.GetRemoteMrSetting(shortCtx, "101"); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected second request during cooldown to time out, got %v", err)

@@ -793,9 +793,11 @@ func TestComplianceScheduler_ScheduledCycleSharesRepoDetailCache(t *testing.T) {
 	db.Create(&mg)
 	db.Create(&models.ManagedRepository{ID: 101, ManagedGroupID: 1, Name: "r1", SSHURL: "s", IsActive: true})
 
-	rulesJSON, _ := json.Marshal([]models.ComplianceRule{
-		{Dimension: "global_config", CheckKey: "private_repo_required", Label: "私有仓", Severity: "critical", Enabled: true},
-	})
+	rules := DefaultComplianceRules()
+	for i := range rules {
+		rules[i].Enabled = rules[i].CheckKey == "private_repo_required"
+	}
+	rulesJSON, _ := json.Marshal(rules)
 	db.Create(&models.ComplianceBaseline{Name: "b", IsDefault: true, Rules: rulesJSON, GroupIDs: datatypes.JSON(`[]`)})
 
 	cfg := &models.Config{}
@@ -843,9 +845,11 @@ func TestComplianceScheduler_429CooldownRecoveryWithoutTimeout(t *testing.T) {
 	db.Create(&mg)
 	db.Create(&models.ManagedRepository{ID: 101, ManagedGroupID: 1, Name: "cooldown-repo", SSHURL: "s", IsActive: true})
 
-	rulesJSON, _ := json.Marshal([]models.ComplianceRule{
-		{Dimension: "global_config", CheckKey: "private_repo_required", Label: "私有仓", Severity: "critical", Enabled: true},
-	})
+	rules := DefaultComplianceRules()
+	for i := range rules {
+		rules[i].Enabled = rules[i].CheckKey == "private_repo_required"
+	}
+	rulesJSON, _ := json.Marshal(rules)
 	db.Create(&models.ComplianceBaseline{Name: "b", IsDefault: true, Rules: rulesJSON, GroupIDs: datatypes.JSON(`[]`)})
 
 	cfg := &models.Config{}
@@ -853,15 +857,15 @@ func TestComplianceScheduler_429CooldownRecoveryWithoutTimeout(t *testing.T) {
 
 	lim := utils.NewRateLimiter(utils.RateLimiterOptions{
 		PerMinute:       6000,
-		DefaultCooldown: 80 * time.Millisecond,
-		MaxCooldown:     200 * time.Millisecond,
+		DefaultCooldown: 300 * time.Millisecond,
+		MaxCooldown:     500 * time.Millisecond,
 	})
 	chClient := codehub.NewHTTPClient(cfg.CodeHub, server.Client())
 	chClient.SetRateLimiter(lim)
 	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
-	// 单仓超时 50ms < 80ms 冷却，验证 WaitCooldown 在开启单仓 attemptCtx 前等待，不误触发 timeout
+	// 单仓超时 200ms < 300ms 冷却，验证 WaitCooldown 在开启单仓 attemptCtx 前等待，不误触发 timeout
 	sched := NewComplianceScheduler(store.Compliance, store.ManagedRepos, compSvc, &spyBranchAuditor{}, cfg).
-		WithTiming(50*time.Millisecond, 5*time.Millisecond, 1)
+		WithTiming(200*time.Millisecond, 5*time.Millisecond, 1)
 	sched.SetRateLimiter(lim)
 	t.Cleanup(func() {
 		sched.Stop()
