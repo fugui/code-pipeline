@@ -3,6 +3,7 @@ FRONTEND_DIR    := frontend
 DIST_DIR        := $(FRONTEND_DIR)/dist
 NODE_MODULES    := $(FRONTEND_DIR)/node_modules
 
+DEFAULT_VERSION := v1.0.0
 include ../code-common/build-utils/version.mk
 
 COMMON_DIR      := ../code-common/frontend/src
