@@ -6,6 +6,14 @@ export interface CodeHubOAuthAuthorizeUrlResponse {
   authorize_url: string;
 }
 
+function normalizeResourcesParam(resources?: string[]): string | undefined {
+  if (!resources || resources.length === 0) {
+    return undefined;
+  }
+  const normalized = resources.map((item) => item.trim()).filter(Boolean);
+  return normalized.length > 0 ? normalized.join(',') : undefined;
+}
+
 /**
  * 查询当前登录用户的 CodeHub OAuth 授权状态。
  * 未配置 codehub_oauth 或功能关闭时返回 { enabled: false, authorized: false }。
@@ -25,11 +33,12 @@ export function deleteCodeHubOAuth(ctx?: ApiContext): Promise<MessageResponse> {
  * 通过 Authorization 请求头安全获取「授权本人 CodeHub 身份」跳转地址（避免在浏览器 URL 暴露 JWT）。
  */
 export function getCodeHubOAuthAuthorizeUrl(
-  ctx?: ApiContext & { returnTo?: string },
+  ctx?: ApiContext & { returnTo?: string; resources?: string[] },
 ): Promise<CodeHubOAuthAuthorizeUrlResponse> {
   const qs = buildQueryString({
     format: 'json',
     return_to: ctx?.returnTo,
+    resources: normalizeResourcesParam(ctx?.resources),
   });
   return request<CodeHubOAuthAuthorizeUrlResponse>(`/codehub/oauth/authorize${qs}`, { ...ctx });
 }
@@ -37,12 +46,15 @@ export function getCodeHubOAuthAuthorizeUrl(
 /**
  * 构造「授权本人 CodeHub 身份」的直跳地址（兼容调用方拼接；推荐优先使用 getCodeHubOAuthAuthorizeUrl）。
  */
-export function buildCodeHubOAuthAuthorizeUrl(ctx: ApiContext & { returnTo?: string }): string {
+export function buildCodeHubOAuthAuthorizeUrl(
+  ctx: ApiContext & { returnTo?: string; resources?: string[] },
+): string {
   const endpoint = resolveApiUrl('/codehub/oauth/authorize', ctx.apiBase);
   const token = ctx.token ?? getStoredToken() ?? '';
   const qs = buildQueryString({
     token,
     return_to: ctx.returnTo,
+    resources: normalizeResourcesParam(ctx.resources),
   });
   return `${endpoint}${qs}`;
 }

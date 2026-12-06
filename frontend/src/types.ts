@@ -488,6 +488,7 @@ export interface CodeHubOAuthStatus {
   expires_at?: string
   last_refreshed_at?: string
   last_refresh_error?: string
+  granted_resources?: string[]
 }
 
 // 修复或回滚执行返回

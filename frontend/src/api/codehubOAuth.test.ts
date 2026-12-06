@@ -84,4 +84,55 @@ describe('api/codehubOAuth', () => {
       { url: '/api/codehub/oauth', method: 'DELETE' },
     ]);
   });
+
+  it('serializes resources param cleanly and decodes granted_resources from status', async () => {
+    let capturedUrl = '';
+    globalThis.fetch = (async (input) => {
+      capturedUrl = String(input);
+      if (capturedUrl.includes('/authorize')) {
+        return new Response(
+          JSON.stringify({ authorize_url: 'https://codehub.example.com/oauth/authorize?state=xyz' }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          enabled: true,
+          authorized: true,
+          status: 'active',
+          granted_resources: ['CMC/demo1', 'GRP/repo2'],
+        }),
+        { status: 200 },
+      );
+    }) as FetchFn;
+
+    await getCodeHubOAuthAuthorizeUrl({
+      apiBase: '/api',
+      token: 'jwt-1',
+      resources: [' CMC/demo1 ', '', 'GRP/repo2'],
+    });
+    assert.equal(
+      capturedUrl,
+      '/api/codehub/oauth/authorize?format=json&resources=CMC%2Fdemo1%2CGRP%2Frepo2',
+    );
+
+    await getCodeHubOAuthAuthorizeUrl({
+      apiBase: '/api',
+      token: 'jwt-1',
+      resources: ['   ', ''],
+    });
+    assert.equal(capturedUrl, '/api/codehub/oauth/authorize?format=json');
+
+    assert.equal(
+      buildCodeHubOAuthAuthorizeUrl({
+        apiBase: '/api',
+        token: 'tok-3',
+        resources: ['CMC/demo1'],
+      }),
+      '/api/codehub/oauth/authorize?token=tok-3&resources=CMC%2Fdemo1',
+    );
+
+    const status = await getCodeHubOAuthStatus({ apiBase: '/api', token: 'jwt-1' });
+    assert.deepEqual(status.granted_resources, ['CMC/demo1', 'GRP/repo2']);
+  });
 });

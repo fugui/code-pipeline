@@ -293,3 +293,157 @@ func TestCodeHubOAuthHTTP_AuthorizeCallbackStatusRevokeFlow(t *testing.T) {
 		t.Fatalf("expected authorized=false after revoke, got %s", wStatusAfter.Body.String())
 	}
 }
+
+func TestCodeHubOAuthHTTP_AuthorizeResourcesOverrideAndConfigFallback(t *testing.T) {
+	r, userTok, repo := setupOAuthHandlerRouter(t, true)
+
+	// 1. 未配置 resources 且未传 ?resources= → authorize_url 不携带 resource 参数
+	w1 := httptest.NewRecorder()
+	req1, _ := http.NewRequest(http.MethodGet, "/api/codehub/oauth/authorize?format=json", nil)
+	req1.Header.Set("Authorization", "Bearer "+userTok)
+	r.ServeHTTP(w1, req1)
+	if w1.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w1.Code)
+	}
+	var body1 struct {
+		AuthorizeURL string `json:"authorize_url"`
+	}
+	_ = json.Unmarshal(w1.Body.Bytes(), &body1)
+	if u, _ := url.Parse(body1.AuthorizeURL); u.Query().Get("resource_type") != "" || u.Query().Get("resources") != "" {
+		t.Fatalf("expected no resource params, got %s", body1.AuthorizeURL)
+	}
+
+	// 2. ?resources= 显式覆盖 → authorize_url 携带 resource_type/resources，
+	//    且回调落库 granted_resources（审计与 ci_tokens 前置条件）
+	w2 := httptest.NewRecorder()
+	req2, _ := http.NewRequest(http.MethodGet, "/api/codehub/oauth/authorize?format=json&resources=CMC%2Fdemo1", nil)
+	req2.Header.Set("Authorization", "Bearer "+userTok)
+	r.ServeHTTP(w2, req2)
+	if w2.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w2.Code)
+	}
+	var body2 struct {
+		AuthorizeURL string `json:"authorize_url"`
+	}
+	_ = json.Unmarshal(w2.Body.Bytes(), &body2)
+	q2, _ := url.Parse(body2.AuthorizeURL)
+	qv := q2.Query()
+	if qv.Get("resource_type") != "project" || qv.Get("resources") != "CMC/demo1" {
+		t.Fatalf("expected resource params in authorize url, got %s", body2.AuthorizeURL)
+	}
+	state := qv.Get("state")
+	wCb := httptest.NewRecorder()
+	reqCb, _ := http.NewRequest(http.MethodGet, "/api/codehub/oauth/callback?code=code-res-1&state="+url.QueryEscape(state), nil)
+	r.ServeHTTP(wCb, reqCb)
+	if wCb.Code != http.StatusOK {
+		t.Fatalf("expected 200 on callback (no return_to), got %d body=%s", wCb.Code, wCb.Body.String())
+	}
+	rec, err := repo.FindByUser(context.Background(), 42, "codehub")
+	if err != nil {
+		t.Fatalf("FindByUser: %v", err)
+	}
+	if rec.GrantedResources != "CMC/demo1" {
+		t.Fatalf("expected granted_resources=CMC/demo1, got %q", rec.GrantedResources)
+	}
+
+	// 3. GET /status 应回显 granted_resources
+	wStatus := httptest.NewRecorder()
+	reqStatus, _ := http.NewRequest(http.MethodGet, "/api/codehub/oauth/status", nil)
+	reqStatus.Header.Set("Authorization", "Bearer "+userTok)
+	r.ServeHTTP(wStatus, reqStatus)
+	if wStatus.Code != http.StatusOK {
+		t.Fatalf("expected 200 status, got %d", wStatus.Code)
+	}
+	var stBody models.UserOAuthStatus
+	if err := json.Unmarshal(wStatus.Body.Bytes(), &stBody); err != nil {
+		t.Fatalf("unmarshal status: %v", err)
+	}
+	if len(stBody.GrantedResources) != 1 || stBody.GrantedResources[0] != "CMC/demo1" {
+		t.Fatalf("expected status granted_resources=[CMC/demo1], got %+v", stBody.GrantedResources)
+	}
+
+	// 4. 多值查询参数 ?resources=CMC/demo1&resources=GRP/repo2,GRP/repo3 去重拼接并落库
+	wMulti := httptest.NewRecorder()
+	reqMulti, _ := http.NewRequest(http.MethodGet, "/api/codehub/oauth/authorize?format=json&resources=CMC%2Fdemo1&resources=GRP%2Frepo2,GRP%2Frepo3,CMC%2Fdemo1", nil)
+	reqMulti.Header.Set("Authorization", "Bearer "+userTok)
+	r.ServeHTTP(wMulti, reqMulti)
+	if wMulti.Code != http.StatusOK {
+		t.Fatalf("expected 200 for multi-value resources, got %d body=%s", wMulti.Code, wMulti.Body.String())
+	}
+	var bodyMulti struct {
+		AuthorizeURL string `json:"authorize_url"`
+	}
+	_ = json.Unmarshal(wMulti.Body.Bytes(), &bodyMulti)
+	qMulti, _ := url.Parse(bodyMulti.AuthorizeURL)
+	if got := qMulti.Query().Get("resources"); got != "CMC/demo1,GRP/repo2,GRP/repo3" {
+		t.Fatalf("expected deduplicated multi-value resources, got %q", got)
+	}
+
+	// 5. 超长 resources 返回 HTTP 400
+	var longParts []string
+	for i := 0; i < 25; i++ {
+		longParts = append(longParts, "org/team-"+string(rune('a'+i))+"/"+strings.Repeat("x", 90))
+	}
+	wOver := httptest.NewRecorder()
+	reqOver, _ := http.NewRequest(http.MethodGet, "/api/codehub/oauth/authorize?format=json&resources="+url.QueryEscape(strings.Join(longParts, ",")), nil)
+	reqOver.Header.Set("Authorization", "Bearer "+userTok)
+	r.ServeHTTP(wOver, reqOver)
+	if wOver.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for oversized resources, got %d body=%s", wOver.Code, wOver.Body.String())
+	}
+
+	// 6. 配置了 codehub_oauth.resources 后不传 ?resources= 时自动回落配置
+	rCfg, userTokCfg, _ := setupOAuthHandlerRouterWithResources(t, []string{"CFG/repoA", "CFG/repoB"})
+	wCfg := httptest.NewRecorder()
+	reqCfg, _ := http.NewRequest(http.MethodGet, "/api/codehub/oauth/authorize?format=json", nil)
+	reqCfg.Header.Set("Authorization", "Bearer "+userTokCfg)
+	rCfg.ServeHTTP(wCfg, reqCfg)
+	if wCfg.Code != http.StatusOK {
+		t.Fatalf("expected 200 on config fallback, got %d", wCfg.Code)
+	}
+	var bodyCfg struct {
+		AuthorizeURL string `json:"authorize_url"`
+	}
+	_ = json.Unmarshal(wCfg.Body.Bytes(), &bodyCfg)
+	qCfg, _ := url.Parse(bodyCfg.AuthorizeURL)
+	if got := qCfg.Query().Get("resources"); got != "CFG/repoA,CFG/repoB" {
+		t.Fatalf("expected fallback resources CFG/repoA,CFG/repoB, got %q", got)
+	}
+}
+
+func setupOAuthHandlerRouterWithResources(t *testing.T, resources []string) (*gin.Engine, string, *memoryOAuthRepo) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	key, err := utils.GenerateAESKeyBase64()
+	if err != nil {
+		t.Fatalf("GenerateAESKeyBase64: %v", err)
+	}
+	oauthCfg := models.CodeHubOAuthConfig{
+		Enabled:       true,
+		ClientID:      "cid-cfg",
+		ClientSecret:  "csec-cfg",
+		AuthorizeURL:  "https://codehub.example.com/oauth/authorize",
+		TokenURL:      "https://codehub.example.com",
+		RedirectURL:   "http://platform.example.com/api/codehub/oauth/callback",
+		EncKey:        key,
+		RefreshBefore: 24 * time.Hour,
+		CITokenTTL:    30 * time.Minute,
+		Resources:     resources,
+	}
+	cfg := models.Config{
+		Auth:         models.AuthConfig{JWTSecret: "oauth-handler-test-secret-cfg-123"},
+		CodeHubOAuth: oauthCfg,
+	}
+	repo := newMemoryOAuthRepo()
+	mgr := services.NewOAuthTokenManager(oauthCfg, repo, http.DefaultClient)
+	svc := &services.Container{Cfg: &cfg, OAuthTokenManager: mgr}
+	h := New(svc, &cfg, nil)
+	r := gin.New()
+	r.Use(commonAudit.Middleware("pipeline"))
+	RegisterRoutes(r, h)
+	userTok, err := commonAuth.GenerateToken(43, "dev_bob", "bob@example.com", "Bob", false, []string{"user"}, cfg.Auth.JWTSecret, time.Hour)
+	if err != nil {
+		t.Fatalf("GenerateToken: %v", err)
+	}
+	return r, userTok, repo
+}

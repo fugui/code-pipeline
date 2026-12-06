@@ -135,6 +135,8 @@ type CodeHubOAuthConfig struct {
 	CITokenTTL       time.Duration     `yaml:"ci_token_ttl"`                   // CI token 期望有效期（上限 30m）
 	UserAPIBaseURL   string            `yaml:"user_api_base_url"`              // 可选：用户身份调用的 API 基地址；空=与 codehub.base_url 相同
 	EncStr           string            `yaml:"enc_str"`                        // CI token 换发所需（安全认证中心注册获取）
+	ResourceType     string            `yaml:"resource_type"`                  // 仓库级授权资源类型（CodeHub 文档固定 project；配置 resources 后缺省即 project）
+	Resources        []string          `yaml:"resources"`                      // 仓库级授权仓库 path 清单（如 CMC/demo1）；配置后 authorize 携带 resource_type/resources，token 才能用于 ci_tokens
 	KeepServiceToken bool              `yaml:"keep_service_token_with_bearer"` // true=Bearer 与 private-token 并存（V1 验证用）
 	TokenHeaders     map[string]string `yaml:"token_headers"`                  // oauth/token 请求的额外网关头（APIG 通道需 X-Apig-AppCode）
 }
@@ -201,6 +203,7 @@ func (c *Config) EffectiveCodeHubOAuthConfig() CodeHubOAuthConfig {
 		return CodeHubOAuthConfig{
 			RefreshBefore: DefaultCodeHubOAuthRefreshBefore,
 			CITokenTTL:    DefaultCodeHubOAuthCITokenTTL,
+			ResourceType:  DefaultCodeHubOAuthResourceType,
 		}
 	}
 	oauthCfg := c.CodeHubOAuth
@@ -212,6 +215,15 @@ func (c *Config) EffectiveCodeHubOAuthConfig() CodeHubOAuthConfig {
 	}
 	if oauthCfg.CITokenTTL <= 0 {
 		oauthCfg.CITokenTTL = DefaultCodeHubOAuthCITokenTTL
+	}
+	oauthCfg.ResourceType = strings.TrimSpace(oauthCfg.ResourceType)
+	if oauthCfg.ResourceType == "" {
+		oauthCfg.ResourceType = DefaultCodeHubOAuthResourceType
+	}
+	if len(c.CodeHubOAuth.Resources) > 0 {
+		copied := make([]string, len(c.CodeHubOAuth.Resources))
+		copy(copied, c.CodeHubOAuth.Resources)
+		oauthCfg.Resources = copied
 	}
 	if len(c.CodeHubOAuth.TokenHeaders) > 0 {
 		copied := make(map[string]string, len(c.CodeHubOAuth.TokenHeaders))
@@ -327,6 +339,32 @@ func validateCodeHubOAuth(cfg *CodeHubOAuthConfig) error {
 			return fmt.Errorf("codehub_oauth.user_api_base_url is invalid: %w", err)
 		}
 	}
+	if strings.TrimSpace(cfg.ResourceType) != "" && !IsValidCodeHubOAuthResourceType(cfg.ResourceType) {
+		return fmt.Errorf("codehub_oauth.resource_type is invalid: must contain only letters, digits, '-' or '_' (max 64 chars)")
+	}
+	if len(cfg.Resources) > 0 {
+		seen := make(map[string]struct{}, len(cfg.Resources))
+		totalLen := 0
+		uniqueCount := 0
+		for i, raw := range cfg.Resources {
+			if !IsValidCodeHubOAuthResource(raw) {
+				return fmt.Errorf("codehub_oauth.resources[%d] (%q) is invalid", i, raw)
+			}
+			item := strings.TrimSpace(raw)
+			if _, dup := seen[item]; dup {
+				continue
+			}
+			seen[item] = struct{}{}
+			if uniqueCount > 0 {
+				totalLen++ // 逗号分隔符
+			}
+			totalLen += len(item)
+			uniqueCount++
+		}
+		if totalLen > MaxCodeHubOAuthGrantedResourcesLen {
+			return fmt.Errorf("codehub_oauth.resources total length exceeds %d", MaxCodeHubOAuthGrantedResourcesLen)
+		}
+	}
 	return nil
 }
 
@@ -421,5 +459,8 @@ func applyDefaults() {
 	}
 	if AppConfig.CodeHubOAuth.CITokenTTL <= 0 {
 		AppConfig.CodeHubOAuth.CITokenTTL = DefaultCodeHubOAuthCITokenTTL
+	}
+	if strings.TrimSpace(AppConfig.CodeHubOAuth.ResourceType) == "" {
+		AppConfig.CodeHubOAuth.ResourceType = DefaultCodeHubOAuthResourceType
 	}
 }

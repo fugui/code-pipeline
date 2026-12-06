@@ -537,5 +537,107 @@ func TestLoadConfig_CodeHubOAuthValidationAndEffective(t *testing.T) {
 		if eff.TokenHeaders["X-Apig-AppCode"] != "app-code-1" {
 			t.Fatalf("expected TokenHeaders copied, got %+v", eff.TokenHeaders)
 		}
+		if eff.ResourceType != models.DefaultCodeHubOAuthResourceType {
+			t.Fatalf("expected default ResourceType=%q, got %q", models.DefaultCodeHubOAuthResourceType, eff.ResourceType)
+		}
+	})
+
+	// 5. 非法 resource_type / resources 条目 / 超长 resources -> fail-fast
+	t.Run("invalid resource_type", func(t *testing.T) {
+		models.AppConfig = models.Config{}
+		p := filepath.Join(t.TempDir(), "config.yaml")
+		yamlStr := makeCfg(fmt.Sprintf(`codehub_oauth:
+  enabled: true
+  client_id: "cid"
+  client_secret: "sec"
+  authorize_url: "https://codehub.example.com/oauth/authorize"
+  token_url: "https://codehub.example.com"
+  redirect_url: "http://127.0.0.1:8082/api/codehub/oauth/callback"
+  enc_key: %q
+  resource_type: "bad type!"
+`, validKey))
+		_ = os.WriteFile(p, []byte(yamlStr), 0600)
+		if err := models.LoadConfig(p); err == nil || !strings.Contains(err.Error(), "resource_type") {
+			t.Fatalf("expected resource_type error, got %v", err)
+		}
+	})
+
+	t.Run("invalid resources item", func(t *testing.T) {
+		for _, bad := range []string{"bad,repo", "../escape", "/leading/slash"} {
+			models.AppConfig = models.Config{}
+			p := filepath.Join(t.TempDir(), "config.yaml")
+			yamlStr := makeCfg(fmt.Sprintf(`codehub_oauth:
+  enabled: true
+  client_id: "cid"
+  client_secret: "sec"
+  authorize_url: "https://codehub.example.com/oauth/authorize"
+  token_url: "https://codehub.example.com"
+  redirect_url: "http://127.0.0.1:8082/api/codehub/oauth/callback"
+  enc_key: %q
+  resources:
+    - %q
+`, validKey, bad))
+			_ = os.WriteFile(p, []byte(yamlStr), 0600)
+			if err := models.LoadConfig(p); err == nil || !strings.Contains(err.Error(), "codehub_oauth.resources[0]") {
+				t.Fatalf("expected resources[0] error for %q, got %v", bad, err)
+			}
+		}
+	})
+
+	t.Run("oversized resources", func(t *testing.T) {
+		models.AppConfig = models.Config{}
+		p := filepath.Join(t.TempDir(), "config.yaml")
+		var items strings.Builder
+		for i := 0; i < 25; i++ {
+			items.WriteString(fmt.Sprintf("    - \"org/group-%02d/%s\"\n", i, strings.Repeat("a", 90)))
+		}
+		yamlStr := makeCfg(fmt.Sprintf(`codehub_oauth:
+  enabled: true
+  client_id: "cid"
+  client_secret: "sec"
+  authorize_url: "https://codehub.example.com/oauth/authorize"
+  token_url: "https://codehub.example.com"
+  redirect_url: "http://127.0.0.1:8082/api/codehub/oauth/callback"
+  enc_key: %q
+  resources:
+%s`, validKey, items.String()))
+		_ = os.WriteFile(p, []byte(yamlStr), 0600)
+		if err := models.LoadConfig(p); err == nil || !strings.Contains(err.Error(), "total length exceeds") {
+			t.Fatalf("expected oversized resources error, got %v", err)
+		}
+	})
+
+	// 6. 合法 resources 与默认 resource_type + EffectiveCodeHubOAuthConfig 深拷贝切片
+	t.Run("valid resources and deep copy", func(t *testing.T) {
+		models.AppConfig = models.Config{}
+		p := filepath.Join(t.TempDir(), "config.yaml")
+		yamlStr := makeCfg(fmt.Sprintf(`codehub_oauth:
+  enabled: true
+  client_id: "cid"
+  client_secret: "sec"
+  authorize_url: "https://codehub.example.com/oauth/authorize"
+  token_url: "https://codehub.example.com"
+  redirect_url: "http://127.0.0.1:8082/api/codehub/oauth/callback"
+  enc_key: %q
+  resource_type: ""
+  resources:
+    - "CMC/demo1"
+    - "GRP/demo2"
+`, validKey))
+		_ = os.WriteFile(p, []byte(yamlStr), 0600)
+		if err := models.LoadConfig(p); err != nil {
+			t.Fatalf("LoadConfig failed: %v", err)
+		}
+		eff := models.AppConfig.EffectiveCodeHubOAuthConfig()
+		if eff.ResourceType != models.DefaultCodeHubOAuthResourceType {
+			t.Fatalf("expected ResourceType=%q, got %q", models.DefaultCodeHubOAuthResourceType, eff.ResourceType)
+		}
+		if len(eff.Resources) != 2 || eff.Resources[0] != "CMC/demo1" || eff.Resources[1] != "GRP/demo2" {
+			t.Fatalf("unexpected eff.Resources: %+v", eff.Resources)
+		}
+		eff.Resources[0] = "MUTATED"
+		if models.AppConfig.CodeHubOAuth.Resources[0] != "CMC/demo1" {
+			t.Fatalf("mutating EffectiveCodeHubOAuthConfig.Resources leaked into AppConfig")
+		}
 	})
 }

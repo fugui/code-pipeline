@@ -441,7 +441,9 @@ export function useManagedRepoActions({
       setIsRevokingOAuth(true)
       try {
         await deleteCodeHubOAuth({ apiBase, token })
-        setOauthStatus((prev) => (prev ? { ...prev, authorized: false, status: 'revoked' } : prev))
+        setOauthStatus((prev) =>
+          prev ? { ...prev, authorized: false, status: 'revoked', granted_resources: undefined } : prev,
+        )
         showToast('success', '已解除 CodeHub 授权，后续修复将以平台服务账号执行')
       } catch (err) {
         showToast('error', `解除授权失败: ${getErrorMessage(err, '请求失败')}`)

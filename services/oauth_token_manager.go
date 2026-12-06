@@ -36,10 +36,21 @@ const oauthTokenFetchPath = "/oauth/token"
 // ErrOAuthUnavailable 表示用户未授权、凭证已失效或刷新失败，调用方应回落服务 token。
 var ErrOAuthUnavailable = errors.New("codehub oauth credential unavailable")
 
+// ErrInvalidOAuthResources 表示授权仓库级资源列表超出长度限制或格式非法。
+var ErrInvalidOAuthResources = errors.New("invalid codehub oauth resources")
+
+// OAuthCallbackResult 封装 OAuth 回调换发结果（含安全回跳路径与已授权仓库清单）。
+type OAuthCallbackResult struct {
+	UserID           uint
+	ReturnTo         string
+	GrantedResources []string
+}
+
 // oauthStateEntry 授权流程中的 state 一次性票据
 type oauthStateEntry struct {
 	UserID    uint
 	ReturnTo  string
+	Resources string // 本次授权申请的仓库 path（逗号分隔，空=未申请仓库级授权）
 	ExpiresAt time.Time
 }
 
@@ -165,11 +176,54 @@ func (m *OAuthTokenManager) BuildAuthorizeURL(ctx context.Context, userID uint) 
 	return m.BuildAuthorizeURLWithReturnTo(ctx, userID, "")
 }
 
-// BuildAuthorizeURLWithReturnTo 生成带一次性 state（可选绑定站内回跳路径）的 CodeHub 授权跳转地址
-func (m *OAuthTokenManager) BuildAuthorizeURLWithReturnTo(_ context.Context, userID uint, returnTo string) (string, error) {
+// BuildAuthorizeURLWithReturnTo 生成带一次性 state（可选绑定站内回跳路径）的 CodeHub 授权跳转地址。
+// 仓库级授权资源取配置 codehub_oauth.resources（见 BuildAuthorizeURLWithResources）。
+func (m *OAuthTokenManager) BuildAuthorizeURLWithReturnTo(ctx context.Context, userID uint, returnTo string) (string, error) {
+	return m.BuildAuthorizeURLWithResources(ctx, userID, returnTo, nil)
+}
+
+// sanitizeGrantResources 规范化仓库 path 清单：去空白、去重、按统一规则拦截非法字符与路径穿越。
+func sanitizeGrantResources(raw []string) []string {
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, r := range raw {
+		r = strings.TrimSpace(r)
+		if !models.IsValidCodeHubOAuthResource(r) {
+			continue
+		}
+		if _, dup := seen[r]; dup {
+			continue
+		}
+		seen[r] = struct{}{}
+		out = append(out, r)
+	}
+	return out
+}
+
+// grantResourceType 返回仓库级授权的 resource_type（配置缺省时取 CodeHub 固定值 project）
+func (m *OAuthTokenManager) grantResourceType() string {
+	if t := strings.TrimSpace(m.cfg.ResourceType); t != "" {
+		return t
+	}
+	return models.DefaultCodeHubOAuthResourceType
+}
+
+// BuildAuthorizeURLWithResources 生成授权跳转地址；resources 非空时申请仓库级授权
+// （authorize URL 携带 resource_type/resources，token 关联仓库信息后才能用于 ci_tokens 换发）。
+// resources 传 nil 时回落配置 codehub_oauth.resources；传空切片表示显式不申请仓库级授权。
+func (m *OAuthTokenManager) BuildAuthorizeURLWithResources(_ context.Context, userID uint, returnTo string, resources []string) (string, error) {
 	if !m.Enabled() {
 		return "", ErrOAuthUnavailable
 	}
+	if resources == nil {
+		resources = m.cfg.Resources
+	}
+	grantResources := sanitizeGrantResources(resources)
+	grantJoined := strings.Join(grantResources, ",")
+	if len(grantJoined) > models.MaxCodeHubOAuthGrantedResourcesLen {
+		return "", fmt.Errorf("%w: total length %d exceeds limit %d", ErrInvalidOAuthResources, len(grantJoined), models.MaxCodeHubOAuthGrantedResourcesLen)
+	}
+
 	stateBytes := make([]byte, 16)
 	if _, err := rand.Read(stateBytes); err != nil {
 		return "", fmt.Errorf("failed to generate state: %w", err)
@@ -188,6 +242,7 @@ func (m *OAuthTokenManager) BuildAuthorizeURLWithReturnTo(_ context.Context, use
 	m.states[state] = oauthStateEntry{
 		UserID:    userID,
 		ReturnTo:  safeReturnTo,
+		Resources: grantJoined,
 		ExpiresAt: now.Add(oauthStateTTL),
 	}
 	m.mu.Unlock()
@@ -197,6 +252,10 @@ func (m *OAuthTokenManager) BuildAuthorizeURLWithReturnTo(_ context.Context, use
 	q.Set("response_type", "code")
 	q.Set("redirect_uri", m.cfg.RedirectURL)
 	q.Set("state", state)
+	if len(grantResources) > 0 {
+		q.Set("resource_type", m.grantResourceType())
+		q.Set("resources", grantJoined)
+	}
 	sep := "?"
 	if strings.Contains(m.cfg.AuthorizeURL, "?") {
 		sep = "&"
@@ -209,7 +268,8 @@ func (m *OAuthTokenManager) ConsumeState(state string) (uint, string, bool) {
 	if m == nil {
 		return 0, "", false
 	}
-	return m.consumeStateEntry(state)
+	userID, returnTo, _, ok := m.consumeStateEntry(state)
+	return userID, returnTo, ok
 }
 
 // ExchangeCallback 校验 state 并以授权码换发 token，加密落库后返回授权用户 ID。
@@ -220,16 +280,34 @@ func (m *OAuthTokenManager) ExchangeCallback(ctx context.Context, code, state st
 }
 
 // ExchangeCallbackWithReturnTo 校验 state 并以授权码换发 token，加密落库后返回授权用户 ID 与安全回跳路径。
+// 落库 GrantedResources 记录 state 绑定的仓库级授权资源清单（审计与 ci_tokens 前置校验依据）。
 func (m *OAuthTokenManager) ExchangeCallbackWithReturnTo(ctx context.Context, code, state string) (uint, string, error) {
-	if !m.Enabled() {
-		return 0, "", ErrOAuthUnavailable
+	res, err := m.ExchangeCallbackDetailed(ctx, code, state)
+	if err != nil {
+		if res != nil {
+			return 0, res.ReturnTo, err
+		}
+		return 0, "", err
 	}
-	userID, returnTo, ok := m.consumeStateEntry(state)
+	return res.UserID, res.ReturnTo, nil
+}
+
+// ExchangeCallbackDetailed 校验 state 并以授权码换发 token，加密落库后返回完整回调结果（含安全回跳路径与已授权仓库清单）。
+func (m *OAuthTokenManager) ExchangeCallbackDetailed(ctx context.Context, code, state string) (*OAuthCallbackResult, error) {
+	if !m.Enabled() {
+		return nil, ErrOAuthUnavailable
+	}
+	userID, returnTo, grantedResources, ok := m.consumeStateEntry(state)
 	if !ok {
-		return 0, "", fmt.Errorf("invalid oauth state")
+		return nil, fmt.Errorf("invalid oauth state")
+	}
+	res := &OAuthCallbackResult{
+		UserID:           userID,
+		ReturnTo:         returnTo,
+		GrantedResources: models.ParseCodeHubOAuthResources(grantedResources),
 	}
 	if strings.TrimSpace(code) == "" {
-		return 0, returnTo, fmt.Errorf("missing oauth code")
+		return res, fmt.Errorf("missing oauth code")
 	}
 
 	tokenResp, err := m.requestToken(ctx, map[string]string{
@@ -240,13 +318,13 @@ func (m *OAuthTokenManager) ExchangeCallbackWithReturnTo(ctx context.Context, co
 		"redirect_uri":  m.cfg.RedirectURL,
 	})
 	if err != nil {
-		return 0, returnTo, err
+		return res, err
 	}
 
-	if err := m.persistTokens(ctx, userID, tokenResp, ""); err != nil {
-		return 0, returnTo, err
+	if err := m.persistTokens(ctx, userID, tokenResp, grantedResources); err != nil {
+		return res, err
 	}
-	return userID, returnTo, nil
+	return res, nil
 }
 
 // ResolveAccessToken 返回用户可用的 CodeHub access_token。
@@ -323,7 +401,35 @@ func (m *OAuthTokenManager) Status(ctx context.Context, userID uint) models.User
 	view.ExpiresAt = &rec.ExpiresAt
 	view.LastRefreshedAt = rec.LastRefreshedAt
 	view.LastRefreshError = rec.LastRefreshError
+	view.GrantedResources = models.ParseCodeHubOAuthResources(rec.GrantedResources)
 	return view
+}
+
+// HasGrantedResource 查询用户有效凭证是否包含指定仓库路径的仓库级授权（精确匹配 path）。
+func (m *OAuthTokenManager) HasGrantedResource(ctx context.Context, userID uint, resourcePath string) (bool, error) {
+	if !m.Enabled() || userID == 0 {
+		return false, nil
+	}
+	target := strings.TrimSpace(resourcePath)
+	if target == "" {
+		return false, nil
+	}
+	rec, err := m.repo.FindByUser(ctx, userID, OAuthProvider)
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	if rec.Status != models.OAuthTokenStatusActive {
+		return false, nil
+	}
+	for _, r := range models.ParseCodeHubOAuthResources(rec.GrantedResources) {
+		if r == target {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // Revoke 用户自助解除授权：删除本地凭证记录（CodeHub 侧撤销需用户自行操作）
@@ -379,6 +485,9 @@ func (m *OAuthTokenManager) CreateCIToken(ctx context.Context, userID uint, proj
 		},
 		[]int{http.StatusOK, http.StatusCreated}, "CodeHubCreateCIToken")
 	if reqErr != nil {
+		if rec, rErr := m.repo.FindByUser(ctx, userID, OAuthProvider); rErr == nil && rec != nil && strings.TrimSpace(rec.GrantedResources) == "" {
+			return "", time.Time{}, fmt.Errorf("failed to create CI token (hint: user OAuth token has no repository-level granted_resources; re-authorize with resource_type=project and resources): %w", reqErr)
+		}
 		return "", time.Time{}, fmt.Errorf("failed to create CI token: %w", reqErr)
 	}
 
@@ -408,10 +517,10 @@ func (m *OAuthTokenManager) CreateCIToken(ctx context.Context, userID uint, proj
 	return resp.Token, m.now().Add(ttl), nil
 }
 
-// consumeStateEntry 原子消费一次性 state 票据
-func (m *OAuthTokenManager) consumeStateEntry(state string) (uint, string, bool) {
+// consumeStateEntry 原子消费一次性 state 票据，返回绑定的用户 ID、回跳路径与仓库级授权资源清单
+func (m *OAuthTokenManager) consumeStateEntry(state string) (uint, string, string, bool) {
 	if strings.TrimSpace(state) == "" {
-		return 0, "", false
+		return 0, "", "", false
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -420,10 +529,10 @@ func (m *OAuthTokenManager) consumeStateEntry(state string) (uint, string, bool)
 		if ok {
 			delete(m.states, state)
 		}
-		return 0, "", false
+		return 0, "", "", false
 	}
 	delete(m.states, state)
-	return entry.UserID, entry.ReturnTo, true
+	return entry.UserID, entry.ReturnTo, entry.Resources, true
 }
 
 // persistTokens 将换发/刷新结果加密落库
@@ -468,7 +577,11 @@ func (m *OAuthTokenManager) persistTokens(ctx context.Context, userID uint, resp
 	m.mu.Lock()
 	delete(m.failures, userID)
 	m.mu.Unlock()
-	log.Printf("[OAuthTokenManager] Stored CodeHub OAuth credential for user %d, expires at %s", userID, rec.ExpiresAt.Format(time.RFC3339))
+	if grantedResources != "" {
+		log.Printf("[OAuthTokenManager] Stored CodeHub OAuth credential for user %d, granted_resources=%q, expires at %s", userID, grantedResources, rec.ExpiresAt.Format(time.RFC3339))
+	} else {
+		log.Printf("[OAuthTokenManager] Stored CodeHub OAuth credential for user %d, expires at %s", userID, rec.ExpiresAt.Format(time.RFC3339))
+	}
 	return nil
 }
 

@@ -122,16 +122,25 @@ export const ComplianceRemediationModal: React.FC<ComplianceRemediationModalProp
   const identityExpiry = oauthAuthorized && oauthStatus?.expires_at
     ? new Date(oauthStatus.expires_at).toLocaleDateString('zh-CN')
     : ''
+  const grantedResources = oauthAuthorized ? (oauthStatus?.granted_resources ?? []) : []
+  const grantedResourcesSummary =
+    grantedResources.length > 2
+      ? `${grantedResources.slice(0, 2).join('、')} 等 ${grantedResources.length} 个仓库`
+      : grantedResources.join('、')
 
   const renderIdentityBanner = () => {
     if (!oauthEnabled || executionResult || isApplying) return null
     if (oauthAuthorized) {
       return (
-        <div className="code-mrepo-rem-banner code-mrepo-rem-banner--success">
+        <div
+          className="code-mrepo-rem-banner code-mrepo-rem-banner--success"
+          title={grantedResources.length > 0 ? `已授权仓库：${grantedResources.join(', ')}` : undefined}
+        >
           <KeyRound size={16} className="code-mrepo-rem-banner-icon" />
           <div>
             本次修复将以<strong>您的 CodeHub 身份</strong>执行，CodeHub 侧操作记录为本人账号
-            {identityExpiry && <>（授权有效期至 {identityExpiry}，平台自动续期）</>}。
+            {identityExpiry && <>（授权有效期至 {identityExpiry}，平台自动续期）</>}
+            {grantedResourcesSummary && <>，已授权仓库：{grantedResourcesSummary}</>}。
           </div>
           <button
             type="button"

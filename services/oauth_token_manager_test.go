@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -601,5 +602,191 @@ func TestSanitizeReturnToAndReturnToExchange(t *testing.T) {
 	uid, rt, err := mgr.ExchangeCallbackWithReturnTo(context.Background(), "code-1", state)
 	if err != nil || uid != 22 || rt != "/managed-repos?group=1" {
 		t.Fatalf("unexpected exchange result: uid=%d rt=%q err=%v", uid, rt, err)
+	}
+}
+
+func extractQueryState(t *testing.T, rawURL string) string {
+	t.Helper()
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		t.Fatalf("url.Parse(%q): %v", rawURL, err)
+	}
+	state := u.Query().Get("state")
+	if state == "" {
+		t.Fatalf("missing state query param in %q", rawURL)
+	}
+	return state
+}
+
+func TestOAuthTokenManager_GrantResourcesAuthorizeAndPersist(t *testing.T) {
+	mgr, repo, _ := newTestOAuthManager(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"at-res","refresh_token":"rt-res","expires_in":7200}`))
+	})
+	// 配置仓库级授权资源
+	mgr.cfg.ResourceType = ""
+	mgr.cfg.Resources = []string{"CMC/demo1", " CMC/demo1 ", "bad,repo", ""}
+
+	redirect, err := mgr.BuildAuthorizeURL(context.Background(), 9)
+	if err != nil {
+		t.Fatalf("BuildAuthorizeURL: %v", err)
+	}
+	u1, err := url.Parse(redirect)
+	if err != nil {
+		t.Fatalf("url.Parse: %v", err)
+	}
+	if u1.Query().Get("resource_type") != "project" {
+		t.Fatalf("expected resource_type=project in authorize url: %s", redirect)
+	}
+	if u1.Query().Get("resources") != "CMC/demo1" {
+		t.Fatalf("expected sanitized resources in authorize url: %s", redirect)
+	}
+	if strings.Contains(redirect, "bad") {
+		t.Fatalf("expected invalid resource entries dropped: %s", redirect)
+	}
+	state := extractQueryState(t, redirect)
+	if _, err := mgr.ExchangeCallback(context.Background(), "code-res", state); err != nil {
+		t.Fatalf("ExchangeCallback: %v", err)
+	}
+	rec, err := repo.FindByUser(context.Background(), 9, OAuthProvider)
+	if err != nil {
+		t.Fatalf("FindByUser: %v", err)
+	}
+	if rec.GrantedResources != "CMC/demo1" {
+		t.Fatalf("expected granted_resources=CMC/demo1, got %q", rec.GrantedResources)
+	}
+
+	// Status 回显 GrantedResources 且 HasGrantedResource 精确匹配
+	st := mgr.Status(context.Background(), 9)
+	if len(st.GrantedResources) != 1 || st.GrantedResources[0] != "CMC/demo1" {
+		t.Fatalf("expected status granted_resources=[CMC/demo1], got %+v", st.GrantedResources)
+	}
+	if ok, err := mgr.HasGrantedResource(context.Background(), 9, "CMC/demo1"); err != nil || !ok {
+		t.Fatalf("expected HasGrantedResource(CMC/demo1)=true, got ok=%v err=%v", ok, err)
+	}
+	if ok, err := mgr.HasGrantedResource(context.Background(), 9, "CMC/other"); err != nil || ok {
+		t.Fatalf("expected HasGrantedResource(CMC/other)=false, got ok=%v err=%v", ok, err)
+	}
+
+	// 无资源配置时不携带 resource 参数，granted_resources 落空串
+	mgr2, repo2, _ := newTestOAuthManager(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"at-p","refresh_token":"rt-p","expires_in":7200}`))
+	})
+	redirect2, _ := mgr2.BuildAuthorizeURL(context.Background(), 10)
+	u2, _ := url.Parse(redirect2)
+	if u2.Query().Get("resource_type") != "" || u2.Query().Get("resources") != "" {
+		t.Fatalf("expected no resource params without config: %s", redirect2)
+	}
+	state2 := extractQueryState(t, redirect2)
+	if _, err := mgr2.ExchangeCallback(context.Background(), "code-p", state2); err != nil {
+		t.Fatalf("ExchangeCallback 2: %v", err)
+	}
+	rec2, err := repo2.FindByUser(context.Background(), 10, OAuthProvider)
+	if err != nil {
+		t.Fatalf("FindByUser 2: %v", err)
+	}
+	if rec2.GrantedResources != "" {
+		t.Fatalf("expected empty granted_resources, got %q", rec2.GrantedResources)
+	}
+	if st2 := mgr2.Status(context.Background(), 10); st2.GrantedResources != nil {
+		t.Fatalf("expected nil granted_resources when empty, got %+v", st2.GrantedResources)
+	}
+
+	// 显式 override 优先于配置；显式空切片抑制配置回落
+	mgr3, _, _ := newTestOAuthManager(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"at-o","refresh_token":"rt-o","expires_in":7200}`))
+	})
+	mgr3.cfg.Resources = []string{"CMC/demo1"}
+	redirect3, _ := mgr3.BuildAuthorizeURLWithResources(context.Background(), 11, "", []string{"GRP/other"})
+	if !strings.Contains(redirect3, "resources=GRP%2Fother") || strings.Contains(redirect3, "CMC") {
+		t.Fatalf("expected explicit override resources, got: %s", redirect3)
+	}
+	redirectEmpty, _ := mgr3.BuildAuthorizeURLWithResources(context.Background(), 12, "", []string{})
+	uEmpty, _ := url.Parse(redirectEmpty)
+	if uEmpty.Query().Get("resource_type") != "" || uEmpty.Query().Get("resources") != "" {
+		t.Fatalf("expected empty slice to suppress config fallback, got: %s", redirectEmpty)
+	}
+}
+
+func TestOAuthTokenManager_GrantResourcesSanitizationLimitsRefreshAndDiagnostics(t *testing.T) {
+	// 1. sanitizeGrantResources 拦截路径穿越、首尾斜杠、控制符、协议字符
+	sanitized := sanitizeGrantResources([]string{
+		" CMC/repo1 ",
+		"CMC/repo1",
+		"../secret",
+		"CMC/./repo",
+		"/leading/slash",
+		"trailing/slash/",
+		"bad//slash",
+		"bad\\backslash",
+		"bad?query",
+		"bad#frag",
+		"bad&amp",
+		"bad\nline",
+		"bad\x00null",
+		"GRP/repo2",
+	})
+	if strings.Join(sanitized, ",") != "CMC/repo1,GRP/repo2" {
+		t.Fatalf("unexpected sanitized resources: %+v", sanitized)
+	}
+
+	// 2. 总长度超过 MaxCodeHubOAuthGrantedResourcesLen 返回 ErrInvalidOAuthResources
+	mgr, repo, _ := newTestOAuthManager(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/oauth/token" {
+			_, _ = w.Write([]byte(`{"access_token":"at-new","refresh_token":"rt-new","expires_in":7200}`))
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"message":"forbidden"}`))
+	})
+	mgr.cfg.EncStr = "enc-str-test"
+	var oversized []string
+	for i := 0; i < 30; i++ {
+		oversized = append(oversized, fmt.Sprintf("org/group-name-%02d/%s", i, strings.Repeat("r", 80)))
+	}
+	if _, err := mgr.BuildAuthorizeURLWithResources(context.Background(), 1, "", oversized); !errors.Is(err, ErrInvalidOAuthResources) {
+		t.Fatalf("expected ErrInvalidOAuthResources, got %v", err)
+	}
+
+	// 3. 刷新后 GrantedResources 保持不变；非 active 凭证 HasGrantedResource 返回 false
+	redirect, err := mgr.BuildAuthorizeURLWithResources(context.Background(), 20, "/repos", []string{"CMC/demo1", "CMC/demo2"})
+	if err != nil {
+		t.Fatalf("BuildAuthorizeURLWithResources: %v", err)
+	}
+	state := extractQueryState(t, redirect)
+	res, err := mgr.ExchangeCallbackDetailed(context.Background(), "code-20", state)
+	if err != nil || res.UserID != 20 || len(res.GrantedResources) != 2 {
+		t.Fatalf("unexpected detailed callback result: res=%+v err=%v", res, err)
+	}
+	// 伪造接近过期触发刷新
+	rec, _ := repo.FindByUser(context.Background(), 20, OAuthProvider)
+	rec.ExpiresAt = mgr.now().Add(time.Minute)
+	_ = repo.Upsert(context.Background(), rec)
+	if _, src, err := mgr.ResolveAccessToken(context.Background(), 20); err != nil || src != "refreshed" {
+		t.Fatalf("expected refreshed token, got src=%q err=%v", src, err)
+	}
+	recAfter, _ := repo.FindByUser(context.Background(), 20, OAuthProvider)
+	if recAfter.GrantedResources != "CMC/demo1,CMC/demo2" {
+		t.Fatalf("expected GrantedResources preserved after refresh, got %q", recAfter.GrantedResources)
+	}
+
+	// 4. CreateCIToken 失败诊断提示：未带 granted_resources 的凭证提示重授权，已带则不误导
+	if _, _, err := mgr.CreateCIToken(context.Background(), 20, "CMC/demo1"); err == nil || strings.Contains(err.Error(), "no repository-level granted_resources") {
+		t.Fatalf("expected 403 error without missing-granted-resources hint, got %v", err)
+	}
+	seedOAuthCredential(t, mgr, 21)
+	if _, _, err := mgr.CreateCIToken(context.Background(), 21, "CMC/demo1"); err == nil || !strings.Contains(err.Error(), "no repository-level granted_resources") {
+		t.Fatalf("expected missing-granted-resources diagnostic hint, got %v", err)
+	}
+	if ok, err := mgr.HasGrantedResource(context.Background(), 21, "CMC/demo1"); err != nil || ok {
+		t.Fatalf("expected false for empty granted_resources, got ok=%v err=%v", ok, err)
+	}
+	// 失效状态凭证 HasGrantedResource 返回 false
+	_ = repo.UpdateStatus(context.Background(), recAfter.ID, models.OAuthTokenStatusInvalid, "expired")
+	if ok, err := mgr.HasGrantedResource(context.Background(), 20, "CMC/demo1"); err != nil || ok {
+		t.Fatalf("expected false for invalid token, got ok=%v err=%v", ok, err)
 	}
 }

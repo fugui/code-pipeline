@@ -199,6 +199,8 @@ codehub_oauth:
   ci_token_ttl: 30m                               # bench 克隆用 CI token 期望有效期（平台上限 30 分钟）
   user_api_base_url: ""                           # 可选：用户身份调用的 API 基地址；空=与 codehub.base_url 相同
   enc_str: ""                                     # CI token 换发所需（需在安全认证中心注册获取）
+  resource_type: "project"                        # 仓库级授权资源类型（CodeHub 文档固定 project；配置 resources 后生效）
+  resources: []                                   # 仓库级授权仓库 path 清单（如 [CMC/demo1]）；配置后 authorize 携带 resource_type/resources，token 才能用于 ci_tokens；也可在 /codehub/oauth/authorize?resources= 按需覆盖
   keep_service_token_with_bearer: false           # V1 灰度验证项：true=Bearer 与 private-token 并存；false=移除服务 token
   # token_headers:                                # 可选：oauth/token 与 ci_tokens 请求的额外网关头（如 APIG 通道）
   #   X-Apig-AppCode: ""
