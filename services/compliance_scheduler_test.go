@@ -1056,3 +1056,73 @@ func TestComplianceScheduler_SlowRemoteTriggersExecBudgetTimeout(t *testing.T) {
 		t.Fatalf("expected passed=1 unknown=0 after retry, got passed=%d unknown=%d", report.PassedChecks, report.UnknownChecks)
 	}
 }
+
+type spyProgressUpdateComplianceRepo struct {
+	repositories.ComplianceRepository
+	updateCalls int32
+}
+
+func (r *spyProgressUpdateComplianceRepo) UpdateAuditJobFields(ctx context.Context, id uint, updates map[string]interface{}) error {
+	atomic.AddInt32(&r.updateCalls, 1)
+	return r.ComplianceRepository.UpdateAuditJobFields(ctx, id, updates)
+}
+
+func TestComplianceScheduler_BatchedProgressFlushReducesDBWrites(t *testing.T) {
+	db := setupIsolatedTestDB(t, "comp_sched_batched_progress")
+	store := repositories.NewStore(db)
+	ctx := context.Background()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":1,"visibility":"private","security":"confidential","statistics":{"storage_size":10}}`))
+	}))
+	defer server.Close()
+
+	mg := models.ManagedGroup{ID: 1, Name: "grp", Path: "grp", FullPath: "grp"}
+	db.Create(&mg)
+	const repoCount = 25
+	for i := uint(1); i <= repoCount; i++ {
+		db.Create(&models.ManagedRepository{
+			ID: 1000 + i, ManagedGroupID: 1, Name: fmt.Sprintf("batch-repo-%d", i), SSHURL: "s", IsActive: true,
+		})
+	}
+
+	rules := DefaultComplianceRules()
+	for i := range rules {
+		rules[i].Enabled = rules[i].CheckKey == "private_repo_required"
+	}
+	rulesJSON, _ := json.Marshal(rules)
+	db.Create(&models.ComplianceBaseline{Name: "b", IsDefault: true, Rules: rulesJSON, GroupIDs: datatypes.JSON(`[]`)})
+
+	cfg := &models.Config{}
+	cfg.CodeHub.BaseURL = server.URL
+	cfg.Compliance.AuditConcurrency = 5
+	chClient := codehub.NewHTTPClient(cfg.CodeHub, server.Client())
+
+	spyRepo := &spyProgressUpdateComplianceRepo{ComplianceRepository: store.Compliance}
+	compSvc := NewComplianceService(spyRepo, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	sched := NewComplianceScheduler(spyRepo, store.ManagedRepos, compSvc, &spyBranchAuditor{}, cfg).
+		WithTiming(5*time.Second, 5*time.Millisecond, 0).
+		WithProgressFlush(10*time.Second, 10)
+	t.Cleanup(func() {
+		sched.Stop()
+		sched.Wait()
+	})
+
+	job, alreadyRunning, err := sched.EnqueueAllReposAudit(ctx, models.AuditJobTriggerManual, 1)
+	if err != nil || alreadyRunning {
+		t.Fatalf("EnqueueAllReposAudit failed: already=%v err=%v", alreadyRunning, err)
+	}
+
+	done := waitForJobStatus(t, sched, job.ID, 5*time.Second, func(j *models.ComplianceAuditJob) bool {
+		return j.Status == models.AuditJobStatusCompleted
+	})
+
+	if done.TotalRepos != repoCount || done.CompletedRepos != repoCount || done.SuccessCount != repoCount || done.FailCount != 0 {
+		t.Fatalf("unexpected final job counts: %+v", done)
+	}
+	// running + total_repos + 最多2次batch flush + 最终态回写 <= 6（远小于逐仓写库 28 次）
+	if got := atomic.LoadInt32(&spyRepo.updateCalls); got > 6 {
+		t.Fatalf("expected batched progress updates <= 6 for %d repos, got %d", repoCount, got)
+	}
+}

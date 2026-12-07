@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"code-pipeline/models"
@@ -19,12 +20,14 @@ import (
 )
 
 const (
-	defaultAuditRepoTimeout  = 20 * time.Second
-	defaultAuditBaseBackoff  = 200 * time.Millisecond
-	defaultAudit429Backoff   = 5 * time.Second
-	defaultAuditRetryCount   = 2
-	defaultAuditConcurrency  = 10
-	defaultSnapshotRetention = 90
+	defaultAuditRepoTimeout           = 20 * time.Second
+	defaultAuditBaseBackoff           = 200 * time.Millisecond
+	defaultAudit429Backoff            = 5 * time.Second
+	defaultAuditRetryCount            = 2
+	defaultAuditConcurrency           = 10
+	defaultSnapshotRetention          = 90
+	defaultAuditProgressFlushInterval = 3 * time.Second
+	defaultAuditProgressFlushBatch    = 20
 
 	interruptedAuditJobReason = "服务重启，上次巡检任务已异常中断"
 	manualCancelAuditReason   = "管理员手动取消巡检任务"
@@ -40,10 +43,12 @@ type ComplianceScheduler struct {
 	cfg            *models.Config
 	rateLimiter    *utils.RateLimiter
 
-	repoTimeout  time.Duration
-	baseBackoff  time.Duration
-	retryCount   int
-	customTiming bool
+	repoTimeout           time.Duration
+	baseBackoff           time.Duration
+	retryCount            int
+	customTiming          bool
+	progressFlushInterval time.Duration
+	progressFlushBatch    int
 
 	mu            sync.Mutex
 	rootCtx       context.Context
@@ -127,16 +132,18 @@ func NewComplianceScheduler(
 	cfg *models.Config,
 ) *ComplianceScheduler {
 	return &ComplianceScheduler{
-		complianceRepo: complianceRepo,
-		managedRepo:    managedRepo,
-		complianceSvc:  complianceSvc,
-		branchAuditor:  branchAuditor,
-		cfg:            cfg,
-		repoTimeout:    defaultAuditRepoTimeout,
-		baseBackoff:    defaultAuditBaseBackoff,
-		retryCount:     defaultAuditRetryCount,
-		jobCancels:     make(map[uint]context.CancelFunc),
-		cancelReasons:  make(map[uint]string),
+		complianceRepo:        complianceRepo,
+		managedRepo:           managedRepo,
+		complianceSvc:         complianceSvc,
+		branchAuditor:         branchAuditor,
+		cfg:                   cfg,
+		repoTimeout:           defaultAuditRepoTimeout,
+		baseBackoff:           defaultAuditBaseBackoff,
+		retryCount:            defaultAuditRetryCount,
+		progressFlushInterval: defaultAuditProgressFlushInterval,
+		progressFlushBatch:    defaultAuditProgressFlushBatch,
+		jobCancels:            make(map[uint]context.CancelFunc),
+		cancelReasons:         make(map[uint]string),
 	}
 }
 
@@ -156,6 +163,17 @@ func (s *ComplianceScheduler) WithTiming(repoTimeout, baseBackoff time.Duration,
 	}
 	if retryCount >= 0 {
 		s.retryCount = retryCount
+	}
+	return s
+}
+
+// WithProgressFlush 允许测试或调用方覆写巡检进度批量落库的刷新间隔与批次阈值
+func (s *ComplianceScheduler) WithProgressFlush(interval time.Duration, batch int) *ComplianceScheduler {
+	if interval > 0 {
+		s.progressFlushInterval = interval
+	}
+	if batch > 0 {
+		s.progressFlushBatch = batch
 	}
 	return s
 }
@@ -533,13 +551,62 @@ func (s *ComplianceScheduler) runAuditJob(ctx context.Context, jobID uint) {
 
 	bgCtx := utils.WithRateLimitPriority(ctx, utils.RateLimitPriorityBackground)
 	sem := make(chan struct{}, concurrency)
+	flushInterval := s.progressFlushInterval
+	if flushInterval <= 0 {
+		flushInterval = defaultAuditProgressFlushInterval
+	}
+	flushBatch := s.progressFlushBatch
+	if flushBatch <= 0 {
+		flushBatch = defaultAuditProgressFlushBatch
+	}
+
 	var (
 		workerWG     sync.WaitGroup
-		progMu       sync.Mutex
-		completed    int
-		successCount int
-		failCount    int
+		completed    atomic.Int64
+		successCount atomic.Int64
+		failCount    atomic.Int64
 	)
+
+	flushNotify := make(chan struct{}, 1)
+	flushStop := make(chan struct{})
+	flushDone := make(chan struct{})
+	go func() {
+		defer close(flushDone)
+		ticker := time.NewTicker(flushInterval)
+		defer ticker.Stop()
+		var lastFlushed int64
+		flushProgress := func() {
+			cVal := completed.Load()
+			if cVal == lastFlushed {
+				return
+			}
+			sVal := successCount.Load()
+			fVal := failCount.Load()
+			flushCtx, cancelFlush := context.WithTimeout(persistCtx, defaultComplianceDBTimeout)
+			updErr := s.complianceRepo.UpdateAuditJobFields(flushCtx, jobID, map[string]interface{}{
+				"completed_repos": int(cVal),
+				"success_count":   int(sVal),
+				"fail_count":      int(fVal),
+				"updated_at":      time.Now(),
+			})
+			cancelFlush()
+			if updErr != nil {
+				log.Printf("[ComplianceScheduler] 更新任务 %d 进度失败: %v", jobID, updErr)
+				return
+			}
+			lastFlushed = cVal
+		}
+		for {
+			select {
+			case <-flushStop:
+				return
+			case <-ticker.C:
+				flushProgress()
+			case <-flushNotify:
+				flushProgress()
+			}
+		}
+	}()
 
 	for i := range repos {
 		if ctx.Err() != nil {
@@ -565,36 +632,31 @@ func (s *ComplianceScheduler) runAuditJob(ctx context.Context, jobID uint) {
 			defer func() { <-sem }()
 
 			auditErr := s.auditSingleRepoWithRetryTimeout(bgCtx, &r, repoTimeout)
-
-			progMu.Lock()
-			completed++
 			if auditErr != nil {
-				failCount++
+				failCount.Add(1)
 				log.Printf("[ComplianceScheduler] 仓库 %s (ID:%d) 合规巡检失败: %v", r.Name, r.ID, auditErr)
 			} else {
-				successCount++
+				successCount.Add(1)
 			}
-			cVal, sVal, fVal := completed, successCount, failCount
-			if updErr := s.complianceRepo.UpdateAuditJobFields(persistCtx, jobID, map[string]interface{}{
-				"completed_repos": cVal,
-				"success_count":   sVal,
-				"fail_count":      fVal,
-				"updated_at":      time.Now(),
-			}); updErr != nil {
-				log.Printf("[ComplianceScheduler] 更新任务 %d 进度失败: %v", jobID, updErr)
+			if cVal := completed.Add(1); cVal%int64(flushBatch) == 0 {
+				select {
+				case flushNotify <- struct{}{}:
+				default:
+				}
 			}
-			progMu.Unlock()
 		}(repo)
 	}
 
 	workerWG.Wait()
+	close(flushStop)
+	<-flushDone
 
 	finishedAt := time.Now()
 	finalStatus := models.AuditJobStatusCompleted
 	updates := map[string]interface{}{
-		"completed_repos": completed,
-		"success_count":   successCount,
-		"fail_count":      failCount,
+		"completed_repos": int(completed.Load()),
+		"success_count":   int(successCount.Load()),
+		"fail_count":      int(failCount.Load()),
 		"finished_at":     finishedAt,
 		"updated_at":      finishedAt,
 	}
