@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -885,5 +886,66 @@ func TestComplianceScheduler_429CooldownRecoveryWithoutTimeout(t *testing.T) {
 	}
 	if report.UnknownChecks != 0 || report.PassedChecks != 1 {
 		t.Fatalf("expected passed=1 unknown=0 after cooldown recovery, got passed=%d unknown=%d", report.PassedChecks, report.UnknownChecks)
+	}
+}
+
+type flakyExemptionComplianceRepo struct {
+	repositories.ComplianceRepository
+	calls int32
+}
+
+func (r *flakyExemptionComplianceRepo) ListActiveExemptionsByRepoID(ctx context.Context, repoID uint, now time.Time) ([]models.ComplianceExemption, error) {
+	if atomic.AddInt32(&r.calls, 1) == 1 {
+		return nil, errors.New("temporary db error")
+	}
+	return r.ComplianceRepository.ListActiveExemptionsByRepoID(ctx, repoID, now)
+}
+
+func TestComplianceScheduler_RetriesOnExemptionLookupError(t *testing.T) {
+	db := setupIsolatedTestDB(t, "comp_sched_exemption_retry")
+	store := repositories.NewStore(db)
+	ctx := context.Background()
+
+	mg := models.ManagedGroup{ID: 1, Name: "grp", Path: "grp", FullPath: "grp"}
+	db.Create(&mg)
+	repo := models.ManagedRepository{ID: 101, ManagedGroupID: 1, Name: "ex-retry-repo", SSHURL: "s", IsActive: true}
+	db.Create(&repo)
+
+	rules := []models.ComplianceRule{
+		{Dimension: "ownership", CheckKey: "has_owner", Label: "有负责人", Severity: "critical", Enabled: true},
+	}
+	rulesJSON, _ := json.Marshal(rules)
+	db.Create(&models.ComplianceBaseline{Name: "b", IsDefault: true, Rules: rulesJSON, GroupIDs: datatypes.JSON(`[]`)})
+
+	flakyRepo := &flakyExemptionComplianceRepo{ComplianceRepository: store.Compliance}
+	compSvc := NewComplianceService(flakyRepo, store.ManagedRepos, store.ManagedGroups, store.Approvals, nil, store.CodeRepos, store.Pipelines, store.Committers, &models.Config{})
+	if _, err := compSvc.CreateRepoExemption(ctx, repo.ID, ComplianceExemptionCreateInput{
+		CheckKey:    "has_owner",
+		Reason:      "过渡豁免",
+		ExpiresAt:   time.Now().UTC().Add(24 * time.Hour),
+		ApplicantID: 1,
+	}); err != nil {
+		t.Fatalf("CreateRepoExemption failed: %v", err)
+	}
+
+	sched := NewComplianceScheduler(flakyRepo, store.ManagedRepos, compSvc, &spyBranchAuditor{}, &models.Config{}).
+		WithTiming(5*time.Second, 5*time.Millisecond, 1)
+	t.Cleanup(func() {
+		sched.Stop()
+		sched.Wait()
+	})
+
+	if err := sched.auditSingleRepoWithRetry(ctx, &repo); err != nil {
+		t.Fatalf("expected retry to recover from transient exemption lookup error, got %v", err)
+	}
+	if got := atomic.LoadInt32(&flakyRepo.calls); got != 2 {
+		t.Fatalf("expected 2 exemption lookup calls (1 fail + 1 retry), got %d", got)
+	}
+	report, err := store.Compliance.FindLatestReportByRepoID(ctx, repo.ID)
+	if err != nil {
+		t.Fatalf("FindLatestReportByRepoID failed: %v", err)
+	}
+	if report.ExemptedChecks != 1 || report.Score != 100 {
+		t.Fatalf("expected exempted=1 score=100 after retry, got exempted=%d score=%d", report.ExemptedChecks, report.Score)
 	}
 }

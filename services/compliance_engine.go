@@ -112,6 +112,9 @@ type ManagedDashboardStatsResult struct {
 
 const defaultComplianceDBTimeout = 10 * time.Second
 
+// ErrComplianceExemptionLookupFailed 表示查询有效合规豁免失败（Fail-Closed，不允许用空豁免集继续算分落库）
+var ErrComplianceExemptionLookupFailed = errors.New("查询有效合规豁免失败")
+
 func newComplianceDBContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -747,11 +750,11 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 	activeExemptions, exErr := s.complianceRepo.ListActiveExemptionsByRepoID(dbCtx, repo.ID, time.Now().UTC())
 	if exErr != nil {
 		log.Printf("[Compliance] 查询仓库 %d 有效豁免失败: %v", repo.ID, exErr)
-	} else {
-		for _, ex := range activeExemptions {
-			if _, exists := exemptionMap[ex.CheckKey]; !exists {
-				exemptionMap[ex.CheckKey] = ex
-			}
+		return nil, fmt.Errorf("%w (repo=%d): %w", ErrComplianceExemptionLookupFailed, repo.ID, exErr)
+	}
+	for _, ex := range activeExemptions {
+		if _, exists := exemptionMap[ex.CheckKey]; !exists {
+			exemptionMap[ex.CheckKey] = ex
 		}
 	}
 

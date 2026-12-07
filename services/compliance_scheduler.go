@@ -669,7 +669,7 @@ func (s *ComplianceScheduler) auditSingleRepoWithRetryTimeout(ctx context.Contex
 		if resolveErr != nil {
 			lastErr = resolveErr
 			lastWas429 = is429AuditReason(resolveErr.Error())
-			if isRetryableAuditReason(resolveErr.Error()) && attempt < s.retryCount {
+			if isRetryableAuditError(resolveErr) && attempt < s.retryCount {
 				continue
 			}
 			return resolveErr
@@ -682,7 +682,7 @@ func (s *ComplianceScheduler) auditSingleRepoWithRetryTimeout(ctx context.Contex
 		if auditErr != nil {
 			lastErr = auditErr
 			lastWas429 = is429AuditReason(auditErr.Error())
-			if isRetryableAuditReason(auditErr.Error()) && attempt < s.retryCount {
+			if isRetryableAuditError(auditErr) && attempt < s.retryCount {
 				continue
 			}
 			return auditErr
@@ -767,6 +767,16 @@ func reportHas429Unknown(report *models.RepoComplianceReport) bool {
 func is429AuditReason(reason string) bool {
 	lower := strings.ToLower(reason)
 	return strings.Contains(lower, "status=429") || strings.Contains(lower, "status code 429")
+}
+
+func isRetryableAuditError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, ErrComplianceExemptionLookupFailed) {
+		return true
+	}
+	return isRetryableAuditReason(err.Error())
 }
 
 func isRetryableAuditReason(reason string) bool {

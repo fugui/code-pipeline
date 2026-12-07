@@ -943,3 +943,79 @@ func TestAuditRepoCompliance_AbortsWithoutOverwritingOnContextCanceled(t *testin
 		t.Fatalf("expected historical report preserved untouched, got score=%d passed=%d", latest.Score, latest.PassedChecks)
 	}
 }
+
+type failingExemptionComplianceRepo struct {
+	repositories.ComplianceRepository
+	exemptionErr error
+	replaceCalls int32
+}
+
+func (r *failingExemptionComplianceRepo) ListActiveExemptionsByRepoID(_ context.Context, _ uint, _ time.Time) ([]models.ComplianceExemption, error) {
+	return nil, r.exemptionErr
+}
+
+func (r *failingExemptionComplianceRepo) ReplaceRepoReport(ctx context.Context, repoID uint, report *models.RepoComplianceReport) error {
+	atomic.AddInt32(&r.replaceCalls, 1)
+	return r.ComplianceRepository.ReplaceRepoReport(ctx, repoID, report)
+}
+
+func TestAuditRepoCompliance_ExemptionLookupFailureFailClosed(t *testing.T) {
+	db := setupIsolatedTestDB(t, "comp_exemption_failclosed")
+	store := repositories.NewStore(db)
+	ctx := context.Background()
+
+	mg := models.ManagedGroup{ID: 1, Name: "grp", Path: "grp", FullPath: "grp"}
+	db.Create(&mg)
+	repo := models.ManagedRepository{
+		ID: 101, ManagedGroupID: 1, Name: "ex-err-repo", SSHURL: "s",
+		DefaultBranch: "master", IsActive: true,
+	}
+	db.Create(&repo)
+
+	rules := []models.ComplianceRule{
+		{Dimension: "global_config", CheckKey: "has_owner", Label: "有负责人", Severity: "critical", Enabled: true},
+	}
+	rulesJSON, _ := json.Marshal(rules)
+	baseline := &models.ComplianceBaseline{Name: "b", Rules: rulesJSON, GroupIDs: datatypes.JSON(`[]`)}
+	db.Create(baseline)
+
+	// 预置历史报告，确保豁免查询失败时不会用失真分数覆盖历史报告
+	prevDetails, _ := json.Marshal([]models.ComplianceCheckResult{
+		{CheckKey: "has_owner", Status: models.ComplianceStatusExempted, Passed: true},
+	})
+	if err := store.Compliance.ReplaceRepoReport(ctx, repo.ID, &models.RepoComplianceReport{
+		BaselineID:     baseline.ID,
+		Score:          100,
+		Grade:          "A",
+		TotalChecks:    1,
+		ExemptedChecks: 1,
+		IsLatest:       true,
+		SnapshotDate:   time.Now().Format("2006-01-02"),
+		Details:        prevDetails,
+		AuditedAt:      time.Now().Add(-time.Hour),
+	}); err != nil {
+		t.Fatalf("seed previous report failed: %v", err)
+	}
+
+	wrappedRepo := &failingExemptionComplianceRepo{
+		ComplianceRepository: store.Compliance,
+		exemptionErr:         errors.New("db connection refused"),
+	}
+	svc := NewComplianceService(wrappedRepo, store.ManagedRepos, store.ManagedGroups, store.Approvals, nil, store.CodeRepos, store.Pipelines, store.Committers, &models.Config{})
+
+	report, err := svc.AuditRepoCompliance(ctx, &repo, baseline)
+	if !errors.Is(err, ErrComplianceExemptionLookupFailed) {
+		t.Fatalf("expected ErrComplianceExemptionLookupFailed, got err=%v report=%+v", err, report)
+	}
+	if atomic.LoadInt32(&wrappedRepo.replaceCalls) != 0 {
+		t.Fatalf("expected ReplaceRepoReport not called on exemption lookup failure, got %d", atomic.LoadInt32(&wrappedRepo.replaceCalls))
+	}
+
+	latest, err := store.Compliance.FindLatestReportByRepoID(ctx, repo.ID)
+	if err != nil {
+		t.Fatalf("FindLatestReportByRepoID failed: %v", err)
+	}
+	if latest.Score != 100 || latest.ExemptedChecks != 1 {
+		t.Fatalf("expected historical report preserved untouched, got score=%d exempted=%d", latest.Score, latest.ExemptedChecks)
+	}
+}
