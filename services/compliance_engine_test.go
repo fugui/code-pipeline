@@ -3,9 +3,11 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -796,5 +798,148 @@ func TestAuditRepoCompliance_OnDemandCallsAnd429ShortCircuit(t *testing.T) {
 	mu.Unlock()
 	if len(got429Paths) != 1 || got429Paths[0] != "/projects/101" {
 		t.Fatalf("expected short-circuit after first 429 (/projects/101), got %v", got429Paths)
+	}
+}
+
+func TestAuditRepoCompliance_DBPersistsWhenRemoteContextExpires(t *testing.T) {
+	db := setupIsolatedTestDB(t, "comp_db_independent_ctx")
+	store := repositories.NewStore(db)
+	ctx := context.Background()
+
+	var hitCount int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hitCount, 1)
+		select {
+		case <-r.Context().Done():
+			w.WriteHeader(http.StatusRequestTimeout)
+		case <-time.After(300 * time.Millisecond):
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer server.Close()
+
+	mg := models.ManagedGroup{ID: 1, Name: "grp", Path: "grp", FullPath: "grp"}
+	db.Create(&mg)
+	repo := models.ManagedRepository{
+		ID: 101, ManagedGroupID: 1, Name: "timeout-repo", SSHURL: "s",
+		DefaultBranch: "master", IsActive: true,
+	}
+	db.Create(&repo)
+
+	cfg := &models.Config{}
+	cfg.CodeHub.BaseURL = server.URL
+	chClient := codehub.NewHTTPClient(cfg.EffectiveCodeHubConfig(), server.Client())
+	svc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+
+	// 预先创建一条有效豁免，确保远端超时后 DB 豁免查询仍使用独立 ctx 正常生效
+	if _, err := svc.CreateRepoExemption(ctx, repo.ID, ComplianceExemptionCreateInput{
+		CheckKey:    "private_repo_required",
+		Reason:      "豁免生效验证",
+		ExpiresAt:   time.Now().UTC().Add(24 * time.Hour),
+		ApplicantID: 1,
+	}); err != nil {
+		t.Fatalf("CreateRepoExemption failed: %v", err)
+	}
+
+	rules := []models.ComplianceRule{
+		{Dimension: "global_config", CheckKey: "private_repo_required", Label: "私有仓", Severity: "critical", Enabled: true},
+		{Dimension: "mr_review_security", CheckKey: "disable_merge_by_self", Label: "禁止自合", Severity: "critical", Enabled: true},
+	}
+	rulesJSON, _ := json.Marshal(rules)
+	baseline := &models.ComplianceBaseline{Name: "timeout-baseline", Rules: rulesJSON, GroupIDs: datatypes.JSON(`[]`)}
+	db.Create(baseline)
+
+	shortCtx, cancel := context.WithTimeout(ctx, 40*time.Millisecond)
+	defer cancel()
+
+	report, err := svc.AuditRepoCompliance(shortCtx, &repo, baseline)
+	if err != nil {
+		t.Fatalf("expected DB persistence to succeed despite expired remote ctx, got error: %v", err)
+	}
+	if report.ExemptedChecks != 1 || report.UnknownChecks != 1 {
+		t.Fatalf("expected ExemptedChecks=1, UnknownChecks=1, got exempted=%d unknown=%d", report.ExemptedChecks, report.UnknownChecks)
+	}
+	if got := atomic.LoadInt32(&hitCount); got != 1 {
+		t.Fatalf("expected second remote call to short-circuit after deadline exceeded, got %d HTTP hits", got)
+	}
+
+	persisted, err := store.Compliance.FindLatestReportByRepoID(ctx, repo.ID)
+	if err != nil {
+		t.Fatalf("expected persisted report in DB, got err=%v", err)
+	}
+	if persisted.ID != report.ID {
+		t.Fatalf("expected persisted report ID %d, got %d", report.ID, persisted.ID)
+	}
+}
+
+func TestAuditRepoCompliance_AbortsWithoutOverwritingOnContextCanceled(t *testing.T) {
+	db := setupIsolatedTestDB(t, "comp_abort_on_cancel")
+	store := repositories.NewStore(db)
+	ctx := context.Background()
+
+	mg := models.ManagedGroup{ID: 1, Name: "grp", Path: "grp", FullPath: "grp"}
+	db.Create(&mg)
+	repo := models.ManagedRepository{
+		ID: 101, ManagedGroupID: 1, Name: "cancel-repo", SSHURL: "s",
+		DefaultBranch: "master", IsActive: true,
+	}
+	db.Create(&repo)
+
+	rules := []models.ComplianceRule{
+		{Dimension: "global_config", CheckKey: "private_repo_required", Label: "私有仓", Severity: "critical", Enabled: true},
+	}
+	rulesJSON, _ := json.Marshal(rules)
+	baseline := &models.ComplianceBaseline{Name: "b", Rules: rulesJSON, GroupIDs: datatypes.JSON(`[]`)}
+	db.Create(baseline)
+
+	// 预置历史有效报告
+	prevDetails, _ := json.Marshal([]models.ComplianceCheckResult{
+		{CheckKey: "private_repo_required", Status: models.ComplianceStatusPassed, Passed: true},
+	})
+	if err := store.Compliance.ReplaceRepoReport(ctx, repo.ID, &models.RepoComplianceReport{
+		BaselineID:   baseline.ID,
+		Score:        100,
+		Grade:        "A",
+		TotalChecks:  1,
+		PassedChecks: 1,
+		IsLatest:     true,
+		SnapshotDate: time.Now().Format("2006-01-02"),
+		Details:      prevDetails,
+		AuditedAt:    time.Now().Add(-time.Hour),
+	}); err != nil {
+		t.Fatalf("seed previous report failed: %v", err)
+	}
+
+	started := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-r.Context().Done()
+		w.WriteHeader(http.StatusRequestTimeout)
+	}))
+	defer server.Close()
+
+	cfg := &models.Config{}
+	cfg.CodeHub.BaseURL = server.URL
+	chClient := codehub.NewHTTPClient(cfg.EffectiveCodeHubConfig(), server.Client())
+	svc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+
+	cancelCtx, cancel := context.WithCancel(ctx)
+	go func() {
+		<-started
+		cancel()
+	}()
+
+	_, err := svc.AuditRepoCompliance(cancelCtx, &repo, baseline)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled error, got %v", err)
+	}
+
+	latest, err := store.Compliance.FindLatestReportByRepoID(ctx, repo.ID)
+	if err != nil {
+		t.Fatalf("FindLatestReportByRepoID failed: %v", err)
+	}
+	if latest.Score != 100 || latest.PassedChecks != 1 {
+		t.Fatalf("expected historical report preserved untouched, got score=%d passed=%d", latest.Score, latest.PassedChecks)
 	}
 }

@@ -663,10 +663,10 @@ func (s *ComplianceScheduler) auditSingleRepoWithRetryTimeout(ctx context.Contex
 			}
 		}
 
-		attemptCtx, cancel := context.WithTimeout(ctx, repoTimeout)
-		baseline, resolveErr := s.complianceSvc.ResolveBaselineForRepo(attemptCtx, repo)
+		resolveCtx, resolveCancel := context.WithTimeout(ctx, defaultComplianceDBTimeout)
+		baseline, resolveErr := s.complianceSvc.ResolveBaselineForRepo(resolveCtx, repo)
+		resolveCancel()
 		if resolveErr != nil {
-			cancel()
 			lastErr = resolveErr
 			lastWas429 = is429AuditReason(resolveErr.Error())
 			if isRetryableAuditReason(resolveErr.Error()) && attempt < s.retryCount {
@@ -675,6 +675,7 @@ func (s *ComplianceScheduler) auditSingleRepoWithRetryTimeout(ctx context.Contex
 			return resolveErr
 		}
 
+		attemptCtx, cancel := context.WithTimeout(ctx, repoTimeout)
 		report, auditErr := s.complianceSvc.AuditRepoCompliance(attemptCtx, repo, baseline)
 		cancel()
 

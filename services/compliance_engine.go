@@ -110,6 +110,15 @@ type ManagedDashboardStatsResult struct {
 	ComplianceBottom5      []repositories.ComplianceBottomItem `json:"compliance_bottom5"`
 }
 
+const defaultComplianceDBTimeout = 10 * time.Second
+
+func newComplianceDBContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), defaultComplianceDBTimeout)
+}
+
 // ComplianceService 封装合规基线管理、单仓/全仓合规巡检与管控大盘统计服务
 type ComplianceService struct {
 	complianceRepo repositories.ComplianceRepository
@@ -545,6 +554,12 @@ func baselineBindsGroup(baseline *models.ComplianceBaseline, groupID uint) bool 
 
 // AuditRepoCompliance 对单个仓库执行 Fail-Closed 四态合规检查并生成按日快照报告
 func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *models.ManagedRepository, baseline *models.ComplianceBaseline) (*models.RepoComplianceReport, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return nil, ctx.Err()
+	}
 	var rules []models.ComplianceRule
 	if err := json.Unmarshal(baseline.Rules, &rules); err != nil {
 		return nil, fmt.Errorf("解析合规规则失败: %w", err)
@@ -620,14 +635,20 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 	var rateLimitErr error
 	if hasCodeHubBase {
 		if needDetail {
-			remoteDetail, rdErr = s.codehubClient.GetRemoteRepoDetail(ctx, repoStrID)
-			if codehub.IsTooManyRequestsErr(rdErr) {
-				rateLimitErr = rdErr
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				rdErr = ctxErr
+			} else {
+				remoteDetail, rdErr = s.codehubClient.GetRemoteRepoDetail(ctx, repoStrID)
+				if codehub.IsTooManyRequestsErr(rdErr) {
+					rateLimitErr = rdErr
+				}
 			}
 		}
 		if needMRSetting {
 			if rateLimitErr != nil {
 				msErr = rateLimitErr
+			} else if ctxErr := ctx.Err(); ctxErr != nil {
+				msErr = ctxErr
 			} else {
 				remoteMRSetting, msErr = s.codehubClient.GetRemoteMrSetting(ctx, repoStrID)
 				if codehub.IsTooManyRequestsErr(msErr) {
@@ -638,6 +659,8 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 		if needProtectedBranches {
 			if rateLimitErr != nil {
 				pbErr = rateLimitErr
+			} else if ctxErr := ctx.Err(); ctxErr != nil {
+				pbErr = ctxErr
 			} else {
 				remoteProtectedBranches, pbErr = s.codehubClient.GetRemoteProtectedBranches(ctx, repoStrID)
 				if codehub.IsTooManyRequestsErr(pbErr) {
@@ -648,6 +671,8 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 		if needVerifyServices {
 			if rateLimitErr != nil {
 				vsErr = rateLimitErr
+			} else if ctxErr := ctx.Err(); ctxErr != nil {
+				vsErr = ctxErr
 			} else {
 				remoteVerifyServices, vsErr = s.codehubClient.GetRemoteVerifyServices(ctx, repoStrID)
 				if codehub.IsTooManyRequestsErr(vsErr) {
@@ -664,6 +689,8 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 		if hasMembersCfg {
 			if rateLimitErr != nil {
 				memErr = rateLimitErr
+			} else if ctxErr := ctx.Err(); ctxErr != nil {
+				memErr = ctxErr
 			} else {
 				remoteMembers, memErr = s.codehubClient.GetRemoteRepoMembers(ctx, repoStrID)
 				if codehub.IsTooManyRequestsErr(memErr) {
@@ -683,19 +710,23 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 		if hasWebhookCfg {
 			if rateLimitErr != nil {
 				whErr = rateLimitErr
+			} else if ctxErr := ctx.Err(); ctxErr != nil {
+				whErr = ctxErr
 			} else {
 				whRegistered, whErr = s.codehubClient.CheckWebhookRegistered(ctx, repoStrID, nil)
 				if codehub.IsTooManyRequestsErr(whErr) {
 					rateLimitErr = whErr
 				}
 				if whErr == nil && whRegistered != repo.WebhookRegistered {
-					if updErr := s.managedRepo.UpdateFields(ctx, repo.ID, map[string]interface{}{
+					dbCtx, dbCancel := newComplianceDBContext(ctx)
+					if updErr := s.managedRepo.UpdateFields(dbCtx, repo.ID, map[string]interface{}{
 						"webhook_registered": whRegistered,
 					}); updErr != nil {
 						log.Printf("[Compliance] 回写修正仓库 %d WebhookRegistered=%v 失败: %v", repo.ID, whRegistered, updErr)
 					} else {
 						repo.WebhookRegistered = whRegistered
 					}
+					dbCancel()
 				}
 			}
 		} else {
@@ -703,10 +734,17 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 		}
 	}
 
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return nil, ctx.Err()
+	}
+
+	dbCtx, dbCancel := newComplianceDBContext(ctx)
+	defer dbCancel()
+
 	matchedProtected := findProtectedBranchMatch(remoteProtectedBranches, defaultBranch)
 
 	exemptionMap := make(map[string]models.ComplianceExemption)
-	activeExemptions, exErr := s.complianceRepo.ListActiveExemptionsByRepoID(ctx, repo.ID, time.Now().UTC())
+	activeExemptions, exErr := s.complianceRepo.ListActiveExemptionsByRepoID(dbCtx, repo.ID, time.Now().UTC())
 	if exErr != nil {
 		log.Printf("[Compliance] 查询仓库 %d 有效豁免失败: %v", repo.ID, exErr)
 	} else {
@@ -1156,7 +1194,7 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 		CreatedAt:           now,
 	}
 
-	if err := s.complianceRepo.ReplaceRepoReport(ctx, repo.ID, report); err != nil {
+	if err := s.complianceRepo.ReplaceRepoReport(dbCtx, repo.ID, report); err != nil {
 		return nil, fmt.Errorf("保存合规报告失败: %w", err)
 	}
 
