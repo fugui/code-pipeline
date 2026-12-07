@@ -23,6 +23,7 @@ import (
 type fakeOAuthTokenRepo struct {
 	mu             sync.Mutex
 	recs           map[uint]*models.UserOAuthToken
+	nextID         uint
 	notFoundOnList bool
 }
 
@@ -46,8 +47,13 @@ func (f *fakeOAuthTokenRepo) Upsert(_ context.Context, token *models.UserOAuthTo
 	defer f.mu.Unlock()
 	if existing, ok := f.recs[token.UserID]; ok {
 		token.ID = existing.ID
+	} else {
+		// 新记录分配唯一 ID：UpdateRefreshed/UpdateStatus 按 ID 定位，ID 恒 0 会在多用户场景下误伤他人记录
+		f.nextID++
+		token.ID = f.nextID
 	}
-	f.recs[token.UserID] = token
+	cp := *token
+	f.recs[token.UserID] = &cp
 	return nil
 }
 

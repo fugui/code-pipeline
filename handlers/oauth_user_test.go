@@ -22,8 +22,9 @@ import (
 )
 
 type memoryOAuthRepo struct {
-	mu   sync.Mutex
-	recs map[uint]*models.UserOAuthToken
+	mu     sync.Mutex
+	recs   map[uint]*models.UserOAuthToken
+	nextID uint
 }
 
 func newMemoryOAuthRepo() *memoryOAuthRepo {
@@ -47,7 +48,8 @@ func (m *memoryOAuthRepo) Upsert(_ context.Context, token *models.UserOAuthToken
 	if existing, ok := m.recs[token.UserID]; ok {
 		token.ID = existing.ID
 	} else {
-		token.ID = uint(len(m.recs) + 1)
+		m.nextID++
+		token.ID = m.nextID
 	}
 	cp := *token
 	m.recs[token.UserID] = &cp
