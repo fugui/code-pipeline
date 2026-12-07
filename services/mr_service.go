@@ -4,15 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"code-pipeline/models"
 	"code-pipeline/repositories"
 	"code-pipeline/services/clients/codehub"
 )
+
+const defaultIgnoredWebhookLogInterval = 5 * time.Minute
 
 // WebhookCodeChange 表示 Webhook 回调中的代码变更路径项
 type WebhookCodeChange struct {
@@ -61,6 +66,13 @@ type MRService struct {
 	mrExecRepo    repositories.MrExecutionRepository
 	codeRepoRepo  repositories.CodeRepoRepository
 	codehubClient codehub.Client
+
+	ignoredLogMu       sync.Mutex
+	ignoredLogInterval time.Duration
+	ignoredLastLogAt   time.Time
+	ignoredCount       uint64
+	ignoredByKind      map[string]uint64
+	logf               func(string, ...interface{})
 }
 
 // NewMRService 构造 MR 领域服务
@@ -70,9 +82,12 @@ func NewMRService(
 	codehubClient codehub.Client,
 ) *MRService {
 	return &MRService{
-		mrExecRepo:    mrExecRepo,
-		codeRepoRepo:  codeRepoRepo,
-		codehubClient: codehubClient,
+		mrExecRepo:         mrExecRepo,
+		codeRepoRepo:       codeRepoRepo,
+		codehubClient:      codehubClient,
+		ignoredLogInterval: defaultIgnoredWebhookLogInterval,
+		ignoredByKind:      make(map[string]uint64),
+		logf:               log.Printf,
 	}
 }
 
@@ -123,6 +138,58 @@ func (s *MRService) GetMrListFromGit(ctx context.Context, repoID *uint, headers 
 	return FetchReposMRsConcurrently(ctx, targetRepos, headers, s.codehubClient, DefaultMRMaxConcurrency), nil
 }
 
+func (s *MRService) recordIgnoredWebhook(kind, eventHeader string) {
+	normalizedKind := strings.TrimSpace(kind)
+	if normalizedKind == "" {
+		normalizedKind = "<empty>"
+	}
+
+	s.ignoredLogMu.Lock()
+	defer s.ignoredLogMu.Unlock()
+
+	interval := s.ignoredLogInterval
+	if interval <= 0 {
+		interval = defaultIgnoredWebhookLogInterval
+	}
+	logFn := s.logf
+	if logFn == nil {
+		logFn = log.Printf
+	}
+
+	now := time.Now()
+	if s.ignoredLastLogAt.IsZero() {
+		s.ignoredLastLogAt = now
+		logFn("[Webhook] Ignored non-MR event: kind=%q, header=%q (后续非 MR 事件将每 %s 汇总输出)", kind, eventHeader, interval)
+		return
+	}
+
+	s.ignoredCount++
+	if s.ignoredByKind == nil {
+		s.ignoredByKind = make(map[string]uint64)
+	}
+	s.ignoredByKind[normalizedKind]++
+
+	elapsed := now.Sub(s.ignoredLastLogAt)
+	if elapsed < interval {
+		return
+	}
+
+	keys := make([]string, 0, len(s.ignoredByKind))
+	for k := range s.ignoredByKind {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s=%d", k, s.ignoredByKind[k]))
+	}
+
+	logFn("[Webhook] Ignored %d non-MR events in last %s (%s)", s.ignoredCount, elapsed.Round(time.Millisecond), strings.Join(parts, ", "))
+	s.ignoredCount = 0
+	s.ignoredByKind = make(map[string]uint64)
+	s.ignoredLastLogAt = now
+}
+
 // HandleWebhook 解析并入库 MR Webhook 回调事件
 func (s *MRService) HandleWebhook(ctx context.Context, rawBytes []byte, eventHeader string) (*WebhookHandleResult, error) {
 	rawJSON := string(rawBytes)
@@ -134,7 +201,7 @@ func (s *MRService) HandleWebhook(ctx context.Context, rawBytes []byte, eventHea
 
 	isMR := payload.ObjectKind == "merge_request" || eventHeader == "Merge Request Hook" || eventHeader == "Merge Request"
 	if !isMR {
-		log.Printf("[Webhook] Ignored non-MR event: kind=%q, header=%q", payload.ObjectKind, eventHeader)
+		s.recordIgnoredWebhook(payload.ObjectKind, eventHeader)
 		return &WebhookHandleResult{
 			Ignored: true,
 			Reason:  "not a merge request event",
