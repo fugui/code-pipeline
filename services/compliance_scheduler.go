@@ -28,6 +28,7 @@ const (
 	defaultSnapshotRetention          = 90
 	defaultAuditProgressFlushInterval = 3 * time.Second
 	defaultAuditProgressFlushBatch    = 20
+	defaultAuthDeniedCircuitThreshold = 30
 
 	interruptedAuditJobReason = "服务重启，上次巡检任务已异常中断"
 	manualCancelAuditReason   = "管理员手动取消巡检任务"
@@ -43,12 +44,13 @@ type ComplianceScheduler struct {
 	cfg            *models.Config
 	rateLimiter    *utils.RateLimiter
 
-	repoTimeout           time.Duration
-	baseBackoff           time.Duration
-	retryCount            int
-	customTiming          bool
-	progressFlushInterval time.Duration
-	progressFlushBatch    int
+	repoTimeout                time.Duration
+	baseBackoff                time.Duration
+	retryCount                 int
+	customTiming               bool
+	progressFlushInterval      time.Duration
+	progressFlushBatch         int
+	authDeniedCircuitThreshold int
 
 	mu            sync.Mutex
 	rootCtx       context.Context
@@ -132,18 +134,19 @@ func NewComplianceScheduler(
 	cfg *models.Config,
 ) *ComplianceScheduler {
 	return &ComplianceScheduler{
-		complianceRepo:        complianceRepo,
-		managedRepo:           managedRepo,
-		complianceSvc:         complianceSvc,
-		branchAuditor:         branchAuditor,
-		cfg:                   cfg,
-		repoTimeout:           defaultAuditRepoTimeout,
-		baseBackoff:           defaultAuditBaseBackoff,
-		retryCount:            defaultAuditRetryCount,
-		progressFlushInterval: defaultAuditProgressFlushInterval,
-		progressFlushBatch:    defaultAuditProgressFlushBatch,
-		jobCancels:            make(map[uint]context.CancelFunc),
-		cancelReasons:         make(map[uint]string),
+		complianceRepo:             complianceRepo,
+		managedRepo:                managedRepo,
+		complianceSvc:              complianceSvc,
+		branchAuditor:              branchAuditor,
+		cfg:                        cfg,
+		repoTimeout:                defaultAuditRepoTimeout,
+		baseBackoff:                defaultAuditBaseBackoff,
+		retryCount:                 defaultAuditRetryCount,
+		progressFlushInterval:      defaultAuditProgressFlushInterval,
+		progressFlushBatch:         defaultAuditProgressFlushBatch,
+		authDeniedCircuitThreshold: defaultAuthDeniedCircuitThreshold,
+		jobCancels:                 make(map[uint]context.CancelFunc),
+		cancelReasons:              make(map[uint]string),
 	}
 }
 
@@ -175,6 +178,12 @@ func (s *ComplianceScheduler) WithProgressFlush(interval time.Duration, batch in
 	if batch > 0 {
 		s.progressFlushBatch = batch
 	}
+	return s
+}
+
+// WithAuthDeniedCircuitThreshold 配置全量巡检连续 401/403 权限拒绝的告警与熔断阈值（<= 0 表示关闭熔断）
+func (s *ComplianceScheduler) WithAuthDeniedCircuitThreshold(threshold int) *ComplianceScheduler {
+	s.authDeniedCircuitThreshold = threshold
 	return s
 }
 
@@ -561,10 +570,14 @@ func (s *ComplianceScheduler) runAuditJob(ctx context.Context, jobID uint) {
 	}
 
 	var (
-		workerWG     sync.WaitGroup
-		completed    atomic.Int64
-		successCount atomic.Int64
-		failCount    atomic.Int64
+		workerWG              sync.WaitGroup
+		completed             atomic.Int64
+		successCount          atomic.Int64
+		failCount             atomic.Int64
+		authDeniedRepos       atomic.Int64
+		consecutiveAuthDenied atomic.Int64
+		authAlertLogged       atomic.Bool
+		authCircuitTripped    atomic.Bool
 	)
 
 	flushNotify := make(chan struct{}, 1)
@@ -609,15 +622,15 @@ func (s *ComplianceScheduler) runAuditJob(ctx context.Context, jobID uint) {
 	}()
 
 	for i := range repos {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || authCircuitTripped.Load() {
 			break
 		}
 		select {
 		case sem <- struct{}{}:
 		case <-ctx.Done():
 		}
-		if ctx.Err() != nil {
-			// 若在排队获取信号量前已取消，直接跳出并汇总已完成进度
+		if ctx.Err() != nil || authCircuitTripped.Load() {
+			// 若在排队获取信号量前已取消或触发熔断，直接跳出并汇总已完成进度
 			select {
 			case <-sem:
 			default:
@@ -631,14 +644,30 @@ func (s *ComplianceScheduler) runAuditJob(ctx context.Context, jobID uint) {
 			defer workerWG.Done()
 			defer func() { <-sem }()
 
-			auditErr := s.auditSingleRepoWithRetryTimeout(bgCtx, &r, repoTimeout)
+			authDenied, auditErr := s.auditSingleRepoWithRetryTimeout(bgCtx, &r, repoTimeout)
 			if auditErr != nil {
 				failCount.Add(1)
 				log.Printf("[ComplianceScheduler] 仓库 %s (ID:%d) 合规巡检失败: %v", r.Name, r.ID, auditErr)
 			} else {
 				successCount.Add(1)
 			}
-			if cVal := completed.Add(1); cVal%int64(flushBatch) == 0 {
+			cVal := completed.Add(1)
+			if authDenied {
+				deniedTotal := authDeniedRepos.Add(1)
+				consec := consecutiveAuthDenied.Add(1)
+				threshold := int64(s.authDeniedCircuitThreshold)
+				if threshold > 0 && consec >= threshold {
+					if authAlertLogged.CompareAndSwap(false, true) {
+						log.Printf("[ComplianceScheduler] 告警：连续 %d 个仓库返回 401/403 权限拒绝，请检查平台服务账号权限配置或 Token 状态", consec)
+					}
+					if cVal == deniedTotal && authCircuitTripped.CompareAndSwap(false, true) {
+						log.Printf("[ComplianceScheduler] 触发连续权限拒绝熔断：前 %d 个仓库均返回 401/403，中止剩余仓库派发", cVal)
+					}
+				}
+			} else {
+				consecutiveAuthDenied.Store(0)
+			}
+			if cVal%int64(flushBatch) == 0 {
 				select {
 				case flushNotify <- struct{}{}:
 				default:
@@ -663,18 +692,24 @@ func (s *ComplianceScheduler) runAuditJob(ctx context.Context, jobID uint) {
 	if ctx.Err() != nil {
 		finalStatus = models.AuditJobStatusCancelled
 		updates["error_message"] = s.resolveCancelReason(jobID)
+	} else if authCircuitTripped.Load() {
+		finalStatus = models.AuditJobStatusFailed
+		updates["error_message"] = fmt.Sprintf("触发连续权限拒绝熔断：前 %d 个仓库均返回 401/403，请检查平台服务账号 Token 或权限配置", authDeniedRepos.Load())
 	}
 	updates["status"] = finalStatus
 	if updErr := s.complianceRepo.UpdateAuditJobFields(persistCtx, jobID, updates); updErr != nil {
 		log.Printf("[ComplianceScheduler] 回写任务 %d 最终状态失败: %v", jobID, updErr)
 	}
+	log.Printf("[ComplianceScheduler] 全量合规巡检任务结束 job=%d, status=%s, total=%d, completed=%d, success=%d, fail=%d, auth_denied_repos=%d, elapsed=%s",
+		jobID, finalStatus, len(repos), completed.Load(), successCount.Load(), failCount.Load(), authDeniedRepos.Load(), finishedAt.Sub(startedAt).Round(time.Millisecond))
 }
 
 func (s *ComplianceScheduler) auditSingleRepoWithRetry(ctx context.Context, repo *models.ManagedRepository) error {
-	return s.auditSingleRepoWithRetryTimeout(ctx, repo, s.repoTimeout)
+	_, err := s.auditSingleRepoWithRetryTimeout(ctx, repo, s.repoTimeout)
+	return err
 }
 
-func (s *ComplianceScheduler) auditSingleRepoWithRetryTimeout(ctx context.Context, repo *models.ManagedRepository, repoTimeout time.Duration) error {
+func (s *ComplianceScheduler) auditSingleRepoWithRetryTimeout(ctx context.Context, repo *models.ManagedRepository, repoTimeout time.Duration) (bool, error) {
 	if repoTimeout <= 0 {
 		repoTimeout = s.repoTimeout
 	}
@@ -684,7 +719,7 @@ func (s *ComplianceScheduler) auditSingleRepoWithRetryTimeout(ctx context.Contex
 	)
 	for attempt := 0; attempt <= s.retryCount; attempt++ {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return false, ctx.Err()
 		}
 		if attempt > 0 {
 			base := s.baseBackoff
@@ -696,7 +731,7 @@ func (s *ComplianceScheduler) auditSingleRepoWithRetryTimeout(ctx context.Contex
 			select {
 			case <-ctx.Done():
 				timer.Stop()
-				return ctx.Err()
+				return false, ctx.Err()
 			case <-timer.C:
 			}
 		}
@@ -704,7 +739,7 @@ func (s *ComplianceScheduler) auditSingleRepoWithRetryTimeout(ctx context.Contex
 		// 若触发了全局 429 冷却，等待冷却结束后再开启单仓超时预算，防止排队等待冷却误触发 timeout
 		if s.rateLimiter != nil {
 			if err := s.rateLimiter.WaitCooldown(ctx); err != nil {
-				return err
+				return false, err
 			}
 		}
 
@@ -717,7 +752,7 @@ func (s *ComplianceScheduler) auditSingleRepoWithRetryTimeout(ctx context.Contex
 			if isRetryableAuditError(resolveErr) && attempt < s.retryCount {
 				continue
 			}
-			return resolveErr
+			return false, resolveErr
 		}
 
 		attemptCtx := codehub.WithExecBudget(ctx, repoTimeout)
@@ -729,7 +764,7 @@ func (s *ComplianceScheduler) auditSingleRepoWithRetryTimeout(ctx context.Contex
 			if isRetryableAuditError(auditErr) && attempt < s.retryCount {
 				continue
 			}
-			return auditErr
+			return codehub.IsAuthDeniedErr(auditErr), auditErr
 		}
 
 		// Fail-Closed 报告若包含由 429/5xx/超时引发的 unknown 项，执行指数退避重试
@@ -738,9 +773,9 @@ func (s *ComplianceScheduler) auditSingleRepoWithRetryTimeout(ctx context.Contex
 			continue
 		}
 		s.evaluateAndEmitDrift(ctx, repo, report)
-		return nil
+		return reportHasAuthDeniedUnknown(report), nil
 	}
-	return lastErr
+	return codehub.IsAuthDeniedErr(lastErr), lastErr
 }
 
 func (s *ComplianceScheduler) evaluateAndEmitDrift(ctx context.Context, repo *models.ManagedRepository, curr *models.RepoComplianceReport) {
@@ -802,6 +837,32 @@ func reportHas429Unknown(report *models.RepoComplianceReport) bool {
 	}
 	for _, item := range results {
 		if item.Status == models.ComplianceStatusUnknown && is429AuditReason(item.ErrorReason) {
+			return true
+		}
+	}
+	return false
+}
+
+func reportHasAuthDeniedUnknown(report *models.RepoComplianceReport) bool {
+	if report == nil || report.UnknownChecks <= 0 || len(report.Details) == 0 {
+		return false
+	}
+	var results []models.ComplianceCheckResult
+	if err := json.Unmarshal(report.Details, &results); err != nil {
+		return false
+	}
+	for _, item := range results {
+		if item.Status != models.ComplianceStatusUnknown {
+			continue
+		}
+		lower := strings.ToLower(item.ErrorReason)
+		if strings.Contains(lower, "ch.00401008") ||
+			strings.Contains(lower, "status=403") ||
+			strings.Contains(lower, "status code 403") ||
+			strings.Contains(lower, "403 ") ||
+			strings.Contains(lower, "status=401") ||
+			strings.Contains(lower, "status code 401") ||
+			strings.Contains(lower, "401 ") {
 			return true
 		}
 	}

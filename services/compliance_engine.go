@@ -9,12 +9,14 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	commonAuth "code-common/backend/auth"
 	"code-pipeline/models"
 	"code-pipeline/repositories"
 	"code-pipeline/services/clients/codehub"
+	"code-pipeline/utils"
 
 	"gorm.io/datatypes"
 )
@@ -110,10 +112,18 @@ type ManagedDashboardStatsResult struct {
 	ComplianceBottom5      []repositories.ComplianceBottomItem `json:"compliance_bottom5"`
 }
 
-const defaultComplianceDBTimeout = 10 * time.Second
+const (
+	defaultComplianceDBTimeout = 10 * time.Second
+	defaultAuthDeniedCacheTTL  = 30 * time.Minute
+)
 
 // ErrComplianceExemptionLookupFailed 表示查询有效合规豁免失败（Fail-Closed，不允许用空豁免集继续算分落库）
 var ErrComplianceExemptionLookupFailed = errors.New("查询有效合规豁免失败")
+
+type authDeniedCacheEntry struct {
+	err       error
+	expiresAt time.Time
+}
 
 func newComplianceDBContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	if ctx == nil {
@@ -124,15 +134,18 @@ func newComplianceDBContext(ctx context.Context) (context.Context, context.Cance
 
 // ComplianceService 封装合规基线管理、单仓/全仓合规巡检与管控大盘统计服务
 type ComplianceService struct {
-	complianceRepo repositories.ComplianceRepository
-	managedRepo    repositories.ManagedRepoRepository
-	groupRepo      repositories.ManagedGroupRepository
-	approvalRepo   repositories.ApprovalRepository
-	codehubClient  codehub.Client
-	codeRepoRepo   repositories.CodeRepoRepository
-	pipelineRepo   repositories.PipelineRepository
-	committerRepo  repositories.CommitterRepository
-	cfg            *models.Config
+	complianceRepo     repositories.ComplianceRepository
+	managedRepo        repositories.ManagedRepoRepository
+	groupRepo          repositories.ManagedGroupRepository
+	approvalRepo       repositories.ApprovalRepository
+	codehubClient      codehub.Client
+	codeRepoRepo       repositories.CodeRepoRepository
+	pipelineRepo       repositories.PipelineRepository
+	committerRepo      repositories.CommitterRepository
+	cfg                *models.Config
+	authDeniedMu       sync.RWMutex
+	authDeniedCache    map[uint]authDeniedCacheEntry
+	authDeniedCacheTTL time.Duration
 }
 
 // NewComplianceService 构造注入仓储、CodeHub 客户端与配置的合规服务
@@ -148,15 +161,79 @@ func NewComplianceService(
 	cfg *models.Config,
 ) *ComplianceService {
 	return &ComplianceService{
-		complianceRepo: complianceRepo,
-		managedRepo:    managedRepo,
-		groupRepo:      groupRepo,
-		approvalRepo:   approvalRepo,
-		codehubClient:  codehubClient,
-		codeRepoRepo:   codeRepoRepo,
-		pipelineRepo:   pipelineRepo,
-		committerRepo:  committerRepo,
-		cfg:            cfg,
+		complianceRepo:     complianceRepo,
+		managedRepo:        managedRepo,
+		groupRepo:          groupRepo,
+		approvalRepo:       approvalRepo,
+		codehubClient:      codehubClient,
+		codeRepoRepo:       codeRepoRepo,
+		pipelineRepo:       pipelineRepo,
+		committerRepo:      committerRepo,
+		cfg:                cfg,
+		authDeniedCache:    make(map[uint]authDeniedCacheEntry),
+		authDeniedCacheTTL: defaultAuthDeniedCacheTTL,
+	}
+}
+
+// WithAuthDeniedCacheTTL 覆写后台巡检 401/403 仓库负缓存的有效期（<= 0 表示禁用负缓存）
+func (s *ComplianceService) WithAuthDeniedCacheTTL(ttl time.Duration) *ComplianceService {
+	s.authDeniedMu.Lock()
+	s.authDeniedCacheTTL = ttl
+	s.authDeniedMu.Unlock()
+	return s
+}
+
+// ClearAuthDeniedCache 清除指定仓库的 401/403 负缓存（0 表示清空全部）
+func (s *ComplianceService) ClearAuthDeniedCache(repoID uint) {
+	s.authDeniedMu.Lock()
+	defer s.authDeniedMu.Unlock()
+	if s.authDeniedCache == nil {
+		return
+	}
+	if repoID == 0 {
+		s.authDeniedCache = make(map[uint]authDeniedCacheEntry)
+		return
+	}
+	delete(s.authDeniedCache, repoID)
+}
+
+func (s *ComplianceService) getCachedAuthDeniedErr(repoID uint) (error, bool) {
+	if s == nil || repoID == 0 {
+		return nil, false
+	}
+	s.authDeniedMu.RLock()
+	ttl := s.authDeniedCacheTTL
+	entry, ok := s.authDeniedCache[repoID]
+	s.authDeniedMu.RUnlock()
+	if ttl <= 0 || !ok {
+		return nil, false
+	}
+	if time.Now().After(entry.expiresAt) {
+		s.authDeniedMu.Lock()
+		if curr, exists := s.authDeniedCache[repoID]; exists && time.Now().After(curr.expiresAt) {
+			delete(s.authDeniedCache, repoID)
+		}
+		s.authDeniedMu.Unlock()
+		return nil, false
+	}
+	return entry.err, true
+}
+
+func (s *ComplianceService) setAuthDeniedCache(repoID uint, err error) {
+	if s == nil || repoID == 0 || err == nil {
+		return
+	}
+	s.authDeniedMu.Lock()
+	defer s.authDeniedMu.Unlock()
+	if s.authDeniedCacheTTL <= 0 {
+		return
+	}
+	if s.authDeniedCache == nil {
+		s.authDeniedCache = make(map[uint]authDeniedCacheEntry)
+	}
+	s.authDeniedCache[repoID] = authDeniedCacheEntry{
+		err:       err,
+		expiresAt: time.Now().Add(s.authDeniedCacheTTL),
 	}
 }
 
@@ -636,15 +713,30 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 	}
 
 	var (
-		rateLimitErr error
-		timeoutErr   error
+		rateLimitErr       error
+		timeoutErr         error
+		authDeniedErr      error
+		freshAuthDenied    bool
+		madeRemoteCall     bool
+		anyRemoteSucceeded bool
 	)
+	if utils.RateLimitPriorityFromContext(ctx) == utils.RateLimitPriorityBackground {
+		if cachedErr, hit := s.getCachedAuthDeniedErr(repo.ID); hit {
+			authDeniedErr = cachedErr
+		}
+	}
 	recordShortCircuitErr := func(err error) {
+		madeRemoteCall = true
 		if err == nil {
+			anyRemoteSucceeded = true
 			return
 		}
 		if codehub.IsTooManyRequestsErr(err) && rateLimitErr == nil {
 			rateLimitErr = err
+		}
+		if codehub.IsAuthDeniedErr(err) && authDeniedErr == nil {
+			authDeniedErr = err
+			freshAuthDenied = true
 		}
 		if (errors.Is(err, context.DeadlineExceeded) || codehub.ExecBudgetExhausted(ctx)) && timeoutErr == nil {
 			timeoutErr = err
@@ -653,6 +745,9 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 	shortCircuitErr := func() error {
 		if rateLimitErr != nil {
 			return rateLimitErr
+		}
+		if authDeniedErr != nil {
+			return authDeniedErr
 		}
 		if timeoutErr != nil {
 			return timeoutErr
@@ -743,6 +838,12 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 		} else {
 			whErr = errors.New("not_configured: webhook check")
 		}
+	}
+
+	if freshAuthDenied && authDeniedErr != nil {
+		s.setAuthDeniedCache(repo.ID, authDeniedErr)
+	} else if madeRemoteCall && anyRemoteSucceeded && authDeniedErr == nil {
+		s.ClearAuthDeniedCache(repo.ID)
 	}
 
 	if errors.Is(ctx.Err(), context.Canceled) {

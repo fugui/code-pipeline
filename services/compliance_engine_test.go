@@ -14,6 +14,7 @@ import (
 	"code-pipeline/models"
 	"code-pipeline/repositories"
 	"code-pipeline/services/clients/codehub"
+	"code-pipeline/utils"
 
 	"gorm.io/datatypes"
 )
@@ -1017,5 +1018,133 @@ func TestAuditRepoCompliance_ExemptionLookupFailureFailClosed(t *testing.T) {
 	}
 	if latest.Score != 100 || latest.ExemptedChecks != 1 {
 		t.Fatalf("expected historical report preserved untouched, got score=%d exempted=%d", latest.Score, latest.ExemptedChecks)
+	}
+}
+
+func TestAuditRepoCompliance_403ShortCircuitAndNegativeCache(t *testing.T) {
+	db := setupIsolatedTestDB(t, "comp_403_neg_cache")
+	store := repositories.NewStore(db)
+	ctx := context.Background()
+
+	var (
+		mu         sync.Mutex
+		hitPaths   []string
+		allowGrant atomic.Bool
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hitPaths = append(hitPaths, r.URL.Path)
+		mu.Unlock()
+
+		if !allowGrant.Load() {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error_code":"CH.00401008","error_msg":"no permission"}`))
+			return
+		}
+		switch r.URL.Path {
+		case "/projects/101":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"id":101,"visibility":"private","security":"confidential","request_access_enabled":false,"statistics":{"storage_size":10}}`))
+		case "/projects/101/merge_requests/setting":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"merge_request_setting":{"disable_merge_by_self":true}}`))
+		case "/projects/101/protected_branches":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"total":1,"protected_branches":[{"name":"master","no_one_can_push":true,"no_one_can_merge":false,"committer_can_merge":true}]}`))
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`[]`))
+		}
+	}))
+	defer server.Close()
+
+	mg := models.ManagedGroup{ID: 1, Name: "grp", Path: "grp", FullPath: "grp"}
+	db.Create(&mg)
+	repo := models.ManagedRepository{
+		ID: 101, ManagedGroupID: 1, Name: "forbidden-repo", SSHURL: "s",
+		DefaultBranch: "master", IsActive: true,
+	}
+	db.Create(&repo)
+
+	rules := []models.ComplianceRule{
+		{Dimension: "global_config", CheckKey: "private_repo_required", Label: "私有仓", Severity: "critical", Enabled: true},
+		{Dimension: "mr_review_security", CheckKey: "disable_merge_by_self", Label: "禁止自合", Severity: "critical", Enabled: true},
+		{Dimension: "branch_protection", CheckKey: "default_branch_protected", Label: "保护分支", Severity: "critical", Enabled: true},
+		{Dimension: "ownership", CheckKey: "committer_group_required", Label: "群组Committer", Severity: "important", Enabled: true},
+		{Dimension: "engineering", CheckKey: "webhook_registered", Label: "Webhook", Severity: "important", Enabled: true},
+		{Dimension: "engineering", CheckKey: "merge_gate_registered", Label: "Merge Gate", Severity: "important", Enabled: true},
+	}
+	rulesJSON, _ := json.Marshal(rules)
+	baseline := &models.ComplianceBaseline{Name: "all-remote", Rules: rulesJSON, GroupIDs: datatypes.JSON(`[]`)}
+	db.Create(baseline)
+
+	cfg := &models.Config{}
+	cfg.CodeHub.BaseURL = server.URL
+	cfg.CodeHub.WebhookCallbackURL = "http://pipeline.local:8082/api/webhook"
+	cfg.PipelineSystem.MergeGateCallbackURL = "http://pipeline.local:8082/api/merge-gate"
+
+	chClient := codehub.NewHTTPClient(cfg.EffectiveCodeHubConfig(), server.Client())
+	svc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, store.CodeRepos, store.Pipelines, store.Committers, cfg).
+		WithAuthDeniedCacheTTL(time.Minute)
+
+	bgCtx := utils.WithRateLimitPriority(ctx, utils.RateLimitPriorityBackground)
+	// 1. 首次后台巡检遇到 403 CH.00401008：立即早停，仅发出 1 次 HTTP 请求并写入负缓存
+	rep1, err := svc.AuditRepoCompliance(bgCtx, &repo, baseline)
+	if err != nil {
+		t.Fatalf("first AuditRepoCompliance failed: %v", err)
+	}
+	if rep1.UnknownChecks != len(rules) {
+		t.Fatalf("expected all %d checks unknown on 403 short-circuit, got %d", len(rules), rep1.UnknownChecks)
+	}
+	mu.Lock()
+	firstHits := len(hitPaths)
+	hitPaths = nil
+	mu.Unlock()
+	if firstHits != 1 {
+		t.Fatalf("expected exact 1 HTTP request before 403 short-circuit, got %d", firstHits)
+	}
+
+	// 2. 再次后台巡检命中负缓存：0 次 HTTP 请求
+	rep2, err := svc.AuditRepoCompliance(bgCtx, &repo, baseline)
+	if err != nil {
+		t.Fatalf("cached AuditRepoCompliance failed: %v", err)
+	}
+	if rep2.UnknownChecks != len(rules) {
+		t.Fatalf("expected all %d checks unknown on negative cache hit, got %d", len(rules), rep2.UnknownChecks)
+	}
+	mu.Lock()
+	secondHits := len(hitPaths)
+	hitPaths = nil
+	mu.Unlock()
+	if secondHits != 0 {
+		t.Fatalf("expected 0 HTTP requests on negative cache hit, got %d", secondHits)
+	}
+
+	// 3. 授权恢复后，以交互式单仓复检（默认 Interactive 优先级）绕过负缓存并清除缓存
+	allowGrant.Store(true)
+	rep3, err := svc.AuditRepoCompliance(ctx, &repo, baseline)
+	if err != nil {
+		t.Fatalf("interactive AuditRepoCompliance failed: %v", err)
+	}
+	if rep3.UnknownChecks != 0 {
+		t.Fatalf("expected 0 unknown checks after interactive recheck, got %d", rep3.UnknownChecks)
+	}
+
+	// 4. 负缓存已被清除，后续后台巡检正常打远端而不是命中旧负缓存
+	mu.Lock()
+	hitPaths = nil
+	mu.Unlock()
+	rep4, err := svc.AuditRepoCompliance(bgCtx, &repo, baseline)
+	if err != nil {
+		t.Fatalf("background AuditRepoCompliance after cache clear failed: %v", err)
+	}
+	if rep4.UnknownChecks != 0 {
+		t.Fatalf("expected 0 unknown checks after cache cleared, got %d", rep4.UnknownChecks)
+	}
+	mu.Lock()
+	fourthHits := len(hitPaths)
+	mu.Unlock()
+	if fourthHits == 0 {
+		t.Fatalf("expected remote requests after negative cache cleared, got 0")
 	}
 }

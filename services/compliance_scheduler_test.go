@@ -1126,3 +1126,133 @@ func TestComplianceScheduler_BatchedProgressFlushReducesDBWrites(t *testing.T) {
 		t.Fatalf("expected batched progress updates <= 6 for %d repos, got %d", repoCount, got)
 	}
 }
+
+func TestComplianceScheduler_AuthDeniedCircuitBreakerWhenAllReposFail(t *testing.T) {
+	db := setupIsolatedTestDB(t, "comp_sched_403_breaker")
+	store := repositories.NewStore(db)
+	ctx := context.Background()
+
+	var httpCalls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&httpCalls, 1)
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error_code":"CH.00401008","error_msg":"no permission"}`))
+	}))
+	defer server.Close()
+
+	mg := models.ManagedGroup{ID: 1, Name: "grp", Path: "grp", FullPath: "grp"}
+	db.Create(&mg)
+	const repoCount = 6
+	for i := uint(1); i <= repoCount; i++ {
+		db.Create(&models.ManagedRepository{
+			ID: 2000 + i, ManagedGroupID: 1, Name: fmt.Sprintf("deny-repo-%d", i), SSHURL: "s", IsActive: true,
+		})
+	}
+
+	rules := DefaultComplianceRules()
+	for i := range rules {
+		rules[i].Enabled = rules[i].CheckKey == "private_repo_required" || rules[i].CheckKey == "disable_merge_by_self"
+	}
+	rulesJSON, _ := json.Marshal(rules)
+	db.Create(&models.ComplianceBaseline{Name: "b", IsDefault: true, Rules: rulesJSON, GroupIDs: datatypes.JSON(`[]`)})
+
+	cfg := &models.Config{}
+	cfg.CodeHub.BaseURL = server.URL
+	cfg.Compliance.AuditConcurrency = 1
+	chClient := codehub.NewHTTPClient(cfg.CodeHub, server.Client())
+	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	sched := NewComplianceScheduler(store.Compliance, store.ManagedRepos, compSvc, &spyBranchAuditor{}, cfg).
+		WithTiming(5*time.Second, 5*time.Millisecond, 0).
+		WithAuthDeniedCircuitThreshold(3)
+	t.Cleanup(func() {
+		sched.Stop()
+		sched.Wait()
+	})
+
+	job, _, err := sched.EnqueueAllReposAudit(ctx, models.AuditJobTriggerManual, 1)
+	if err != nil {
+		t.Fatalf("EnqueueAllReposAudit failed: %v", err)
+	}
+
+	done := waitForJobStatus(t, sched, job.ID, 5*time.Second, func(j *models.ComplianceAuditJob) bool {
+		return j.Status == models.AuditJobStatusFailed || j.Status == models.AuditJobStatusCompleted
+	})
+
+	if done.Status != models.AuditJobStatusFailed {
+		t.Fatalf("expected job status failed on auth-denied circuit trip, got %q", done.Status)
+	}
+	if !strings.Contains(done.ErrorMessage, "熔断") {
+		t.Fatalf("expected circuit breaker message, got %q", done.ErrorMessage)
+	}
+	if done.CompletedRepos != 3 {
+		t.Fatalf("expected circuit trip after 3 denied repos, got completed=%d", done.CompletedRepos)
+	}
+	if got := atomic.LoadInt32(&httpCalls); got != 3 {
+		t.Fatalf("expected 3 HTTP calls (1 per repo before trip), got %d", got)
+	}
+}
+
+func TestComplianceScheduler_AuthDeniedWarningContinuesWhenHealthyReposExist(t *testing.T) {
+	db := setupIsolatedTestDB(t, "comp_sched_403_warn_continue")
+	store := repositories.NewStore(db)
+	ctx := context.Background()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 仓库 3001 和 3005 正常；3002/3003/3004 连续返回 403
+		if strings.Contains(r.URL.Path, "/projects/3002") ||
+			strings.Contains(r.URL.Path, "/projects/3003") ||
+			strings.Contains(r.URL.Path, "/projects/3004") {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error_code":"CH.00401008","error_msg":"no permission"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":1,"visibility":"private","security":"confidential","statistics":{"storage_size":10}}`))
+	}))
+	defer server.Close()
+
+	mg := models.ManagedGroup{ID: 1, Name: "grp", Path: "grp", FullPath: "grp"}
+	db.Create(&mg)
+	const repoCount = 5
+	for i := uint(1); i <= repoCount; i++ {
+		db.Create(&models.ManagedRepository{
+			ID: 3000 + i, ManagedGroupID: 1, Name: fmt.Sprintf("mixed-repo-%d", i), SSHURL: "s", IsActive: true,
+		})
+	}
+
+	rules := DefaultComplianceRules()
+	for i := range rules {
+		rules[i].Enabled = rules[i].CheckKey == "private_repo_required"
+	}
+	rulesJSON, _ := json.Marshal(rules)
+	db.Create(&models.ComplianceBaseline{Name: "b", IsDefault: true, Rules: rulesJSON, GroupIDs: datatypes.JSON(`[]`)})
+
+	cfg := &models.Config{}
+	cfg.CodeHub.BaseURL = server.URL
+	cfg.Compliance.AuditConcurrency = 1
+	chClient := codehub.NewHTTPClient(cfg.CodeHub, server.Client())
+	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	sched := NewComplianceScheduler(store.Compliance, store.ManagedRepos, compSvc, &spyBranchAuditor{}, cfg).
+		WithTiming(5*time.Second, 5*time.Millisecond, 0).
+		WithAuthDeniedCircuitThreshold(3)
+	t.Cleanup(func() {
+		sched.Stop()
+		sched.Wait()
+	})
+
+	job, _, err := sched.EnqueueAllReposAudit(ctx, models.AuditJobTriggerManual, 1)
+	if err != nil {
+		t.Fatalf("EnqueueAllReposAudit failed: %v", err)
+	}
+
+	done := waitForJobStatus(t, sched, job.ID, 5*time.Second, func(j *models.ComplianceAuditJob) bool {
+		return j.Status == models.AuditJobStatusCompleted || j.Status == models.AuditJobStatusFailed
+	})
+
+	if done.Status != models.AuditJobStatusCompleted {
+		t.Fatalf("expected job to complete when healthy repos exist, got status=%q err=%q", done.Status, done.ErrorMessage)
+	}
+	if done.CompletedRepos != repoCount || done.SuccessCount != repoCount {
+		t.Fatalf("expected all %d repos audited, got completed=%d success=%d", repoCount, done.CompletedRepos, done.SuccessCount)
+	}
+}

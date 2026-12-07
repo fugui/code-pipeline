@@ -63,6 +63,21 @@ func IsUnauthorizedCodeHubErr(err error) bool {
 	return IsCodeHubErrorCode(err, ErrCodeNoWritePermission)
 }
 
+// IsAuthDeniedErr 判断错误是否为远端鉴权/权限拒绝错误（HTTP 401/403 或 CH.00401008）。
+func IsAuthDeniedErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if IsUnauthorizedCodeHubErr(err) {
+		return true
+	}
+	var apiErr *CodeHubAPIError
+	if errors.As(err, &apiErr) {
+		return apiErr.HTTPStatus == http.StatusUnauthorized || apiErr.HTTPStatus == http.StatusForbidden
+	}
+	return utils.IsHTTPStatus(err, http.StatusUnauthorized) || utils.IsHTTPStatus(err, http.StatusForbidden)
+}
+
 // IsProtectedBranchExistsErr 判断错误是否为保护分支规则已存在冲突 (409 CH.00404001)
 func IsProtectedBranchExistsErr(err error) bool {
 	return IsCodeHubErrorCode(err, ErrCodeProtectedBranchExists)
