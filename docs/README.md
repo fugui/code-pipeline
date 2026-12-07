@@ -42,7 +42,8 @@ docs/
 ├── 05-adr/                                                       # 架构决策记录 (ADR)
 │   ├── 01-legacy-table-preservation-and-prefix-policy.md         # ADR-01：存量业务表锁定表名与新表 pipeline_ 前缀策略
 │   ├── 02-backend-three-layer-di-refactoring.md                  # ADR-02：后端三层 DI 重构与零接口破坏兼容边界
-│   └── 03-frontend-de-monolith-and-vanilla-css.md                # ADR-03：前端巨石拆解、React Router 化与 100% Vanilla CSS 治理
+│   ├── 03-frontend-de-monolith-and-vanilla-css.md                # ADR-03：前端巨石拆解、React Router 化与 100% Vanilla CSS 治理
+│   └── 04-third-party-sync-reliability-and-apig-migration.md    # ADR-04：执行方案三方同步可靠性治理与 BFF 全量切换 APIG（提议）
 ├── 06-ops/                                                       # 运维、验证与发布指南
 │   ├── 01-verification-and-deployment-guide.md                   # TEST_DB_DSN 隔离验证、静态扫描门禁与现网灰度回滚指南
 │   └── 02-repo-compliance-operation-guide.md                     # 代码仓合规治理与一键合格全角色操作指南
