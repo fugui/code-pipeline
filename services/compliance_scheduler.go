@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -20,7 +19,7 @@ import (
 )
 
 const (
-	defaultAuditRepoTimeout  = 10 * time.Second
+	defaultAuditRepoTimeout  = 20 * time.Second
 	defaultAuditBaseBackoff  = 200 * time.Millisecond
 	defaultAudit429Backoff   = 5 * time.Second
 	defaultAuditRetryCount   = 2
@@ -161,24 +160,8 @@ func (s *ComplianceScheduler) WithTiming(repoTimeout, baseBackoff time.Duration,
 	return s
 }
 
-func (s *ComplianceScheduler) effectiveRepoTimeout(concurrency int) time.Duration {
-	if s.customTiming || s.cfg == nil {
-		return s.repoTimeout
-	}
-	effectivePerMin := utils.EffectiveSustainedRatePerMinute(utils.RateLimiterOptions{
-		PerMinute: s.cfg.CodeHub.RateLimitPerMinute,
-		PerHour:   s.cfg.CodeHub.RateLimitPerHour,
-		HourBurst: s.cfg.CodeHub.RateLimitHourBurst,
-	})
-	if effectivePerMin <= 0 {
-		return s.repoTimeout
-	}
-	if concurrency <= 0 {
-		concurrency = 1
-	}
-	// 按每仓约 6 个基础远端接口及分页余量（concurrency * 10 次请求）除以有效稳态每分钟速率，预留令牌排队预算，避免误触单仓超时
-	queueBudget := time.Duration(math.Ceil((float64(concurrency*10) / effectivePerMin) * float64(time.Minute)))
-	return s.repoTimeout + queueBudget
+func (s *ComplianceScheduler) effectiveRepoTimeout(_ int) time.Duration {
+	return s.repoTimeout
 }
 
 func (s *ComplianceScheduler) ensureRootCtxLocked() context.Context {
@@ -675,9 +658,8 @@ func (s *ComplianceScheduler) auditSingleRepoWithRetryTimeout(ctx context.Contex
 			return resolveErr
 		}
 
-		attemptCtx, cancel := context.WithTimeout(ctx, repoTimeout)
+		attemptCtx := codehub.WithExecBudget(ctx, repoTimeout)
 		report, auditErr := s.complianceSvc.AuditRepoCompliance(attemptCtx, repo, baseline)
-		cancel()
 
 		if auditErr != nil {
 			lastErr = auditErr

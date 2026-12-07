@@ -635,52 +635,68 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 		}
 	}
 
-	var rateLimitErr error
+	var (
+		rateLimitErr error
+		timeoutErr   error
+	)
+	recordShortCircuitErr := func(err error) {
+		if err == nil {
+			return
+		}
+		if codehub.IsTooManyRequestsErr(err) && rateLimitErr == nil {
+			rateLimitErr = err
+		}
+		if (errors.Is(err, context.DeadlineExceeded) || codehub.ExecBudgetExhausted(ctx)) && timeoutErr == nil {
+			timeoutErr = err
+		}
+	}
+	shortCircuitErr := func() error {
+		if rateLimitErr != nil {
+			return rateLimitErr
+		}
+		if timeoutErr != nil {
+			return timeoutErr
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		if codehub.ExecBudgetExhausted(ctx) {
+			return context.DeadlineExceeded
+		}
+		return nil
+	}
+
 	if hasCodeHubBase {
 		if needDetail {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				rdErr = ctxErr
+			if scErr := shortCircuitErr(); scErr != nil {
+				rdErr = scErr
 			} else {
 				remoteDetail, rdErr = s.codehubClient.GetRemoteRepoDetail(ctx, repoStrID)
-				if codehub.IsTooManyRequestsErr(rdErr) {
-					rateLimitErr = rdErr
-				}
+				recordShortCircuitErr(rdErr)
 			}
 		}
 		if needMRSetting {
-			if rateLimitErr != nil {
-				msErr = rateLimitErr
-			} else if ctxErr := ctx.Err(); ctxErr != nil {
-				msErr = ctxErr
+			if scErr := shortCircuitErr(); scErr != nil {
+				msErr = scErr
 			} else {
 				remoteMRSetting, msErr = s.codehubClient.GetRemoteMrSetting(ctx, repoStrID)
-				if codehub.IsTooManyRequestsErr(msErr) {
-					rateLimitErr = msErr
-				}
+				recordShortCircuitErr(msErr)
 			}
 		}
 		if needProtectedBranches {
-			if rateLimitErr != nil {
-				pbErr = rateLimitErr
-			} else if ctxErr := ctx.Err(); ctxErr != nil {
-				pbErr = ctxErr
+			if scErr := shortCircuitErr(); scErr != nil {
+				pbErr = scErr
 			} else {
 				remoteProtectedBranches, pbErr = s.codehubClient.GetRemoteProtectedBranches(ctx, repoStrID)
-				if codehub.IsTooManyRequestsErr(pbErr) {
-					rateLimitErr = pbErr
-				}
+				recordShortCircuitErr(pbErr)
 			}
 		}
 		if needVerifyServices {
-			if rateLimitErr != nil {
-				vsErr = rateLimitErr
-			} else if ctxErr := ctx.Err(); ctxErr != nil {
-				vsErr = ctxErr
+			if scErr := shortCircuitErr(); scErr != nil {
+				vsErr = scErr
 			} else {
 				remoteVerifyServices, vsErr = s.codehubClient.GetRemoteVerifyServices(ctx, repoStrID)
-				if codehub.IsTooManyRequestsErr(vsErr) {
-					rateLimitErr = vsErr
-				}
+				recordShortCircuitErr(vsErr)
 			}
 		}
 	} else {
@@ -690,15 +706,11 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 
 	if needMembers {
 		if hasMembersCfg {
-			if rateLimitErr != nil {
-				memErr = rateLimitErr
-			} else if ctxErr := ctx.Err(); ctxErr != nil {
-				memErr = ctxErr
+			if scErr := shortCircuitErr(); scErr != nil {
+				memErr = scErr
 			} else {
 				remoteMembers, memErr = s.codehubClient.GetRemoteRepoMembers(ctx, repoStrID)
-				if codehub.IsTooManyRequestsErr(memErr) {
-					rateLimitErr = memErr
-				}
+				recordShortCircuitErr(memErr)
 			}
 		} else {
 			memErr = errors.New("not_configured: codehub members endpoint")
@@ -711,15 +723,11 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 		strings.TrimSpace(effectiveCH.WebhookCallbackURL) != ""
 	if needWebhook {
 		if hasWebhookCfg {
-			if rateLimitErr != nil {
-				whErr = rateLimitErr
-			} else if ctxErr := ctx.Err(); ctxErr != nil {
-				whErr = ctxErr
+			if scErr := shortCircuitErr(); scErr != nil {
+				whErr = scErr
 			} else {
 				whRegistered, whErr = s.codehubClient.CheckWebhookRegistered(ctx, repoStrID, nil)
-				if codehub.IsTooManyRequestsErr(whErr) {
-					rateLimitErr = whErr
-				}
+				recordShortCircuitErr(whErr)
 				if whErr == nil && whRegistered != repo.WebhookRegistered {
 					dbCtx, dbCancel := newComplianceDBContext(ctx)
 					if updErr := s.managedRepo.UpdateFields(dbCtx, repo.ID, map[string]interface{}{

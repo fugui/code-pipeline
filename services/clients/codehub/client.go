@@ -90,6 +90,72 @@ func IsTooManyRequestsErr(err error) bool {
 	return utils.IsHTTPStatus(err, http.StatusTooManyRequests)
 }
 
+type execBudgetCtxKey struct{}
+
+type execBudget struct {
+	mu        sync.Mutex
+	remaining time.Duration
+}
+
+func (b *execBudget) remainingDuration() time.Duration {
+	if b == nil {
+		return 0
+	}
+	b.mu.Lock()
+	rem := b.remaining
+	b.mu.Unlock()
+	return rem
+}
+
+func (b *execBudget) consume(d time.Duration) {
+	if b == nil || d <= 0 {
+		return
+	}
+	b.mu.Lock()
+	b.remaining -= d
+	if b.remaining < 0 {
+		b.remaining = 0
+	}
+	b.mu.Unlock()
+}
+
+func (b *execBudget) exhaust() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.remaining = 0
+	b.mu.Unlock()
+}
+
+// WithExecBudget 为上下文附加纯远端 HTTP 执行时间预算（不包含限流排队与 429 冷却耗时）。
+func WithExecBudget(ctx context.Context, budget time.Duration) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if budget <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, execBudgetCtxKey{}, &execBudget{remaining: budget})
+}
+
+func execBudgetFromContext(ctx context.Context) *execBudget {
+	if ctx == nil {
+		return nil
+	}
+	b, _ := ctx.Value(execBudgetCtxKey{}).(*execBudget)
+	return b
+}
+
+// ExecBudgetExhausted 判断上下文附带的远端纯执行时间预算是否已耗尽；未配置预算时返回 false。
+func ExecBudgetExhausted(ctx context.Context) bool {
+	b := execBudgetFromContext(ctx)
+	if b == nil {
+		return false
+	}
+	return b.remainingDuration() <= 0
+}
+
 type repoDetailCacheCtxKey struct{}
 
 type repoDetailCache struct {
@@ -340,12 +406,35 @@ func (c *HTTPClient) sendRequest(ctx context.Context, method, rawURL string, pay
 }
 
 func (c *HTTPClient) sendRequestWithMeta(ctx context.Context, method, rawURL string, payload interface{}, opt utils.HTTPOptions, expectedStatuses []int, contextMsg string) ([]byte, http.Header, error) {
+	if ExecBudgetExhausted(ctx) {
+		return nil, nil, context.DeadlineExceeded
+	}
 	if c.rateLimiter != nil {
 		if err := c.rateLimiter.Wait(ctx); err != nil {
 			return nil, nil, err
 		}
 	}
-	body, headers, err := utils.SendHTTPRequestWithMeta(ctx, c.httpClient, method, rawURL, payload, opt, expectedStatuses, contextMsg)
+	reqCtx := ctx
+	var cancelReq context.CancelFunc
+	budget := execBudgetFromContext(ctx)
+	if budget != nil {
+		rem := budget.remainingDuration()
+		if rem <= 0 {
+			return nil, nil, context.DeadlineExceeded
+		}
+		reqCtx, cancelReq = context.WithTimeout(ctx, rem)
+	}
+	started := time.Now()
+	body, headers, err := utils.SendHTTPRequestWithMeta(reqCtx, c.httpClient, method, rawURL, payload, opt, expectedStatuses, contextMsg)
+	if cancelReq != nil {
+		reqTimedOut := errors.Is(reqCtx.Err(), context.DeadlineExceeded)
+		cancelReq()
+		if reqTimedOut {
+			budget.exhaust()
+		} else {
+			budget.consume(time.Since(started))
+		}
+	}
 	if err != nil {
 		if c.rateLimiter != nil && utils.IsHTTPStatus(err, http.StatusTooManyRequests) {
 			c.rateLimiter.NotifyRateLimited(utils.ParseRetryAfter(headers, time.Now()))

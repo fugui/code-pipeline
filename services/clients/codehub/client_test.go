@@ -1623,3 +1623,57 @@ func TestHTTPClient_WithExtraHeaders(t *testing.T) {
 		t.Fatal("expected WithBaseURL client to share rate limiter")
 	}
 }
+
+func TestHTTPClient_ExecBudgetExcludesRateLimitWait(t *testing.T) {
+	t.Parallel()
+
+	var slowResp atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if slowResp.Load() {
+			select {
+			case <-r.Context().Done():
+				w.WriteHeader(http.StatusRequestTimeout)
+				return
+			case <-time.After(300 * time.Millisecond):
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":101,"visibility":"private","security":"confidential"}`))
+	}))
+	defer server.Close()
+
+	// 分钟速率 600/min（每 100ms 产生 1 个令牌），Burst=1：第 1 次消耗 Burst，第 2 次需排队 ~100ms
+	limiter := utils.NewRateLimiter(utils.RateLimiterOptions{
+		PerMinute:   600,
+		MinuteBurst: 1,
+	})
+	client := NewHTTPClient(models.CodeHubConfig{
+		BaseURL: server.URL,
+	}, server.Client())
+	client.SetRateLimiter(limiter)
+
+	// 先消耗初始突发令牌，强制后续请求排队 ~100ms
+	if _, err := client.GetRemoteRepoDetail(context.Background(), "101"); err != nil {
+		t.Fatalf("warmup request failed: %v", err)
+	}
+
+	// 1. 排队时长(~100ms) > 纯执行预算(60ms)：应正常成功，不把排队计入超时
+	budgetCtx := WithExecBudget(context.Background(), 60*time.Millisecond)
+	if _, err := client.GetRemoteRepoDetail(budgetCtx, "101"); err != nil {
+		t.Fatalf("expected request with queue wait > exec budget to succeed, got %v", err)
+	}
+	if ExecBudgetExhausted(budgetCtx) {
+		t.Fatalf("expected exec budget still remaining after fast response")
+	}
+
+	// 2. 远端真实慢响应(300ms) > 纯执行预算(60ms)：应按执行预算及时超时并耗尽预算
+	slowResp.Store(true)
+	slowBudgetCtx := WithExecBudget(context.Background(), 60*time.Millisecond)
+	_, err := client.GetRemoteRepoDetail(slowBudgetCtx, "101")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded on slow remote, got %v", err)
+	}
+	if !ExecBudgetExhausted(slowBudgetCtx) {
+		t.Fatalf("expected exec budget exhausted after timeout")
+	}
+}

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -498,45 +497,30 @@ func TestComplianceScheduler_EffectiveRepoTimeoutWithRateLimit(t *testing.T) {
 		want               time.Duration
 	}{
 		{
-			name:               "minute-only 300/min with 10 concurrency extends to 30s",
+			name:               "minute-only 300/min with 10 concurrency keeps pure execution budget",
 			rateLimitPerMinute: 300,
-			rateLimitPerHour:   -1,
-			concurrency:        10,
-			want:               30 * time.Second,
-		},
-		{
-			name:               "default dual 300/min + 4800/h (70/min sustained) with 10 concurrency",
-			rateLimitPerMinute: 300,
-			rateLimitPerHour:   4800,
-			concurrency:        10,
-			want:               defaultAuditRepoTimeout + time.Duration(math.Ceil((100.0/70.0)*float64(time.Minute))),
-		},
-		{
-			name:               "60/min dominates 4800/h (70/min) with 5 concurrency extends to 60s",
-			rateLimitPerMinute: 60,
-			rateLimitPerHour:   4800,
-			concurrency:        5,
-			want:               60 * time.Second,
-		},
-		{
-			name:               "hour-only 3600/h with burst 600 (50/min sustained) and 5 concurrency",
-			rateLimitPerMinute: -1,
-			rateLimitPerHour:   3600,
-			rateLimitHourBurst: 600,
-			concurrency:        5,
-			want:               70 * time.Second,
-		},
-		{
-			name:               "disabled with -1 keeps default 10s",
-			rateLimitPerMinute: -1,
 			rateLimitPerHour:   -1,
 			concurrency:        10,
 			want:               defaultAuditRepoTimeout,
 		},
 		{
-			name:               "zero rate limits keep default 10s",
-			rateLimitPerMinute: 0,
-			rateLimitPerHour:   0,
+			name:               "default dual 300/min + 4800/h does not inflate timeout with queue budget",
+			rateLimitPerMinute: 300,
+			rateLimitPerHour:   4800,
+			concurrency:        10,
+			want:               defaultAuditRepoTimeout,
+		},
+		{
+			name:               "low rate limit 60/min does not inflate execution timeout",
+			rateLimitPerMinute: 60,
+			rateLimitPerHour:   4800,
+			concurrency:        5,
+			want:               defaultAuditRepoTimeout,
+		},
+		{
+			name:               "disabled with -1 keeps default 20s",
+			rateLimitPerMinute: -1,
+			rateLimitPerHour:   -1,
 			concurrency:        10,
 			want:               defaultAuditRepoTimeout,
 		},
@@ -947,5 +931,128 @@ func TestComplianceScheduler_RetriesOnExemptionLookupError(t *testing.T) {
 	}
 	if report.ExemptedChecks != 1 || report.Score != 100 {
 		t.Fatalf("expected exempted=1 score=100 after retry, got exempted=%d score=%d", report.ExemptedChecks, report.Score)
+	}
+}
+
+func TestComplianceScheduler_QueueWaitDoesNotTriggerRepoTimeout(t *testing.T) {
+	db := setupIsolatedTestDB(t, "comp_sched_queue_no_timeout")
+	store := repositories.NewStore(db)
+	ctx := context.Background()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":101,"visibility":"private","security":"confidential","statistics":{"storage_size":10}}`))
+	}))
+	defer server.Close()
+
+	mg := models.ManagedGroup{ID: 1, Name: "grp", Path: "grp", FullPath: "grp"}
+	db.Create(&mg)
+	db.Create(&models.ManagedRepository{ID: 101, ManagedGroupID: 1, Name: "queue-repo", SSHURL: "s", IsActive: true})
+
+	rules := DefaultComplianceRules()
+	for i := range rules {
+		rules[i].Enabled = rules[i].CheckKey == "private_repo_required"
+	}
+	rulesJSON, _ := json.Marshal(rules)
+	db.Create(&models.ComplianceBaseline{Name: "b", IsDefault: true, Rules: rulesJSON, GroupIDs: datatypes.JSON(`[]`)})
+
+	cfg := &models.Config{}
+	cfg.CodeHub.BaseURL = server.URL
+	// 每 100ms 产生 1 个令牌，Burst=1
+	lim := utils.NewRateLimiter(utils.RateLimiterOptions{
+		PerMinute:   600,
+		MinuteBurst: 1,
+	})
+	chClient := codehub.NewHTTPClient(cfg.CodeHub, server.Client())
+	chClient.SetRateLimiter(lim)
+	// 先消耗初始突发令牌，迫使后续仓库请求排队 ~100ms
+	if err := lim.Wait(ctx); err != nil {
+		t.Fatalf("warmup Wait failed: %v", err)
+	}
+
+	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	// 单仓纯执行超时仅 60ms < 排队等待 100ms
+	sched := NewComplianceScheduler(store.Compliance, store.ManagedRepos, compSvc, &spyBranchAuditor{}, cfg).
+		WithTiming(60*time.Millisecond, 5*time.Millisecond, 0)
+	sched.SetRateLimiter(lim)
+	t.Cleanup(func() {
+		sched.Stop()
+		sched.Wait()
+	})
+
+	repo := models.ManagedRepository{ID: 101, ManagedGroupID: 1, Name: "queue-repo", SSHURL: "s", IsActive: true}
+	if err := sched.auditSingleRepoWithRetry(ctx, &repo); err != nil {
+		t.Fatalf("expected auditSingleRepoWithRetry to succeed despite queue wait > exec budget, got %v", err)
+	}
+	report, err := store.Compliance.FindLatestReportByRepoID(ctx, 101)
+	if err != nil {
+		t.Fatalf("FindLatestReportByRepoID failed: %v", err)
+	}
+	if report.PassedChecks != 1 || report.UnknownChecks != 0 {
+		t.Fatalf("expected passed=1 unknown=0, got passed=%d unknown=%d", report.PassedChecks, report.UnknownChecks)
+	}
+}
+
+func TestComplianceScheduler_SlowRemoteTriggersExecBudgetTimeout(t *testing.T) {
+	db := setupIsolatedTestDB(t, "comp_sched_slow_exec_timeout")
+	store := repositories.NewStore(db)
+	ctx := context.Background()
+
+	var detailCalls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/projects/101" {
+			if atomic.AddInt32(&detailCalls, 1) == 1 {
+				select {
+				case <-r.Context().Done():
+					w.WriteHeader(http.StatusRequestTimeout)
+					return
+				case <-time.After(300 * time.Millisecond):
+				}
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"id":101,"visibility":"private","security":"confidential","statistics":{"storage_size":10}}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer server.Close()
+
+	mg := models.ManagedGroup{ID: 1, Name: "grp", Path: "grp", FullPath: "grp"}
+	db.Create(&mg)
+	db.Create(&models.ManagedRepository{ID: 101, ManagedGroupID: 1, Name: "slow-exec-repo", SSHURL: "s", IsActive: true})
+
+	rules := DefaultComplianceRules()
+	for i := range rules {
+		rules[i].Enabled = rules[i].CheckKey == "private_repo_required"
+	}
+	rulesJSON, _ := json.Marshal(rules)
+	db.Create(&models.ComplianceBaseline{Name: "b", IsDefault: true, Rules: rulesJSON, GroupIDs: datatypes.JSON(`[]`)})
+
+	cfg := &models.Config{}
+	cfg.CodeHub.BaseURL = server.URL
+	chClient := codehub.NewHTTPClient(cfg.CodeHub, server.Client())
+	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	// 第 1 次 300ms 触发 60ms 执行预算超时并重试，第 2 次快速成功
+	sched := NewComplianceScheduler(store.Compliance, store.ManagedRepos, compSvc, &spyBranchAuditor{}, cfg).
+		WithTiming(60*time.Millisecond, 5*time.Millisecond, 1)
+	t.Cleanup(func() {
+		sched.Stop()
+		sched.Wait()
+	})
+
+	repo := models.ManagedRepository{ID: 101, ManagedGroupID: 1, Name: "slow-exec-repo", SSHURL: "s", IsActive: true}
+	if err := sched.auditSingleRepoWithRetry(ctx, &repo); err != nil {
+		t.Fatalf("expected retry to succeed after slow remote timeout, got %v", err)
+	}
+	if got := atomic.LoadInt32(&detailCalls); got != 2 {
+		t.Fatalf("expected 2 detail calls (1 timeout + 1 retry), got %d", got)
+	}
+	report, err := store.Compliance.FindLatestReportByRepoID(ctx, 101)
+	if err != nil {
+		t.Fatalf("FindLatestReportByRepoID failed: %v", err)
+	}
+	if report.PassedChecks != 1 || report.UnknownChecks != 0 {
+		t.Fatalf("expected passed=1 unknown=0 after retry, got passed=%d unknown=%d", report.PassedChecks, report.UnknownChecks)
 	}
 }
