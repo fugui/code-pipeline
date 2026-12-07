@@ -3,7 +3,9 @@ package services
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
+	"time"
 
 	"code-pipeline/models"
 	"code-pipeline/repositories"
@@ -107,17 +109,19 @@ func (m *mockCodeRepoForSync) UpdateCheckerTask(_ context.Context, _ uint, _, _ 
 
 type mockPipelineClient struct {
 	pipeline.Client
-	mrBindings       []models.MRBinding
-	remoteSchemes    []models.RemoteExecutionScheme
-	remotePlans      []models.RemoteExecutionPlan
-	fetchErr         error
-	createRemoteID   string
-	deleteRemoteErr  error
-	createBindingID  string
-	createPlanID     string
-	deletedSchemes   []models.ExecutionScheme
-	updatedSchemes   []models.ExecutionScheme
-	updatedMRBinding int
+	mrBindings        []models.MRBinding
+	remoteSchemes     []models.RemoteExecutionScheme
+	remotePlans       []models.RemoteExecutionPlan
+	fetchErr          error
+	createRemoteID    string
+	deleteRemoteErr   error
+	createBindingID   string
+	createPlanID      string
+	deletedSchemes    []models.ExecutionScheme
+	updatedSchemes    []models.ExecutionScheme
+	updatedMRBinding  int
+	updateMRBindingFn func(ctx context.Context) error
+	createBindingFn   func(ctx context.Context) (string, error)
 }
 
 func (m *mockPipelineClient) ResolveOperatorIdentifier(_ context.Context) string { return "tester" }
@@ -142,11 +146,17 @@ func (m *mockPipelineClient) QueryCheckerTaskInfo(_ context.Context, _ string, _
 func (m *mockPipelineClient) GetCheckerTaskName(_ context.Context, searchName, _ string, _ map[string]string) (string, error) {
 	return searchName, nil
 }
-func (m *mockPipelineClient) CreateMRBindingStep(_ context.Context, _ string, _ *models.ExecutionScheme, _, _ string, _ map[string]string) (string, error) {
+func (m *mockPipelineClient) CreateMRBindingStep(ctx context.Context, _ string, _ *models.ExecutionScheme, _, _ string, _ map[string]string) (string, error) {
+	if m.createBindingFn != nil {
+		return m.createBindingFn(ctx)
+	}
 	return m.createBindingID, nil
 }
-func (m *mockPipelineClient) SyncUpdateMRBindingRemote(_ context.Context, _ *models.ExecutionScheme, _ string, _ map[string]string) error {
+func (m *mockPipelineClient) SyncUpdateMRBindingRemote(ctx context.Context, _ *models.ExecutionScheme, _ string, _ map[string]string) error {
 	m.updatedMRBinding++
+	if m.updateMRBindingFn != nil {
+		return m.updateMRBindingFn(ctx)
+	}
 	return nil
 }
 func (m *mockPipelineClient) SyncDeleteMRBindingRemote(_ context.Context, _ *models.ExecutionScheme, _ map[string]string) error {
@@ -324,4 +334,82 @@ func TestPipelineSyncService_ConfirmSyncAndSingleItem(t *testing.T) {
 	if !errors.Is(err, utils.ErrSSOExpired) {
 		t.Fatalf("expected ErrSSOExpired to be preserved in error chain, got %v", err)
 	}
+}
+
+type ctxCheckingPipelineRepo struct {
+	*mockPipelineRepoForSync
+	lastUpdateCtxErr error
+}
+
+func (r *ctxCheckingPipelineRepo) UpdateSchemeFields(ctx context.Context, id uint, updates map[string]interface{}) error {
+	r.lastUpdateCtxErr = ctx.Err()
+	if r.lastUpdateCtxErr != nil {
+		return r.lastUpdateCtxErr
+	}
+	return r.mockPipelineRepoForSync.UpdateSchemeFields(ctx, id, updates)
+}
+
+func TestPipelineSyncService_PushToRemoteTimeoutAndDBPersistIsolation(t *testing.T) {
+	t.Run("remote timeout maps to 504 ServiceError", func(t *testing.T) {
+		pRepo := &mockPipelineRepoForSync{
+			pipeline: &models.Pipeline{ID: 1, PipelineID: "pipe-1", Name: "P1"},
+			localSchemes: []models.ExecutionScheme{
+				{ID: 10, LocalPipelineID: 1, Name: "s1", ExecutionSchemeID: "ext-1", Branch: "master", MRTrigger: true, MRBindingID: "mr-1"},
+			},
+		}
+		pClient := &mockPipelineClient{
+			updateMRBindingFn: func(_ context.Context) error {
+				return context.DeadlineExceeded
+			},
+		}
+		svc := NewPipelineSyncService(pRepo, &mockCodeRepoForSync{}, nil, pClient)
+		_, err := svc.SyncSingleItem(context.Background(), SyncSingleItemRequest{
+			PipelineID:     1,
+			Direction:      "push_to_remote",
+			Category:       "mr_binding",
+			LocalID:        10,
+			RemoteSchemeID: "ext-1",
+		}, nil)
+		se, ok := AsServiceError(err)
+		if !ok || se.StatusCode != http.StatusGatewayTimeout {
+			t.Fatalf("expected 504 ServiceError on remote timeout, got err=%v", err)
+		}
+	})
+
+	t.Run("DB write-back uses independent ctx when outer ctx expires after remote success", func(t *testing.T) {
+		baseRepo := &mockPipelineRepoForSync{
+			pipeline: &models.Pipeline{ID: 1, PipelineID: "pipe-1", Name: "P1"},
+			localSchemes: []models.ExecutionScheme{
+				{ID: 10, LocalPipelineID: 1, Name: "s1", ExecutionSchemeID: "ext-1", Branch: "master", MRTrigger: true},
+			},
+		}
+		pRepo := &ctxCheckingPipelineRepo{mockPipelineRepoForSync: baseRepo}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		pClient := &mockPipelineClient{
+			createBindingFn: func(_ context.Context) (string, error) {
+				// 模拟远端请求已成功，同时外层 ctx 紧接着过期/取消
+				cancel()
+				return "mr-created-after-cancel", nil
+			},
+		}
+		svc := NewPipelineSyncService(pRepo, &mockCodeRepoForSync{}, nil, pClient)
+		msg, err := svc.SyncSingleItem(ctx, SyncSingleItemRequest{
+			PipelineID:     1,
+			Direction:      "push_to_remote",
+			Category:       "mr_binding",
+			LocalID:        10,
+			RemoteSchemeID: "ext-1",
+		}, nil)
+		if err != nil || msg == "" {
+			t.Fatalf("expected SyncSingleItem to succeed, got msg=%q err=%v", msg, err)
+		}
+		if pRepo.lastUpdateCtxErr != nil {
+			t.Fatalf("expected independent DB ctx without cancel, got err=%v", pRepo.lastUpdateCtxErr)
+		}
+		if baseRepo.updatedFields[10]["mr_binding_id"] != "mr-created-after-cancel" {
+			t.Fatalf("expected mr_binding_id persisted despite outer cancel, got %+v", baseRepo.updatedFields[10])
+		}
+		_ = time.Second
+	})
 }

@@ -6,6 +6,7 @@ server:
   worker_count: 4                # 并发执行流水线的 Worker 协程数量
   sandbox_dir: "./workspace"     # 流水线代码克隆与执行命令的本地沙箱目录
   execution_log_dir: "./logs"    # 第三方上报构建与代码检查日志落盘根目录
+  auto_migrate: true             # 是否启动时自动执行 GORM AutoMigrate（生产建议设 false，发布窗口执行 ./code-pipeline -migrate）
 
 database:
   driver: "postgres"
@@ -45,6 +46,7 @@ auth:
 
 pipeline_system:
   enable_apig_auth: false                   # 双轨开关：true 启用 APIG 统一账号 Token 认证，false 为老透传方案
+  http_timeout: 60s                         # 三方流水线 / APIG HTTP 客户端单次请求超时时间（默认 60s）
   apig:
     token_url: "http://192.168.56.18:9080/api/v1/apig/auth/token"
     token_account: "pipeline_system_admin"

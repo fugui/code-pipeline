@@ -2,6 +2,7 @@ package database
 
 import (
 	"code-common/backend/gormdb"
+	"fmt"
 	"log"
 	"time"
 
@@ -39,25 +40,48 @@ func OwnModels() []interface{} {
 	}
 }
 
-func InitDB() {
-	var err error
-
-	DB, err = gormdb.Connect(models.AppConfig.Database, gormdb.Options{
+// ConnectDB 建立数据库连接并赋值全局 DB 实例（不自动执行 Schema 迁移）
+func ConnectDB() (*gorm.DB, error) {
+	db, err := gormdb.Connect(models.AppConfig.Database, gormdb.Options{
 		ServiceName:   "Pipeline-DB",
 		SlowThreshold: 200 * time.Millisecond,
 	})
 	if err != nil {
-		log.Fatalf("[Database] Failed to connect database: %v", err)
+		return nil, err
 	}
+	DB = db
+	return db, nil
+}
 
-	log.Println("[Database] AutoMigrating database schema...")
-	err = DB.AutoMigrate(OwnModels()...)
-	if err != nil {
-		log.Fatalf("[Database] Migration failed: %v", err)
+// MigrateDB 显式执行自有业务模型 Schema 迁移与默认数据初始化
+func MigrateDB(db *gorm.DB) error {
+	if db == nil {
+		return fmt.Errorf("database handle is nil")
+	}
+	log.Println("[Database] Migrating database schema...")
+	if err := db.AutoMigrate(OwnModels()...); err != nil {
+		return err
 	}
 
 	// 自动迁移并初始化默认流水线组
-	migratePipelineGroups(DB)
+	migratePipelineGroups(db)
+	return nil
+}
+
+func InitDB() {
+	db, err := ConnectDB()
+	if err != nil {
+		log.Fatalf("[Database] Failed to connect database: %v", err)
+	}
+
+	if !models.AppConfig.Server.ShouldAutoMigrate() {
+		log.Println("[Database] server.auto_migrate=false，跳过启动期自动迁移（请通过 -migrate 显式执行）")
+		return
+	}
+
+	if err := MigrateDB(db); err != nil {
+		log.Fatalf("[Database] Migration failed: %v", err)
+	}
 }
 
 // migratePipelineGroups 统一初始化所有 status 为空或为未设置状态的流水线为 active

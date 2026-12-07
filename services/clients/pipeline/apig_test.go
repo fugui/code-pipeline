@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"code-pipeline/models"
 )
@@ -160,6 +162,117 @@ func TestAPIG_CreateAndUpdateCheckerTask(t *testing.T) {
 		}
 		if _, ok := gotBody["ruleSets"]; !ok {
 			t.Fatalf("expected ruleSets in payload: %v", gotBody)
+		}
+	})
+}
+
+func TestSyncUpdateMRBindingRemoteAPIG_RetryOnceOnTimeoutAndNoRetryOnCancel(t *testing.T) {
+	t.Parallel()
+
+	t.Run("retries once on HTTP client timeout and succeeds", func(t *testing.T) {
+		t.Parallel()
+		var putCalls int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.Contains(r.URL.Path, "mr-bindings-list"):
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"status":"success","result":[{"id":"bind-1","schemeId":"ext-1"}]}`))
+			case strings.Contains(r.URL.Path, "auth-check"):
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"status":"success","count":1,"entities":[{"id":"cred-1"}]}`))
+			case r.Method == http.MethodPut:
+				if atomic.AddInt32(&putCalls, 1) == 1 {
+					time.Sleep(180 * time.Millisecond)
+				}
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"status":"success"}`))
+			default:
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"status":"success"}`))
+			}
+		}))
+		defer server.Close()
+
+		httpClient := &http.Client{Timeout: 80 * time.Millisecond}
+		cfg := models.PipelineSystemConfig{
+			EnableAPIGAuth:      true,
+			GetMRBindingsURL:    server.URL + "/mr-bindings-list",
+			RepoAuthCheckURL:    server.URL + "/auth-check",
+			CreateMRBindingBody: `{"name":"{NAME}","branches":"{BRANCHES}","branch_fuzzy":{BRANCH_FUZZY}}`,
+			APIG: models.APIGConfig{
+				MRBindingURL: server.URL + "/apig/mr-bindings",
+			},
+		}
+		client := NewHTTPClient(cfg, &fakeTokenProvider{headers: map[string]string{"x-auth-token": "tok"}}, nil, httpClient)
+		err := client.SyncUpdateMRBindingRemoteAPIG(context.Background(), "pipe-1", &models.ExecutionScheme{
+			Name:              "s1",
+			ExecutionSchemeID: "ext-1",
+			MRBindingID:       "bind-1",
+			Branch:            "master",
+		}, "https://example.com/org/repo.git", nil)
+		if err != nil {
+			t.Fatalf("expected PUT retry on timeout to succeed, got %v", err)
+		}
+		if got := atomic.LoadInt32(&putCalls); got != 2 {
+			t.Fatalf("expected 2 PUT calls (1 timeout + 1 retry), got %d", got)
+		}
+	})
+
+	t.Run("does not retry when caller context is canceled", func(t *testing.T) {
+		t.Parallel()
+		var putCalls int32
+		started := make(chan struct{})
+		releaseCh := make(chan struct{})
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.Contains(r.URL.Path, "mr-bindings-list"):
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"status":"success","result":[{"id":"bind-1","schemeId":"ext-1"}]}`))
+			case strings.Contains(r.URL.Path, "auth-check"):
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"status":"success","count":1,"entities":[{"id":"cred-1"}]}`))
+			case r.Method == http.MethodPut:
+				atomic.AddInt32(&putCalls, 1)
+				close(started)
+				select {
+				case <-r.Context().Done():
+					w.WriteHeader(http.StatusRequestTimeout)
+				case <-releaseCh:
+					w.WriteHeader(http.StatusRequestTimeout)
+				}
+			}
+		}))
+		defer func() {
+			close(releaseCh)
+			server.Close()
+		}()
+
+		cfg := models.PipelineSystemConfig{
+			EnableAPIGAuth:      true,
+			GetMRBindingsURL:    server.URL + "/mr-bindings-list",
+			RepoAuthCheckURL:    server.URL + "/auth-check",
+			CreateMRBindingBody: `{"name":"{NAME}","branches":"{BRANCHES}","branch_fuzzy":{BRANCH_FUZZY}}`,
+			APIG: models.APIGConfig{
+				MRBindingURL: server.URL + "/apig/mr-bindings",
+			},
+		}
+		client := NewHTTPClient(cfg, &fakeTokenProvider{headers: map[string]string{"x-auth-token": "tok"}}, nil, server.Client())
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			<-started
+			cancel()
+		}()
+		err := client.SyncUpdateMRBindingRemoteAPIG(ctx, "pipe-1", &models.ExecutionScheme{
+			Name:              "s1",
+			ExecutionSchemeID: "ext-1",
+			MRBindingID:       "bind-1",
+			Branch:            "master",
+		}, "https://example.com/org/repo.git", nil)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+		if got := atomic.LoadInt32(&putCalls); got != 1 {
+			t.Fatalf("expected no retry on canceled context (1 PUT call), got %d", got)
 		}
 	})
 }

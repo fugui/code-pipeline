@@ -76,9 +76,13 @@ func NewContainer(db *gorm.DB, cfg *models.Config, opts *ContainerOptions) *Cont
 	if httpClient == nil {
 		httpClient = utils.NewInsecureHTTPClient(60 * time.Second)
 	}
+	pipelineHTTPClient := o.HTTPClient
+	if pipelineHTTPClient == nil {
+		pipelineHTTPClient = utils.NewInsecureHTTPClient(cfg.PipelineSystem.EffectiveHTTPTimeout())
+	}
 
 	store := repositories.NewStore(db)
-	tokenMgr := NewTokenManager(cfg.PipelineSystem.APIG, httpClient)
+	tokenMgr := NewTokenManager(cfg.PipelineSystem.APIG, pipelineHTTPClient)
 
 	codehubLimiter := utils.NewRateLimiter(utils.RateLimiterOptions{
 		PerMinute: cfg.CodeHub.RateLimitPerMinute,
@@ -92,7 +96,7 @@ func NewContainer(db *gorm.DB, cfg *models.Config, opts *ContainerOptions) *Cont
 		if db != nil {
 			pStore = NewGormPipelineStore(db)
 		}
-		pc := pipeline.NewHTTPClient(cfg.PipelineSystem, tokenMgr, pStore, httpClient)
+		pc := pipeline.NewHTTPClient(cfg.PipelineSystem, tokenMgr, pStore, pipelineHTTPClient)
 		pipelineClient = pc
 	}
 

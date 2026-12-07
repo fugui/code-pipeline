@@ -1,8 +1,10 @@
 package handlers
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"time"
 
 	commonAudit "code-common/backend/audit"
 	"code-pipeline/models"
@@ -103,7 +105,20 @@ func (h *Handlers) SyncSingleExecutionSchemeItem(c *gin.Context) {
 		return
 	}
 
-	msg, err := h.svc.PipelineSync.SyncSingleItem(c.Request.Context(), req, prepareRequestHeaders(c))
+	syncCtx := c.Request.Context()
+	if req.Direction == "push_to_remote" {
+		pushTimeout := 90 * time.Second
+		if h.cfg != nil {
+			if candidate := h.cfg.PipelineSystem.EffectiveHTTPTimeout() + 30*time.Second; candidate > pushTimeout {
+				pushTimeout = candidate
+			}
+		}
+		var cancel context.CancelFunc
+		syncCtx, cancel = context.WithTimeout(context.WithoutCancel(c.Request.Context()), pushTimeout)
+		defer cancel()
+	}
+
+	msg, err := h.svc.PipelineSync.SyncSingleItem(syncCtx, req, prepareRequestHeaders(c))
 	if err != nil {
 		respondServiceError(c, err)
 		return

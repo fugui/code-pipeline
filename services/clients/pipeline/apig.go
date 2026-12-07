@@ -3,14 +3,28 @@ package pipeline
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	"code-pipeline/models"
 	"code-pipeline/utils"
 )
+
+func isAPIGTimeoutErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
 
 func (c *HTTPClient) getAPIGHeaders(ctx context.Context) (map[string]string, error) {
 	if c.tokenProvider == nil {
@@ -208,13 +222,28 @@ func (c *HTTPClient) SyncUpdateMRBindingRemoteAPIG(ctx context.Context, pipeline
 		}
 	}
 
-	_, err = c.sendRequest(ctx, "PUT", apiURLStr, bodyPayload, utils.HTTPOptions{
-		Headers: headers,
-		QueryParams: map[string]string{
-			"isSingle": "true",
-		},
-	}, []int{http.StatusOK, http.StatusAccepted}, "APIGUpdateMRBinding")
-	if err != nil {
+	const maxAttempts = 2
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		_, err = c.sendRequest(ctx, "PUT", apiURLStr, bodyPayload, utils.HTTPOptions{
+			Headers: headers,
+			QueryParams: map[string]string{
+				"isSingle": "true",
+			},
+		}, []int{http.StatusOK, http.StatusAccepted}, "APIGUpdateMRBinding")
+		if err == nil {
+			break
+		}
+		if attempt < maxAttempts && ctx.Err() == nil && isAPIGTimeoutErr(err) {
+			log.Printf("[APIG] Update MR Binding timed out on attempt %d/%d, retrying once after backoff: %v", attempt, maxAttempts, err)
+			timer := time.NewTimer(500 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return fmt.Errorf("failed to update remote MR binding via APIG: %w", ctx.Err())
+			case <-timer.C:
+				continue
+			}
+		}
 		log.Printf("[APIG] Update MR Binding failed: %v", err)
 		return fmt.Errorf("failed to update remote MR binding via APIG: %w", err)
 	}

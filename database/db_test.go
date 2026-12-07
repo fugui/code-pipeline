@@ -641,3 +641,39 @@ func TestLoadConfig_CodeHubOAuthValidationAndEffective(t *testing.T) {
 		}
 	})
 }
+
+func TestServerConfig_ShouldAutoMigrateAndPipelineHTTPTimeout(t *testing.T) {
+	var nilCfg models.ServerConfig
+	if !nilCfg.ShouldAutoMigrate() {
+		t.Fatalf("expected nil AutoMigrate to default to true")
+	}
+	f := false
+	falseCfg := models.ServerConfig{AutoMigrate: &f}
+	if falseCfg.ShouldAutoMigrate() {
+		t.Fatalf("expected AutoMigrate=false to return false")
+	}
+	tr := true
+	trueCfg := models.ServerConfig{AutoMigrate: &tr}
+	if !trueCfg.ShouldAutoMigrate() {
+		t.Fatalf("expected AutoMigrate=true to return true")
+	}
+
+	var pCfg models.PipelineSystemConfig
+	if got := pCfg.EffectiveHTTPTimeout(); got != models.DefaultPipelineSystemHTTPTimeout {
+		t.Fatalf("expected default pipeline http timeout %s, got %s", models.DefaultPipelineSystemHTTPTimeout, got)
+	}
+	pCfg.HTTPTimeout = 90 * time.Second
+	if got := pCfg.EffectiveHTTPTimeout(); got != 90*time.Second {
+		t.Fatalf("expected custom pipeline http timeout 90s, got %s", got)
+	}
+}
+
+func TestMigrateDB_Idempotent(t *testing.T) {
+	db := testdb.SetupIsolatedDB(t, "migrate_idempotent")
+	if err := MigrateDB(db); err != nil {
+		t.Fatalf("first MigrateDB failed: %v", err)
+	}
+	if err := MigrateDB(db); err != nil {
+		t.Fatalf("second MigrateDB failed: %v", err)
+	}
+}

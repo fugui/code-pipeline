@@ -24,6 +24,7 @@ var frontendFS embed.FS
 
 func main() {
 	showVersion := flag.Bool("version", false, "显示版本信息并退出")
+	runMigrate := flag.Bool("migrate", false, "显式执行数据库 Schema 迁移并退出")
 	flag.Parse()
 
 	if *showVersion {
@@ -31,12 +32,24 @@ func main() {
 		os.Exit(0)
 	}
 
-	commonVersion.LogStartup("Code-Pipeline", "启动微前端业务子服务")
-
 	// 1. 加载配置文件
 	if err := models.LoadConfig("config.yaml"); err != nil {
 		log.Fatalf("[Server] Failed to load config.yaml: %v", err)
 	}
+
+	if *runMigrate {
+		db, err := database.ConnectDB()
+		if err != nil {
+			log.Fatalf("[Database] Failed to connect database: %v", err)
+		}
+		if err := database.MigrateDB(db); err != nil {
+			log.Fatalf("[Database] Migration failed: %v", err)
+		}
+		log.Println("[Database] Schema migration completed successfully.")
+		os.Exit(0)
+	}
+
+	commonVersion.LogStartup("Code-Pipeline", "启动微前端业务子服务")
 
 	// 2. 初始化数据库
 	database.InitDB()

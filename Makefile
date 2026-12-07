@@ -13,13 +13,24 @@ COMMON_SRCS     := $(shell find $(COMMON_DIR) -type f 2>/dev/null)
 FRONTEND_SRCS   := $(shell find $(FRONTEND_DIR) -type f -not -path "*/node_modules/*" -not -path "*/dist/*" 2>/dev/null) $(COMMON_SRCS)
 BACKEND_SRCS    := $(shell find . -type f \( -name "*.go" -o -name "go.mod" -o -name "go.sum" \) -not -path "*/$(FRONTEND_DIR)/*" -not -path "*/.git/*")
 
-.PHONY: all install build frontend backend dev clean lint preview run test gitlab-proxy
+.PHONY: all install build release check-clean-git frontend backend dev clean lint preview run test gitlab-proxy
 
 # 默认运行目标
 all: build
 
+# 校验 Git 工作区干净（用于 CI / 生产发布构建，禁止产出 -dirty 二进制）
+check-clean-git:
+	@if [ -n "$(GIT_DIRTY)" ]; then \
+		echo "ERROR: Git working tree is dirty ($(COMMIT)); commit or stash changes before release build." >&2; \
+		git status --short >&2; \
+		exit 1; \
+	fi
+
 # 完整打包构建
 build: $(BINARY)
+
+# 生产发布构建（强制要求干净 Git 工作区）
+release: check-clean-git build
 
 # 依赖安装 (node_modules)
 install: $(NODE_MODULES)
@@ -41,6 +52,9 @@ $(DIST_DIR): $(NODE_MODULES) $(FRONTEND_SRCS)
 backend: $(BINARY)
 
 $(BINARY): $(BACKEND_SRCS) $(DIST_DIR)
+	@if [ -n "$(GIT_DIRTY)" ]; then \
+		echo "WARNING: building dirty development binary ($(VERSION)); use 'make release' for clean production builds."; \
+	fi
 	@echo "Building Go backend..."
 	go build -ldflags "$(VERSION_LDFLAGS)" -o $(BINARY)
 

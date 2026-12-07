@@ -6,13 +6,35 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
+	"time"
 
 	"code-pipeline/models"
 	"code-pipeline/repositories"
 	"code-pipeline/services/clients/pipeline"
 	"code-pipeline/utils"
 )
+
+const defaultPipelineSyncDBTimeout = 10 * time.Second
+
+func isRemoteTimeoutError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+func wrapRemoteSyncError(msg string, err error) error {
+	if isRemoteTimeoutError(err) {
+		return WrapServiceError(http.StatusGatewayTimeout, msg, err)
+	}
+	return WrapServiceError(http.StatusBadGateway, msg, err)
+}
 
 // DiffItemChange 单条属性差异明细
 type DiffItemChange struct {
@@ -594,7 +616,7 @@ func (s *PipelineSyncService) syncSinglePullToLocal(ctx context.Context, req Syn
 func (s *PipelineSyncService) syncSinglePushToRemote(ctx context.Context, p *models.Pipeline, req SyncSingleItemRequest, headers map[string]string) (string, error) {
 	if req.Action == "delete_remote" {
 		if err := s.pipelineClient.SyncDeleteExecutionSchemeRemote(ctx, req.SchemeData, headers); err != nil {
-			return "", WrapServiceError(http.StatusBadGateway, fmt.Sprintf("清理三方远程方案失败: %v", err), err)
+			return "", wrapRemoteSyncError(fmt.Sprintf("清理三方远程方案失败: %v", err), err)
 		}
 		return "已成功在三方系统中物理下架该方案", nil
 	}
@@ -609,11 +631,12 @@ func (s *PipelineSyncService) syncSinglePushToRemote(ctx context.Context, p *mod
 
 		newExtID, err := s.pipelineClient.SyncCreateExecutionSchemeRemote(ctx, p.PipelineID, &localScheme, headers)
 		if err != nil {
-			return "", WrapServiceError(http.StatusBadGateway, fmt.Sprintf("在三方系统中创建方案失败: %v", err), err)
+			return "", wrapRemoteSyncError(fmt.Sprintf("在三方系统中创建方案失败: %v", err), err)
 		}
 
 		if req.LocalID != 0 {
-			if updErr := s.pipelineRepo.UpdateSchemeFields(ctx, req.LocalID, map[string]interface{}{
+			dbCtx, dbCancel := context.WithTimeout(context.WithoutCancel(ctx), defaultPipelineSyncDBTimeout)
+			updErr := s.pipelineRepo.UpdateSchemeFields(dbCtx, req.LocalID, map[string]interface{}{
 				"execution_scheme_id":    newExtID,
 				"execution_scheme_name":  localScheme.Name,
 				"mr_binding_id":          localScheme.MRBindingID,
@@ -622,7 +645,9 @@ func (s *PipelineSyncService) syncSinglePushToRemote(ctx context.Context, p *mod
 				"execution_plan_name":    localScheme.ExecutionPlanName,
 				"code_checker_task_id":   localScheme.CodeCheckerTaskID,
 				"code_checker_task_name": localScheme.CodeCheckerTaskName,
-			}); updErr != nil {
+			})
+			dbCancel()
+			if updErr != nil {
 				log.Printf("[SyncSingleItem] Warning: failed writing back remote IDs for scheme %d: %v", req.LocalID, updErr)
 			}
 		}
@@ -662,21 +687,24 @@ func (s *PipelineSyncService) syncSinglePushToRemote(ctx context.Context, p *mod
 			if schemeTarget.MRBindingID == "" {
 				newBindingID, err := s.pipelineClient.CreateMRBindingStep(ctx, p.PipelineID, &schemeTarget, schemeTarget.ExecutionSchemeID, repoURL, headers)
 				if err != nil {
-					return "", WrapServiceError(http.StatusBadGateway, fmt.Sprintf("在三方创建 MR 绑定失败: %v", err), err)
+					return "", wrapRemoteSyncError(fmt.Sprintf("在三方创建 MR 绑定失败: %v", err), err)
 				}
 				schemeTarget.MRBindingID = newBindingID
 				if req.LocalID != 0 {
-					if updErr := s.pipelineRepo.UpdateSchemeFields(ctx, req.LocalID, map[string]interface{}{
+					dbCtx, dbCancel := context.WithTimeout(context.WithoutCancel(ctx), defaultPipelineSyncDBTimeout)
+					updErr := s.pipelineRepo.UpdateSchemeFields(dbCtx, req.LocalID, map[string]interface{}{
 						"mr_trigger":      true,
 						"mr_binding_id":   newBindingID,
 						"mr_binding_name": schemeTarget.Name,
-					}); updErr != nil {
+					})
+					dbCancel()
+					if updErr != nil {
 						log.Printf("[SyncSingleItem] Warning: failed updating MR binding fields for scheme %d: %v", req.LocalID, updErr)
 					}
 				}
 			} else {
 				if err := s.pipelineClient.SyncUpdateMRBindingRemote(ctx, &schemeTarget, repoURL, headers); err != nil {
-					return "", WrapServiceError(http.StatusBadGateway, fmt.Sprintf("更新三方 MR 绑定失败: %v", err), err)
+					return "", wrapRemoteSyncError(fmt.Sprintf("更新三方 MR 绑定失败: %v", err), err)
 				}
 			}
 		} else if schemeTarget.MRBindingID != "" {
@@ -685,14 +713,17 @@ func (s *PipelineSyncService) syncSinglePushToRemote(ctx context.Context, p *mod
 				MRBindingID:     schemeTarget.MRBindingID,
 			}
 			if err := s.pipelineClient.SyncDeleteExecutionSchemeRemote(ctx, dummyScheme, headers); err != nil {
-				return "", WrapServiceError(http.StatusBadGateway, fmt.Sprintf("解绑三方 MR 触发失败: %v", err), err)
+				return "", wrapRemoteSyncError(fmt.Sprintf("解绑三方 MR 触发失败: %v", err), err)
 			}
 			if req.LocalID != 0 {
-				if updErr := s.pipelineRepo.UpdateSchemeFields(ctx, req.LocalID, map[string]interface{}{
+				dbCtx, dbCancel := context.WithTimeout(context.WithoutCancel(ctx), defaultPipelineSyncDBTimeout)
+				updErr := s.pipelineRepo.UpdateSchemeFields(dbCtx, req.LocalID, map[string]interface{}{
 					"mr_trigger":      false,
 					"mr_binding_id":   "",
 					"mr_binding_name": "",
-				}); updErr != nil {
+				})
+				dbCancel()
+				if updErr != nil {
 					log.Printf("[SyncSingleItem] Warning: failed clearing MR binding fields for scheme %d: %v", req.LocalID, updErr)
 				}
 			}
@@ -703,15 +734,18 @@ func (s *PipelineSyncService) syncSinglePushToRemote(ctx context.Context, p *mod
 		if schemeTarget.DailyBuild {
 			newPlanID, err := s.pipelineClient.CreateExecutionPlanStep(ctx, p.PipelineID, &schemeTarget, schemeTarget.ExecutionSchemeID, headers)
 			if err != nil {
-				return "", WrapServiceError(http.StatusBadGateway, fmt.Sprintf("在三方创建执行计划失败: %v", err), err)
+				return "", wrapRemoteSyncError(fmt.Sprintf("在三方创建执行计划失败: %v", err), err)
 			}
 			schemeTarget.ExecutionPlanID = newPlanID
 			if req.LocalID != 0 {
-				if updErr := s.pipelineRepo.UpdateSchemeFields(ctx, req.LocalID, map[string]interface{}{
+				dbCtx, dbCancel := context.WithTimeout(context.WithoutCancel(ctx), defaultPipelineSyncDBTimeout)
+				updErr := s.pipelineRepo.UpdateSchemeFields(dbCtx, req.LocalID, map[string]interface{}{
 					"daily_build":         true,
 					"execution_plan_id":   newPlanID,
 					"execution_plan_name": schemeTarget.Name,
-				}); updErr != nil {
+				})
+				dbCancel()
+				if updErr != nil {
 					log.Printf("[SyncSingleItem] Warning: failed updating execution plan fields for scheme %d: %v", req.LocalID, updErr)
 				}
 			}
@@ -720,14 +754,17 @@ func (s *PipelineSyncService) syncSinglePushToRemote(ctx context.Context, p *mod
 				ExecutionPlanID: schemeTarget.ExecutionPlanID,
 			}
 			if err := s.pipelineClient.SyncDeleteExecutionSchemeRemote(ctx, dummyScheme, headers); err != nil {
-				return "", WrapServiceError(http.StatusBadGateway, fmt.Sprintf("删除三方每日构建计划失败: %v", err), err)
+				return "", wrapRemoteSyncError(fmt.Sprintf("删除三方每日构建计划失败: %v", err), err)
 			}
 			if req.LocalID != 0 {
-				if updErr := s.pipelineRepo.UpdateSchemeFields(ctx, req.LocalID, map[string]interface{}{
+				dbCtx, dbCancel := context.WithTimeout(context.WithoutCancel(ctx), defaultPipelineSyncDBTimeout)
+				updErr := s.pipelineRepo.UpdateSchemeFields(dbCtx, req.LocalID, map[string]interface{}{
 					"daily_build":         false,
 					"execution_plan_id":   "",
 					"execution_plan_name": "",
-				}); updErr != nil {
+				})
+				dbCancel()
+				if updErr != nil {
 					log.Printf("[SyncSingleItem] Warning: failed clearing execution plan fields for scheme %d: %v", req.LocalID, updErr)
 				}
 			}
@@ -736,7 +773,7 @@ func (s *PipelineSyncService) syncSinglePushToRemote(ctx context.Context, p *mod
 
 	default:
 		if err := s.pipelineClient.SyncUpdateExecutionSchemeRemote(ctx, &schemeTarget, repoURL, headers); err != nil {
-			return "", WrapServiceError(http.StatusBadGateway, fmt.Sprintf("推送修改三方方案失败: %v", err), err)
+			return "", wrapRemoteSyncError(fmt.Sprintf("推送修改三方方案失败: %v", err), err)
 		}
 		return "已成功将执行方案配置推送修改至三方系统", nil
 	}

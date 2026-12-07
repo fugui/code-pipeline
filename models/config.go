@@ -43,6 +43,15 @@ type ServerConfig struct {
 	WorkerCount     int           `yaml:"worker_count"`
 	SandboxDir      string        `yaml:"sandbox_dir"`
 	ExecutionLogDir string        `yaml:"execution_log_dir"`
+	AutoMigrate     *bool         `yaml:"auto_migrate"`
+}
+
+// ShouldAutoMigrate 返回是否在服务启动时自动执行 GORM AutoMigrate（未配置时默认 true）
+func (s ServerConfig) ShouldAutoMigrate() bool {
+	if s.AutoMigrate == nil {
+		return true
+	}
+	return *s.AutoMigrate
 }
 
 type AuthConfig struct {
@@ -53,8 +62,12 @@ type AuthConfig struct {
 	OAuth2               commonModels.OAuth2Config `yaml:"oauth2"`
 }
 
+// DefaultPipelineSystemHTTPTimeout 定义三方流水线/APIG 客户端默认 HTTP 超时时间
+const DefaultPipelineSystemHTTPTimeout = 60 * time.Second
+
 type PipelineSystemConfig struct {
 	EnableAPIGAuth            bool              `yaml:"enable_apig_auth"`
+	HTTPTimeout               time.Duration     `yaml:"http_timeout"`
 	APIG                      APIGConfig        `yaml:"apig"`
 	GetPipelineURL            string            `yaml:"get_pipeline_url"`
 	GetExecutionSchemeURL     string            `yaml:"get_execution_scheme_url"`
@@ -83,6 +96,14 @@ type PipelineSystemConfig struct {
 	UpdateRepoSettingsURL     string            `yaml:"update_repo_settings_url"`  // [兼容别名，已迁至 codehub.update_repo_settings_url]
 	UpdateRepoSettingsBody    string            `yaml:"update_repo_settings_body"` // [兼容别名，已迁至 codehub.update_repo_settings_body]
 	MergeGateCallbackURL      string            `yaml:"merge_gate_callback_url"`
+}
+
+// EffectiveHTTPTimeout 返回归一化后的三方流水线 HTTP 客户端超时时间（默认 60s）
+func (p PipelineSystemConfig) EffectiveHTTPTimeout() time.Duration {
+	if p.HTTPTimeout <= 0 {
+		return DefaultPipelineSystemHTTPTimeout
+	}
+	return p.HTTPTimeout
 }
 
 // DefaultCodeHubRateLimitPerMinute 定义 CodeHub 远端接口默认全局调用速率上限（次/分钟）
