@@ -895,8 +895,14 @@ func TestComplianceScheduler_RetriesOnExemptionLookupError(t *testing.T) {
 	repo := models.ManagedRepository{ID: 101, ManagedGroupID: 1, Name: "ex-retry-repo", SSHURL: "s", IsActive: true}
 	db.Create(&repo)
 
-	rules := []models.ComplianceRule{
-		{Dimension: "ownership", CheckKey: "has_owner", Label: "有负责人", Severity: "critical", Enabled: true},
+	rules := DefaultComplianceRules()
+	for i := range rules {
+		if rules[i].CheckKey == "has_owner" {
+			rules[i].Severity = "critical"
+			rules[i].Enabled = true
+		} else {
+			rules[i].Enabled = false
+		}
 	}
 	rulesJSON, _ := json.Marshal(rules)
 	db.Create(&models.ComplianceBaseline{Name: "b", IsDefault: true, Rules: rulesJSON, GroupIDs: datatypes.JSON(`[]`)})
