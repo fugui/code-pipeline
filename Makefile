@@ -13,7 +13,7 @@ COMMON_SRCS     := $(shell find $(COMMON_DIR) -type f 2>/dev/null)
 FRONTEND_SRCS   := $(shell find $(FRONTEND_DIR) -type f -not -path "*/node_modules/*" -not -path "*/dist/*" 2>/dev/null) $(COMMON_SRCS)
 BACKEND_SRCS    := $(shell find . -type f \( -name "*.go" -o -name "go.mod" -o -name "go.sum" \) -not -path "*/$(FRONTEND_DIR)/*" -not -path "*/.git/*")
 
-.PHONY: all install build release check-clean-git frontend backend dev clean lint preview run test gitlab-proxy
+.PHONY: all install build release check-clean-git frontend backend dev clean clean-bin lint preview run test test-db-gc gitlab-proxy
 
 # 默认运行目标
 all: build
@@ -76,7 +76,7 @@ dev: $(NODE_MODULES)
 # 执行代码风格与语法检查
 lint: $(NODE_MODULES)
 	@echo "Running frontend typecheck, ESLint & OverlayGuard..."
-	cd $(FRONTEND_DIR) && ./node_modules/.bin/tsc --noEmit && npm run lint
+	cd $(FRONTEND_DIR) && ./node_modules/.bin/tsc --noEmit --incremental --tsBuildInfoFile node_modules/.tmp/tsconfig.tsbuildinfo && npm run lint
 	node ../code-common/scripts/check-overlay-guard.mjs $(FRONTEND_DIR)/src
 
 # 启动本地生产预览
@@ -105,3 +105,12 @@ test:
 clean:
 	@echo "Cleaning build artifacts..."
 	rm -rf $(DIST_DIR) $(BINARY) gitlab-proxy/gitlab-proxy
+
+# 仅清理后端二进制（保留 frontend/dist 供增量复用）
+clean-bin:
+	@echo "Cleaning backend binaries..."
+	rm -f $(BINARY) gitlab-proxy/gitlab-proxy
+
+# 清理异常中断残留的孤儿测试库（code_test_*）
+test-db-gc:
+	@bash ../code-common/scripts/test-db-gc.sh
