@@ -28,7 +28,9 @@ docs/
 │   ├── 02-third-party-execution-log-api.md                       # 【契约归档】第三方构建与代码检查日志上报接口规范
 │   ├── 03-template-placeholders.md                               # 【契约归档】三方请求模板占位符规范
 │   ├── 04-repo-approval-and-reviewer-api.md                      # 代码仓审批流、审核人配置与架构绑定接口契约
-│   └── 05-repo-compliance-and-remediation-api.md                 # 合规检查与一键合格 API 契约及现网 CodeHub 摸底清单
+│   ├── 05-repo-compliance-and-remediation-api.md                 # 合规检查与一键合格 API 契约及现网 CodeHub 摸底清单
+│   ├── 06-codehub-apig-migration.md                              # CodeHub API 全量切换：网页 BFF → APIG 网关
+│   └── 07-pipeline-apig-migration.md                             # Pipeline / CodeCheck API 全量切换 APIG 规划与待查勘清单
 ├── 04-tasks/                                                     # TDD 实施规划与验收作战卡 (M1 ~ M6)
 │   ├── 01-roadmap.md                                             # 重构总路线图、DAG 依赖、量化债清零记分卡与阶段门禁
 │   ├── 02-m1-quality-gates-baseline-and-dead-code.md             # M1：门禁补齐、测试底座、模型锁定与死代码清理
@@ -67,6 +69,8 @@ docs/
 | **查看代码仓审批流与架构强绑定设计** | [07-repo-creation-approval-and-arch-binding.md](./02-design/07-repo-creation-approval-and-arch-binding.md) |
 | **查看代码仓合规检查与一键合格设计** | [08-repo-compliance-and-auto-remediation.md](./02-design/08-repo-compliance-and-auto-remediation.md) |
 | **核对现网 CodeHub 信息采集清单** | [05-repo-compliance-and-remediation-api.md](./03-api/05-repo-compliance-and-remediation-api.md) |
+| **查阅 CodeHub APIG 迁移记录** | [06-codehub-apig-migration.md](./03-api/06-codehub-apig-migration.md) |
+| **查阅 Pipeline / CodeCheck APIG 迁移规划** | [07-pipeline-apig-migration.md](./03-api/07-pipeline-apig-migration.md) |
 | **查看合规检查与一键合格 TDD 任务卡** | [09-repo-compliance-and-remediation-tasks.md](./04-tasks/09-repo-compliance-and-remediation-tasks.md) |
 | **运行隔离库测试与全量静态检查** | [01-verification-and-deployment-guide.md](./06-ops/01-verification-and-deployment-guide.md) |
 | **查阅代码仓合规治理与一键合格操作指南** | [02-repo-compliance-operation-guide.md](./06-ops/02-repo-compliance-operation-guide.md) |

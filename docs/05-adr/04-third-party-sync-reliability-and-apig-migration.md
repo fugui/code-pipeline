@@ -2,7 +2,7 @@
 
 - **状态**：提议 (Proposed)，待现网 APIG 接口清单确认
 - **日期**：2026-12-07
-- **关联文档**：[02-backend-di-and-clients.md](../02-design/02-backend-di-and-clients.md) · [05-pipeline-group-design.md](../02-design/05-pipeline-group-design.md) · [03-template-placeholders.md](../03-api/03-template-placeholders.md) · [06-codehub-apig-migration.md](../03-api/06-codehub-apig-migration.md)
+- **关联文档**：[02-backend-di-and-clients.md](../02-design/02-backend-di-and-clients.md) · [05-pipeline-group-design.md](../02-design/05-pipeline-group-design.md) · [03-template-placeholders.md](../03-api/03-template-placeholders.md) · [06-codehub-apig-migration.md](../03-api/06-codehub-apig-migration.md) · [07-pipeline-apig-migration.md](../03-api/07-pipeline-apig-migration.md)
 
 ---
 
