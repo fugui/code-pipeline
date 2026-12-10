@@ -81,10 +81,10 @@ func TestArchOptionsAndCascadeRepoFiltering(t *testing.T) {
 	}
 
 	r := gin.New()
-	r.GET("/api/system-options", h.GetSystemOptions)
-	r.GET("/api/repos/filter-options", h.GetRepoFilterOptions)
-	r.GET("/api/repos", h.GetRepos)
-	r.GET("/api/managed-repos", h.GetManagedRepos)
+	r.GET("/api/system-options", h.Auth.GetSystemOptions)
+	r.GET("/api/repos/filter-options", h.Pipeline.GetRepoFilterOptions)
+	r.GET("/api/repos", h.Pipeline.GetRepos)
+	r.GET("/api/managed-repos", h.Repo.GetManagedRepos)
 
 	wSys := httptest.NewRecorder()
 	r.ServeHTTP(wSys, httptest.NewRequest(http.MethodGet, "/api/system-options", nil))

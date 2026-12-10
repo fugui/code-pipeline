@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"code-pipeline/internal/testutil"
 	"code-pipeline/models"
 	"code-pipeline/services"
 
@@ -18,7 +19,9 @@ import (
 
 func TestPipelineDepartmentSubtreeAndOptions(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	db, cfg := setupTestDB(t)
+	db := testutil.SetupIsolatedTestDB(t, "pipeline_dept_subtree")
+	cfg := testutil.LoadTestConfig(t)
+	cfg.Server.ExecutionLogDir = t.TempDir()
 	svc := services.NewContainer(db, cfg, nil)
 	h := New(svc, cfg, db)
 
@@ -55,10 +58,10 @@ func TestPipelineDepartmentSubtreeAndOptions(t *testing.T) {
 	}).Error)
 
 	r := gin.New()
-	r.GET("/api/system-options", h.GetSystemOptions)
-	r.GET("/api/users", h.GetUsers)
-	r.GET("/api/managed-repos/committers", h.GetCommitters)
-	r.GET("/api/managed-repos/committers/filter-options", h.GetCommitterFilterOptions)
+	r.GET("/api/system-options", h.Auth.GetSystemOptions)
+	r.GET("/api/users", h.Auth.GetUsers)
+	r.GET("/api/managed-repos/committers", h.Repo.GetCommitters)
+	r.GET("/api/managed-repos/committers/filter-options", h.Repo.GetCommitterFilterOptions)
 
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/system-options", nil))

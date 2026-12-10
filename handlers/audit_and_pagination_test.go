@@ -14,6 +14,7 @@ import (
 	commonAudit "code-common/backend/audit"
 	commonAuth "code-common/backend/auth"
 	"code-common/backend/testdb"
+	"code-pipeline/handlers/httpx"
 	"code-pipeline/internal/testutil"
 	"code-pipeline/models"
 	"code-pipeline/services"
@@ -224,7 +225,7 @@ func TestUnifiedPagination_DualParamDefaultAndClamp(t *testing.T) {
 	wBoth := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(wBoth)
 	c.Request, _ = http.NewRequest(http.MethodGet, "/test?page=2&page_size=15&pageSize=50", bytes.NewBuffer(nil))
-	p, ps := ParsePagination(c, 25, 100)
+	p, ps := httpx.ParsePagination(c, 25, 100)
 	if p != 2 || ps != 15 {
 		t.Fatalf("ParsePagination priority failed: page=%d pageSize=%d (want 2, 15)", p, ps)
 	}
