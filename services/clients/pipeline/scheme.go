@@ -355,6 +355,7 @@ func (c *HTTPClient) SyncCreateExecutionSchemeRemote(ctx context.Context, pipeli
 	// 1. 获取或创建代码检查执行任务
 	var taskID string
 	var taskName string
+	var checkerTaskCreated bool
 
 	if repo.CodeCheckerTaskID != "" {
 		taskID = repo.CodeCheckerTaskID
@@ -397,13 +398,14 @@ func (c *HTTPClient) SyncCreateExecutionSchemeRemote(ctx context.Context, pipeli
 				targetTaskName = utils.ExtractRepoName(repoURL)
 			}
 
-			createdTaskID, err := c.CreateCheckerTaskStep(ctx, repoURL, scheme.Branch, scheme.Languages, targetTaskName, headers)
+			createdTaskID, created, err := c.createOrReuseCheckerTaskStep(ctx, repoURL, scheme.Branch, scheme.Languages, targetTaskName, headers)
 			if err != nil {
 				log.Printf("[Pipeline] Remote sync Step 1 failed: %v\n", err)
 				return "", err
 			}
 			taskID = createdTaskID
 			taskName = targetTaskName
+			checkerTaskCreated = created
 
 			repo.CodeCheckerTaskID = taskID
 			repo.CodeCheckerTaskName = taskName
@@ -421,9 +423,7 @@ func (c *HTTPClient) SyncCreateExecutionSchemeRemote(ctx context.Context, pipeli
 	extID, err := c.createExecutionSchemeStep(ctx, pipelineBusinessID, scheme, taskID, repoURL, headers)
 	if err != nil {
 		log.Printf("[Pipeline] Remote sync Step 2 failed: %v\n", err)
-		if rollbackErr := c.SyncDeleteExecutionSchemeRemote(ctx, *scheme, headers); rollbackErr != nil {
-			log.Printf("[Pipeline] Warning: rollback failed after Step 2 error: %v", rollbackErr)
-		}
+		c.rollbackCreateExecutionScheme(ctx, scheme, checkerTaskCreated, headers, "Step 2")
 		return "", err
 	}
 	scheme.ExecutionSchemeID = extID
@@ -434,9 +434,7 @@ func (c *HTTPClient) SyncCreateExecutionSchemeRemote(ctx context.Context, pipeli
 		mrBindingID, err := c.CreateMRBindingStep(ctx, pipelineBusinessID, scheme, extID, repoURL, headers)
 		if err != nil {
 			log.Printf("[Pipeline] Remote sync Step 3 failed: %v\n", err)
-			if rollbackErr := c.SyncDeleteExecutionSchemeRemote(ctx, *scheme, headers); rollbackErr != nil {
-				log.Printf("[Pipeline] Warning: rollback failed after Step 3 error: %v", rollbackErr)
-			}
+			c.rollbackCreateExecutionScheme(ctx, scheme, checkerTaskCreated, headers, "Step 3")
 			return "", err
 		}
 		scheme.MRBindingID = mrBindingID
@@ -448,9 +446,7 @@ func (c *HTTPClient) SyncCreateExecutionSchemeRemote(ctx context.Context, pipeli
 		planID, err := c.CreateExecutionPlanStep(ctx, pipelineBusinessID, scheme, extID, headers)
 		if err != nil {
 			log.Printf("[Pipeline] Remote sync Step 4 failed: %v\n", err)
-			if rollbackErr := c.SyncDeleteExecutionSchemeRemote(ctx, *scheme, headers); rollbackErr != nil {
-				log.Printf("[Pipeline] Warning: rollback failed after Step 4 error: %v", rollbackErr)
-			}
+			c.rollbackCreateExecutionScheme(ctx, scheme, checkerTaskCreated, headers, "Step 4")
 			return "", err
 		}
 		scheme.ExecutionPlanID = planID
@@ -460,8 +456,26 @@ func (c *HTTPClient) SyncCreateExecutionSchemeRemote(ctx context.Context, pipeli
 	return extID, nil
 }
 
+func (c *HTTPClient) rollbackCreateExecutionScheme(ctx context.Context, scheme *models.ExecutionScheme, checkerTaskCreated bool, headers map[string]string, stepLabel string) {
+	if scheme == nil {
+		return
+	}
+	if rollbackErr := c.syncDeleteExecutionSchemeRemote(ctx, *scheme, headers, checkerTaskCreated, checkerTaskCreated); rollbackErr != nil {
+		log.Printf("[Pipeline] Warning: rollback failed after %s error: %v", stepLabel, rollbackErr)
+		return
+	}
+	if checkerTaskCreated {
+		scheme.CodeCheckerTaskID = ""
+		scheme.CodeCheckerTaskName = ""
+	}
+}
+
 // SyncDeleteExecutionSchemeRemote 在三方系统中删除执行方案及其关联的所有对象（方案、计划、MR触发、检查任务）
 func (c *HTTPClient) SyncDeleteExecutionSchemeRemote(ctx context.Context, scheme models.ExecutionScheme, headers map[string]string) error {
+	return c.syncDeleteExecutionSchemeRemote(ctx, scheme, headers, true, false)
+}
+
+func (c *HTTPClient) syncDeleteExecutionSchemeRemote(ctx context.Context, scheme models.ExecutionScheme, headers map[string]string, allowDeleteCheckerTask, forceDeleteWithoutStore bool) error {
 	// 1. 删除执行计划（每日构建）；未配置 get_execution_plan_url 时跳过
 	if scheme.ExecutionPlanID != "" && c.cfg.GetExecutionPlanURL != "" {
 		if err := c.SyncDeleteExecutionPlanRemote(ctx, scheme.ExecutionPlanID, headers); err != nil {
@@ -531,30 +545,37 @@ func (c *HTTPClient) SyncDeleteExecutionSchemeRemote(ctx context.Context, scheme
 		}
 	}
 
-	// 4. 代码检查任务删除判定：检查该 CodeCheckerTaskID 是否仍被其他执行方案引用
-	taskID := scheme.CodeCheckerTaskID
-	if taskID == "" && scheme.RepositoryID != 0 && c.store != nil {
-		if repo, err := c.store.FindRepositoryByID(scheme.RepositoryID); err == nil && repo != nil {
-			taskID = repo.CodeCheckerTaskID
-		}
-	}
-
-	if taskID != "" && c.store != nil {
-		remainingCount, err := c.store.CountRemainingSchemesForCheckerTask(taskID, scheme.ID)
-		if err != nil {
-			log.Printf("[SyncDelete] DB error counting remaining schemes for task %s: %v\n", taskID, err)
-			return fmt.Errorf("查询代码检查任务关联方案失败: %w", err)
+	// 4. 代码检查任务删除判定：仅当允许清理且该 CodeCheckerTaskID 不再被其他执行方案引用时删除
+	if allowDeleteCheckerTask {
+		taskID := scheme.CodeCheckerTaskID
+		if taskID == "" && scheme.RepositoryID != 0 && c.store != nil {
+			if repo, err := c.store.FindRepositoryByID(scheme.RepositoryID); err == nil && repo != nil {
+				taskID = repo.CodeCheckerTaskID
+			}
 		}
 
-		if remainingCount == 0 {
+		if taskID != "" && c.store != nil {
+			remainingCount, err := c.store.CountRemainingSchemesForCheckerTask(taskID, scheme.ID)
+			if err != nil {
+				log.Printf("[SyncDelete] DB error counting remaining schemes for task %s: %v\n", taskID, err)
+				return fmt.Errorf("查询代码检查任务关联方案失败: %w", err)
+			}
+
+			if remainingCount == 0 {
+				if err := c.SyncDeleteCheckerTaskRemote(ctx, taskID, headers); err != nil {
+					log.Printf("[SyncDelete] Failed to delete checker task %s: %v\n", taskID, err)
+					return fmt.Errorf("删除三方代码检查任务失败: %w", err)
+				}
+
+				if err := c.store.ResetRepoCheckerTaskByTaskID(taskID); err != nil {
+					log.Printf("[SyncDelete] Warning: failed to reset repository checker task cache for task %s: %v\n", taskID, err)
+					return fmt.Errorf("更新代码仓检查任务缓存失败: %w", err)
+				}
+			}
+		} else if taskID != "" && c.store == nil && forceDeleteWithoutStore {
 			if err := c.SyncDeleteCheckerTaskRemote(ctx, taskID, headers); err != nil {
 				log.Printf("[SyncDelete] Failed to delete checker task %s: %v\n", taskID, err)
 				return fmt.Errorf("删除三方代码检查任务失败: %w", err)
-			}
-
-			if err := c.store.ResetRepoCheckerTaskByTaskID(taskID); err != nil {
-				log.Printf("[SyncDelete] Warning: failed to reset repository checker task cache for task %s: %v\n", taskID, err)
-				return fmt.Errorf("更新代码仓检查任务缓存失败: %w", err)
 			}
 		}
 	}

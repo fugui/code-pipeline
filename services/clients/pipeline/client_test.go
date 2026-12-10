@@ -230,8 +230,10 @@ func TestCreateCheckerTaskStep(t *testing.T) {
 	var receivedMethodQuery string
 	var receivedQueryName string
 
+	var created bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "POST" {
+			created = true
 			receivedMethodCreate = r.Method
 			body, err := io.ReadAll(r.Body)
 			if err == nil {
@@ -245,11 +247,15 @@ func TestCreateCheckerTaskStep(t *testing.T) {
 			receivedMethodQuery = r.Method
 			receivedQueryName = r.URL.Query().Get("search")
 			w.WriteHeader(http.StatusOK)
+			if !created {
+				_, _ = w.Write([]byte(`{"status": "success", "result": {"info": []}}`))
+				return
+			}
 			_, _ = w.Write([]byte(`{
 				"status": "success",
 				"result": {
 					"info": [
-						{"id": "test-task-123", "name": "matching-task"}
+						{"id": "test-task-123", "name": "mock-task-name"}
 					]
 				}
 			}`))

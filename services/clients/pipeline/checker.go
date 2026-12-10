@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -11,6 +12,131 @@ import (
 	"code-pipeline/models"
 	"code-pipeline/utils"
 )
+
+type checkerTaskErrorDetail struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+type checkerTaskStatusResp struct {
+	Status  string                  `json:"status"`
+	Result  json.RawMessage         `json:"result"`
+	Message string                  `json:"message"`
+	Code    string                  `json:"code"`
+	Error   *checkerTaskErrorDetail `json:"error"`
+}
+
+func (r checkerTaskStatusResp) errCode() string {
+	if r.Error != nil && strings.TrimSpace(r.Error.Code) != "" {
+		return strings.TrimSpace(r.Error.Code)
+	}
+	return strings.TrimSpace(r.Code)
+}
+
+func (r checkerTaskStatusResp) errMessage() string {
+	if r.Error != nil && strings.TrimSpace(r.Error.Message) != "" {
+		return strings.TrimSpace(r.Error.Message)
+	}
+	if strings.TrimSpace(r.Message) != "" {
+		return strings.TrimSpace(r.Message)
+	}
+	if len(r.Result) > 0 {
+		var resStr string
+		if err := json.Unmarshal(r.Result, &resStr); err == nil && strings.TrimSpace(resStr) != "" {
+			return strings.TrimSpace(resStr)
+		}
+	}
+	return ""
+}
+
+func (r checkerTaskStatusResp) isFailed() bool {
+	if r.Status != "" && !strings.EqualFold(r.Status, "success") && !strings.EqualFold(r.Status, "ok") {
+		return true
+	}
+	if r.Status == "" && r.Error != nil && (strings.TrimSpace(r.Error.Code) != "" || strings.TrimSpace(r.Error.Message) != "") {
+		return true
+	}
+	return false
+}
+
+func formatCheckerTaskStatusError(action string, resp checkerTaskStatusResp) error {
+	status := strings.TrimSpace(resp.Status)
+	if status == "" {
+		status = "error"
+	}
+	msg := resp.errMessage()
+	if code := resp.errCode(); code != "" {
+		return fmt.Errorf("failed to %s checker task: status is %s, code: %s, message: %s", action, status, code, msg)
+	}
+	return fmt.Errorf("failed to %s checker task: status is %s, message: %s", action, status, msg)
+}
+
+func resolveCheckerTaskName(repoURL, taskName string) string {
+	finalTaskName := strings.TrimSpace(taskName)
+	if finalTaskName == "" {
+		finalTaskName = utils.ExtractRepoName(repoURL)
+	}
+	if finalTaskName == "" {
+		finalTaskName = "checker_task"
+	}
+	return finalTaskName
+}
+
+func isDuplicateCheckerTaskError(code, message string) bool {
+	if strings.EqualFold(strings.TrimSpace(code), "CC.10010203.400") {
+		return true
+	}
+	msgLower := strings.ToLower(strings.TrimSpace(message))
+	if msgLower == "" {
+		return false
+	}
+	for _, kw := range []string{
+		"已存在相同任务名",
+		"任务名已存在",
+		"任务名称已存在",
+		"任务名称重复",
+		"任务重名",
+		"duplicate",
+		"already exist",
+	} {
+		if strings.Contains(msgLower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func findExactCheckerTask(infos []models.CheckerTaskInfo, taskName string) *models.CheckerTaskInfo {
+	target := strings.TrimSpace(taskName)
+	if target == "" {
+		return nil
+	}
+	for i := range infos {
+		if strings.EqualFold(strings.TrimSpace(infos[i].Name), target) {
+			return &infos[i]
+		}
+	}
+	return nil
+}
+
+func (c *HTTPClient) queryExactCheckerTaskID(ctx context.Context, taskName string, headers map[string]string) (string, error) {
+	infos, err := c.QueryCheckerTaskInfo(ctx, taskName, headers)
+	if err != nil {
+		return "", err
+	}
+	if len(infos) == 0 {
+		return "", fmt.Errorf("no checker task found with name %s", taskName)
+	}
+	matched := findExactCheckerTask(infos, taskName)
+	if matched == nil {
+		return "", fmt.Errorf("no checker task exactly matches name %q among %d remote results", taskName, len(infos))
+	}
+	taskID := strings.TrimSpace(matched.ID)
+	if taskID == "" {
+		return "", fmt.Errorf("checker task ID is empty for task name %s", taskName)
+	}
+	return taskID, nil
+}
 
 // BuildCheckerTaskPayloadMap 渲染代码检查任务的基础 Body Payload Map
 func (c *HTTPClient) BuildCheckerTaskPayloadMap(repoURL, branch, languages, taskName string) (map[string]interface{}, error) {
@@ -63,13 +189,7 @@ func (c *HTTPClient) BuildCheckerTaskPayloadMap(repoURL, branch, languages, task
 		return nil, fmt.Errorf("create_checker_task_body not configured")
 	}
 
-	finalTaskName := strings.TrimSpace(taskName)
-	if finalTaskName == "" {
-		finalTaskName = utils.ExtractRepoName(repoURL)
-	}
-	if finalTaskName == "" {
-		finalTaskName = "checker_task"
-	}
+	finalTaskName := resolveCheckerTaskName(repoURL, taskName)
 
 	payloadObj, err := utils.RenderJSONTemplate(tmpl, map[string]string{
 		"REPO_URL":          repoURL,
@@ -94,16 +214,35 @@ func (c *HTTPClient) BuildCheckerTaskPayloadMap(repoURL, branch, languages, task
 	return resultMap, nil
 }
 
-// CreateCheckerTaskStep 步骤一：创建代码检查执行任务
+// CreateCheckerTaskStep 步骤一：创建代码检查执行任务（幂等：预查重 + 重名降级复用）
 func (c *HTTPClient) CreateCheckerTaskStep(ctx context.Context, repoURL, branch, languages, taskName string, headers map[string]string) (string, error) {
+	taskID, _, err := c.createOrReuseCheckerTaskStep(ctx, repoURL, branch, languages, taskName, headers)
+	return taskID, err
+}
+
+func (c *HTTPClient) createOrReuseCheckerTaskStep(ctx context.Context, repoURL, branch, languages, taskName string, headers map[string]string) (string, bool, error) {
 	apiURL := c.cfg.CreateCheckerTaskURL
 	if apiURL == "" {
-		return "", fmt.Errorf("create_checker_task_url not configured")
+		return "", false, fmt.Errorf("create_checker_task_url not configured")
 	}
 
-	payloadMap, err := c.BuildCheckerTaskPayloadMap(repoURL, branch, languages, taskName)
+	finalTaskName := resolveCheckerTaskName(repoURL, taskName)
+
+	// POST 前预查重：远端若已精确存在同名任务则直接复用，避免重复创建或触发重名报错
+	existingInfos, preQueryErr := c.QueryCheckerTaskInfo(ctx, finalTaskName, headers)
+	if preQueryErr != nil {
+		if errors.Is(preQueryErr, utils.ErrSSOExpired) || ctx.Err() != nil {
+			return "", false, preQueryErr
+		}
+		log.Printf("[SyncCreatePlan] Step 1: Pre-POST checker task lookup warning for %q: %v", finalTaskName, preQueryErr)
+	} else if matched := findExactCheckerTask(existingInfos, finalTaskName); matched != nil && strings.TrimSpace(matched.ID) != "" {
+		log.Printf("[SyncCreatePlan] Step 1: Reusing existing remote checker task %s (%s) found before POST", matched.ID, matched.Name)
+		return strings.TrimSpace(matched.ID), false, nil
+	}
+
+	payloadMap, err := c.BuildCheckerTaskPayloadMap(repoURL, branch, languages, finalTaskName)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 
 	log.Printf("[SyncCreatePlan] Step 1: Creating Checker Task. URL: %s", apiURL)
@@ -112,35 +251,44 @@ func (c *HTTPClient) CreateCheckerTaskStep(ctx context.Context, repoURL, branch,
 		Headers: headers,
 	}, []int{http.StatusOK, http.StatusCreated}, "CreateCheckerTaskStep")
 	if err != nil {
-		return "", err
+		var statusErr *utils.HTTPStatusError
+		if errors.As(err, &statusErr) && len(statusErr.Body) > 0 {
+			var errResp checkerTaskStatusResp
+			if unmarshalErr := json.Unmarshal(statusErr.Body, &errResp); unmarshalErr == nil && isDuplicateCheckerTaskError(errResp.errCode(), errResp.errMessage()) {
+				log.Printf("[SyncCreatePlan] Step 1: Checker task %q already exists remotely (HTTP %d, code=%s), falling back to query & reuse", finalTaskName, statusErr.StatusCode, errResp.errCode())
+				reusedID, qErr := c.queryExactCheckerTaskID(ctx, finalTaskName, headers)
+				if qErr != nil {
+					return "", false, fmt.Errorf("checker task %q already exists (code: %s, message: %s), failed to resolve existing task ID: %w", finalTaskName, errResp.errCode(), errResp.errMessage(), qErr)
+				}
+				return reusedID, false, nil
+			}
+		}
+		return "", false, err
 	}
 
-	var statusResp struct {
-		Status  string `json:"status"`
-		Message string `json:"result"`
-	}
+	var statusResp checkerTaskStatusResp
 	if err := json.Unmarshal(body, &statusResp); err != nil {
 		log.Printf("[SyncCreatePlan] Step 1: Failed to parse response status: %v, Body: %s", err, string(body))
-		return "", fmt.Errorf("failed to parse checker task status response JSON: %w", err)
+		return "", false, fmt.Errorf("failed to parse checker task status response JSON: %w", err)
 	}
-	if statusResp.Status != "" && !strings.EqualFold(statusResp.Status, "success") && !strings.EqualFold(statusResp.Status, "ok") {
-		return "", fmt.Errorf("failed to create checker task: status is %s, message: %s", statusResp.Status, statusResp.Message)
+	if statusResp.isFailed() {
+		if isDuplicateCheckerTaskError(statusResp.errCode(), statusResp.errMessage()) {
+			log.Printf("[SyncCreatePlan] Step 1: Checker task %q already exists remotely (code=%s), falling back to query & reuse", finalTaskName, statusResp.errCode())
+			reusedID, qErr := c.queryExactCheckerTaskID(ctx, finalTaskName, headers)
+			if qErr != nil {
+				return "", false, fmt.Errorf("checker task %q already exists (code: %s, message: %s), failed to resolve existing task ID: %w", finalTaskName, statusResp.errCode(), statusResp.errMessage(), qErr)
+			}
+			return reusedID, false, nil
+		}
+		return "", false, formatCheckerTaskStatusError("create", statusResp)
 	}
 
-	infos, err := c.QueryCheckerTaskInfo(ctx, taskName, headers)
+	taskID, err := c.queryExactCheckerTaskID(ctx, finalTaskName, headers)
 	if err != nil {
-		return "", err
-	}
-	if len(infos) == 0 {
-		return "", fmt.Errorf("no checker task found with name %s", taskName)
+		return "", false, err
 	}
 
-	taskID := infos[0].ID
-	if taskID == "" {
-		return "", fmt.Errorf("checker task ID is empty for task name %s", taskName)
-	}
-
-	return taskID, nil
+	return taskID, true, nil
 }
 
 // SyncUpdateCheckerTaskRemote 在三方系统中修改/更新代码检查任务（PUT 方法）
@@ -185,12 +333,7 @@ func (c *HTTPClient) SyncUpdateCheckerTaskRemote(ctx context.Context, taskID, ta
 		}
 	}
 	if targetInfo == nil && taskName != "" {
-		for i := range infos {
-			if infos[i].Name == taskName {
-				targetInfo = &infos[i]
-				break
-			}
-		}
+		targetInfo = findExactCheckerTask(infos, taskName)
 	}
 	if targetInfo == nil {
 		if len(infos) == 1 {
@@ -239,16 +382,13 @@ func (c *HTTPClient) SyncUpdateCheckerTaskRemote(ctx context.Context, taskID, ta
 	}
 
 	if len(body) > 0 {
-		var statusResp struct {
-			Status  string `json:"status"`
-			Message string `json:"result"`
-		}
+		var statusResp checkerTaskStatusResp
 		if err := json.Unmarshal(body, &statusResp); err != nil {
 			log.Printf("[SyncUpdateCheckerTask] Failed to parse response status: %v, Body: %s", err, string(body))
 			return "", fmt.Errorf("failed to parse checker task status response JSON: %w", err)
 		}
-		if statusResp.Status != "" && !strings.EqualFold(statusResp.Status, "success") && !strings.EqualFold(statusResp.Status, "ok") {
-			return "", fmt.Errorf("failed to update checker task: status is %s, message: %s", statusResp.Status, statusResp.Message)
+		if statusResp.isFailed() {
+			return "", formatCheckerTaskStatusError("update", statusResp)
 		}
 	}
 
@@ -288,8 +428,10 @@ func (c *HTTPClient) QueryCheckerTaskInfo(ctx context.Context, taskName string, 
 	}
 
 	var queryResp struct {
-		Status  string `json:"status"`
-		Message string `json:"message"`
+		Status  string                  `json:"status"`
+		Code    string                  `json:"code"`
+		Message string                  `json:"message"`
+		Error   *checkerTaskErrorDetail `json:"error"`
 		Result  *struct {
 			Info []models.CheckerTaskInfo `json:"info"`
 		} `json:"result"`
@@ -298,12 +440,30 @@ func (c *HTTPClient) QueryCheckerTaskInfo(ctx context.Context, taskName string, 
 		log.Printf("[QueryCheckerTaskInfo] Failed to parse query response: %v, Body: %s", err, string(queryBody))
 		return nil, fmt.Errorf("failed to parse query checker task response JSON: %w", err)
 	}
-	// 兼容 HTTP 200 时 status 为空（如 APIG 仅返回 httpStatus + result）
-	if queryResp.Status != "" && !strings.EqualFold(queryResp.Status, "success") && !strings.EqualFold(queryResp.Status, "ok") {
-		if queryResp.Message != "" {
-			return nil, fmt.Errorf("failed to query checker task: status is %s, message: %s", queryResp.Status, queryResp.Message)
+	errCode := strings.TrimSpace(queryResp.Code)
+	errMsg := strings.TrimSpace(queryResp.Message)
+	if queryResp.Error != nil {
+		if strings.TrimSpace(queryResp.Error.Code) != "" {
+			errCode = strings.TrimSpace(queryResp.Error.Code)
 		}
-		return nil, fmt.Errorf("failed to query checker task: status is %s", queryResp.Status)
+		if strings.TrimSpace(queryResp.Error.Message) != "" {
+			errMsg = strings.TrimSpace(queryResp.Error.Message)
+		}
+	}
+	// 兼容 HTTP 200 时 status 为空（如 APIG 仅返回 httpStatus + result）
+	if (queryResp.Status != "" && !strings.EqualFold(queryResp.Status, "success") && !strings.EqualFold(queryResp.Status, "ok")) ||
+		(queryResp.Status == "" && queryResp.Error != nil && (errCode != "" || errMsg != "")) {
+		status := queryResp.Status
+		if status == "" {
+			status = "error"
+		}
+		if errCode != "" {
+			return nil, fmt.Errorf("failed to query checker task: status is %s, code: %s, message: %s", status, errCode, errMsg)
+		}
+		if errMsg != "" {
+			return nil, fmt.Errorf("failed to query checker task: status is %s, message: %s", status, errMsg)
+		}
+		return nil, fmt.Errorf("failed to query checker task: status is %s", status)
 	}
 	if queryResp.Result == nil {
 		if queryResp.Status == "" {
