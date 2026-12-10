@@ -11,7 +11,7 @@
 
 > **统计口径说明**：下表及 §二 明确区分「配置项数」与「HTTP 能力 / 操作数」：
 > - **配置项数**：`pipeline_system.*` 下待迁移 Web 域 URL 配置共 **13 项**（Pipeline 域 10 项 + CodeCheck 域 3 项，另有 1 项 `link_checker_task_url` 为纯前端跳转链接）；
-> - **HTTP 能力 / 操作数**：因部分配置项同时承载 GET/PUT/DELETE 多方法或派生路径，实际涉及 **13 项**待迁移三方能力（不含已迁移的 MR 绑定 CUD 与规则集 PUT）。
+> - **HTTP 能力 / 操作数**：因部分配置项同时承载 GET/PUT/DELETE 多方法或派生路径，实际涉及 **13 项**三方能力（不含已迁移的 MR 绑定 CUD 与规则集 PUT）：其中 **11 项待迁至 APIG**，**2 项（每日构建计划创建/删除）明确保留 Web BFF 通道并在现方案上优化**。
 
 | # | 主机 / 通道 | 性质 | 鉴权 | 结论 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -19,7 +19,7 @@
 | 2 | `devuc.example.com/ssoproxysvr/v2/w3tokens` | APIG 统一账号 token 端点 | 账号密码（`TokenManager`，缓存 1h） | ✅ 通道已建 |
 | 3 | `api-codeartsx.example.com/cd-cloud-pipeline-trigger/v2/config/mr` | 流水线触发 APIG | `x-auth-token` + `service_headers` appcode | ⚠️ 仅 MR 绑定 CUD 已迁 |
 | 4 | `api-codeartsx.example.com/codecheck-portalservice-fusion/rest/v2/pipelineTask` | CodeCheck APIG | `x-auth-token` + `checker_task_headers` appcode | ⚠️ 仅规则集 PUT 已迁（`UpdateCheckerTaskAPIG`） |
-| 5 | `codeartsx-web.example.com/*`（13 项待迁配置 / 13 项 HTTP 能力） | CodeArts Web 域（浏览器 BFF） | 透传浏览器 `Cookie` / `cftk`（`handlers/helpers.go prepareRequestHeaders`） | ❌ **待全量迁出** |
+| 5 | `codeartsx-web.example.com/*`（13 项配置） | CodeArts Web 域（浏览器 BFF） | 透传浏览器 `Cookie` / `cftk`（`handlers/helpers.go prepareRequestHeaders`） | ⚠️ **仅每日构建计划创建 / 删除保留 Web BFF（按 §4.3 优化），其余 11 项全量迁出** |
 | 6 | `star.example.com` | Star smartSheet 外部系统 | 浏览器 `Cookie` / `cftk` 透传（`handlers/committer_sync.go` → `services/star_client.go`） | ⚠️ **不迁移**（Phase 4 不可误删其透传依赖，见 §九） |
 | 7 | `127.0.0.1:8000`（`bench_sync`） | 内网协同服务 | 内部服务体系 | 不涉及（见 §九） |
 
@@ -37,8 +37,8 @@
 | `create_execution_scheme_url`（派生 `/put`） | `scheme.go SyncUpdateExecutionSchemeRemote` | `PUT` | 执行方案更新 | `PUT /cd-cloud-pipeline-exeplan/v2/exescheme` | 路由已通，**需消除代码隐式拼接 `/put`** |
 | `get_execution_scheme_url`（派生 `/delete`） | `scheme.go SyncDeleteExecutionSchemeRemote` | `DELETE` | 方案 / 计划级联删除 | `DELETE /cd-cloud-pipeline-exeplan/v2/exescheme` | 路由已通，**需消除 `/get`→`/delete` 隐式替换** |
 | `get_execution_plan_url` | `pipeline/plan.go FetchRemoteExecutionPlans` | `GET` | 每日构建计划同步 | `GET /cd-cloud-pipeline-exeplan/v2/exeplan` | 路由已通 |
-| `create_execution_plan_url` | `plan.go CreateExecutionPlanStep` | `POST` | 创建每日构建计划 | `POST /cd-cloud-pipeline-exeplan/v2/exeplan` | **网关未开通**（§5.3-1） |
-| `get_execution_plan_url`（派生 `/delete`） | `plan.go SyncDeleteExecutionPlanRemote` | `DELETE` | 删除每日构建计划 | `DELETE /cd-cloud-pipeline-exeplan/v2/exeplan` | **网关未开通**（§5.3-2），**需消除 `/get`→`/delete` 替换** |
+| `create_execution_plan_url` | `plan.go CreateExecutionPlanStep` | `POST` | 创建每日构建计划 | 保留 Web BFF（§5.3 确认 APIG 无此路由） | **明确不迁移，保留 Web BFF 并在现方案上做可靠性优化（2026-12-10 现网确认 APIG 无此路由且无法开通，见 §4.3）** |
+| `get_execution_plan_url`（派生 `/delete`） | `plan.go SyncDeleteExecutionPlanRemote` | `DELETE` | 删除每日构建计划 | 保留 Web BFF（§5.3 确认 APIG 无此路由） | **明确不迁移，保留 Web BFF 并在现方案上做可靠性优化（2026-12-10 现网确认 APIG 无此路由且无法开通，见 §4.3）** |
 | `run_execution_scheme_url` | `scheme.go SyncRunExecutionSchemeRemote` | `POST` | 一键执行方案 | `POST /cd-cloud-pipeline-exeplan/v2/schemes/execution` | 路由已通，需保留 `x-user-name` / `x-user-owner` 并复测权限（§三 & §5.4） |
 | `get_mr_bindings_url` | `pipeline/mr_binding.go FetchRemoteMRBindings` | `GET` | MR 绑定查询（**APIG 写路径内部也依赖它**） | `GET /cd-cloud-pipeline-trigger/v2/config/mr`（复用 `mr_binding_url`） | 路由已通，需适配无 `status` 信封差异（§5.5） |
 | `repo_auth_check_url` | `pipeline/repo_hook.go CheckRepoAuthorized` | `GET` | 仓授权检查 → `credentialId`（MR 绑定与分支查询前置步骤） | `GET /cd-cloud-pipeline/v2/repo/authManage/list`（待运维确认） | **网关未开通**（§5.3-3）+ `credentialId` 鉴权可行性待查勘（§六 Q6 & §6.3） |
@@ -112,7 +112,7 @@
 3. 迁移：`createExecutionSchemeStep`（`POST .../v2/exescheme`）、`SyncRunExecutionSchemeRemote`（`POST .../v2/schemes/execution`，保留服务端由已鉴权 `ctx` 注入的 `x-user-name` 与 `x-user-owner`）、`CreateCheckerTaskStep`（`POST .../rest/v2/tasks`，沿用公共共享凭据 Q2，实测并兼容 `result` 字段结构，回查 ID 改为名称精确匹配）。
 4. **验证项**：测试仓走通「创建检查任务（含回查 ID）→ 更新规则集 → 创建执行方案 → 一键执行 → 删除方案与检查任务」全链路（服务账号，无浏览器 Cookie）。
 
-#### Batch 2 — 待现网二次查勘与 3 条网关缺口收敛（3 项）
+#### Batch 2 — 待现网二次查勘与剩余 1 条网关缺口收敛（2 项）
 
 1. **仓授权检查（`CheckRepoAuthorized`）与 `credentialId` 语义（关键瓶颈）**：
    - 先查勘 `GET /cd-cloud-pipeline/v2/repo/authManage/list` 对应的真实 APIG 路径，以及 `filterType=allTeam` 下服务账号能否查回团队共享 `credentialId`（详见 §6.3 P0 问题）；
@@ -121,9 +121,19 @@
 2. **分支列表（`GetRepoBranchesRemote`）**：
    - 若业务可接受 CodeHub 全量分支（可按 `LastCommitTime` 排序展示），**优先改走 `codehub.Client.GetRemoteBranchesDetail`**，彻底解耦 `CheckRepoAuthorized` 与 `authManage`；
    - 若业务强制要求仅展示 Pipeline Assistant「活跃分支子集」，则切换 `GET /cd-cloud-pipeline-assistant/v2/code/branches`（A/B 对照集合差异，依赖 `CheckRepoAuthorized` 提供的 `credentialId`）。
-3. **每日构建计划写操作（`CreateExecutionPlanStep` / `SyncDeleteExecutionPlanRemote`）**：
-   - 等待运维开通 `POST` / `DELETE /cd-cloud-pipeline-exeplan/v2/exeplan`（或向服务方确认 `PUT` 是否支持 upsert + `toDelete` 软删）；
-   - **隔离策略**：若 `exeplan` 写路由短期内无法开通，单独保留这两条走原通道，**不阻塞 Batch 0 / Batch 1 / 其余接口拆除双轨**。
+
+### 4.3 每日构建计划写操作（Web BFF 保留通道）专项优化方案
+
+> 2026-12-10 与现网确认：`POST / DELETE /cd-cloud-pipeline-exeplan/v2/exeplan` 在 APIG 网关不存在且无法开通，因此 `CreateExecutionPlanStep` 与 `SyncDeleteExecutionPlanRemote` **继续保留 Web BFF 通道**，并在现有代码上实施以下 6 项可靠性优化（其读接口 `FetchRemoteExecutionPlans` 仍按 Batch 0 切至 APIG）：
+
+1. **读回查切 APIG 减半会话依赖**：`CreateExecutionPlanStep`（`services/clients/pipeline/plan.go`）在 `POST` 创建成功后的 3 次回查调用 `FetchRemoteExecutionPlans`，随 Batch 0 切换 APIG 后天然脱离 Cookie，避免「创建成功但回查时 SSO 过期导致本地拿不到 `execution_plan_id`」的撕裂；
+2. **`POST` 前置幂等查重**：利用已切 APIG 的 `FetchRemoteExecutionPlans`，在发起 Web BFF `POST` 创建前先按 `schemeName` / `schemeId` 查重——若上次请求超时但远端已落成，直接回填 `execution_plan_id`，杜绝重复创建每日构建计划；
+3. **修复 `DAILY_BUILD_TIME` 模板占位符空值 bug**：`services/clients/pipeline/plan.go`（L66–L81）中当 `scheme.DailyBuildTime` 为空时生成了随机 `dailyTimeStr` 用于计算 `STOP_TIME`，但渲染 `DAILY_BUILD_TIME` 仍错用了空的 `scheme.DailyBuildTime`，需统一改为 `dailyTimeStr`；
+4. **删除 404 幂等化与明文日志清理**：`SyncDeleteExecutionPlanRemote`（`services/clients/pipeline/plan.go` L155–L160）预期状态码补充 `http.StatusNotFound`（404 视作已删除成功，解决重试报错问题）；移除 `plan.go` L45 明文打印 `headers=%v` 的日志泄露；
+5. **消除 `UpdateScheme` 静默吞错与半成功脏状态**（`services/execution_scheme_service.go` L349–L394）：
+   - 修改触发时间时先删旧计划再建新计划：旧计划删除成功后应立即清空本地 `execution_plan_id` / `execution_plan_name`，避免后续新建失败导致 DB 残留已失效 ID；
+   - 当删除或创建返回 `utils.ErrSSOExpired` 时不再被 `log.Printf("Warning: ...")` 静默吞掉，应向上透出触发 `HandleSSOExpired`（401 `SSO_EXPIRED`）提示用户重登；非 SSO 类远端失败时持久化待同步状态或向前端返回显式告警，并依托已有 `SyncSingleItem`（`category="execution_plan"`）提供一键重试；
+6. **请求上下文隔离**：对执行方案创建/修改中的远端同步调用采用 `context.WithoutCancel` 配合独立超时控制，避免前端或网关超时断连中断进行中的远端写操作（对齐 `handlers/pipeline_sync.go` 已落地的做法）。
 
 #### Phase 4 — 拆除双轨与边界收敛（每批跑通即拆）
 
@@ -131,10 +141,10 @@
 
 1. 删除 `enable_apig_auth` 开关及 `mr_binding.go` / `checker.go` 中的老透传分支，同步更新本地 mock（`gitlab-proxy`）与客户端单测；
 2. **精准收敛 `prepareRequestHeaders` 作用域**：
-   - 从 Pipeline / CodeCheck / CodeHub 的所有 Handler 与 Service 入口移除 `prepareRequestHeaders(c)` 传参；
-   - **禁止直接删除 `prepareRequestHeaders` 与 `utils/http.go` 中的 `ErrSSOExpired` / `HandleSSOExpired`**：`handlers/committer_sync.go`（`SyncFromStar`）→ `services/star_client.go` 仍通过浏览器 Cookie/cftk 访问 `star.example.com`。建议将 `prepareRequestHeaders` 重命名为 `prepareStarRequestHeaders`（仅保留在 Star 同步入口），避免被其他模块误用；
-   - 用户身份在 Pipeline 域仅保留 `ResolveOperatorIdentifier`（工号审计 / `x-user-name`）。
-3. 清理 `pipeline_system.*` 下已迁出的 Web 域 URL 配置项（保留 `pipeline_link_template`、`link_checker_task_url` 与暂未迁移的接口配置项）；
+   - 从除每日构建计划写操作外的全部 Pipeline / CodeCheck / CodeHub 路径移除浏览器会话透传依赖；
+   - **禁止删除 `prepareRequestHeaders` 与 `utils/http.go` 中的 `ErrSSOExpired` / `HandleSSOExpired`**：目前明确仍有**两类非 APIG 入口**依赖浏览器 Cookie/cftk 透传与 SSO 过期检测——① `star_smart_sheet`（`handlers/committer_sync.go` → `services/star_client.go`）；② 每日构建计划写操作（`CreateExecutionPlanStep` / `SyncDeleteExecutionPlanRemote` 所在入口）。建议按职责清晰收敛透传入口，防止被其他已迁 APIG 模块误用；
+   - 用户身份在 Pipeline APIG 域仅保留 `ResolveOperatorIdentifier`（工号审计 / `x-user-name`）。
+3. 清理 `pipeline_system.*` 下已迁出的 Web 域 URL 配置项（保留 `pipeline_link_template`、`link_checker_task_url` 以及确认留用的 `create_execution_plan_url` / `get_execution_plan_url` 派生删除配置和未迁移项）；
 4. 清理 doc 06 / 本文档中标记 `[兼容别名]` 的配置回落逻辑。
 
 ---
@@ -160,8 +170,8 @@
 | 执行方案更新 | `PUT /cd-cloud-pipeline-exeplan/v2/exescheme` | 路由通（空体 400 Bad Request，待正体验证） | ✅ Batch 0（需消去 `/put` 拼接） |
 | 执行方案删除 | `DELETE /cd-cloud-pipeline-exeplan/v2/exescheme?id=` | 路由通，业务返回 `Scheme not exist`（探测用不存在 ID） | ✅ Batch 0（需消去 `/get`→`/delete`） |
 | 执行计划 GET | `GET /cd-cloud-pipeline-exeplan/v2/exeplan?pipelineId=` | 200，`entities[]` 一致 | ✅ Batch 0 |
-| 执行计划创建 | `POST /cd-cloud-pipeline-exeplan/v2/exeplan`（含 `/post`、PUT 变体） | `APIG.0101` 路由未发布 | ❌ Batch 2（待运维开通） |
-| 执行计划删除 | `DELETE /cd-cloud-pipeline-exeplan/v2/exeplan`（含 `/delete` 变体） | `APIG.0101` | ❌ Batch 2（待运维开通） |
+| 执行计划创建 | `POST /cd-cloud-pipeline-exeplan/v2/exeplan`（含 `/post`、PUT 变体） | `APIG.0101` 路由未发布 | 🚫 确认不迁移（APIG 无且无法开通，保留 Web BFF 并按 §4.3 优化） |
+| 执行计划删除 | `DELETE /cd-cloud-pipeline-exeplan/v2/exeplan`（含 `/delete` 变体） | `APIG.0101` | 🚫 确认不迁移（APIG 无且无法开通，保留 Web BFF 并按 §4.3 优化） |
 | 一键执行 | `POST /cd-cloud-pipeline-exeplan/v2/schemes/execution` | 路由通，业务返回 `no permission!` | ⚠️ Batch 1（需带 `x-user-name`/`x-user-owner` 复测或补权） |
 | MR 绑定 GET（读） | `GET /cd-cloud-pipeline-trigger/v2/config/mr?pipelineId=` | 200，`result` 直接是绑定数组 | ✅ Batch 0（**信封缺 `status`**，见 §5.5） |
 | MR 绑定 CUD（写） | `POST/PUT/DELETE /cd-cloud-pipeline-trigger/v2/config/mr`（已迁移） | — | ✅（Batch 0 补吞错/幂等修复） |
@@ -174,21 +184,22 @@
 
 > 探测均使用空 Body / 不存在的 ID，未产生任何现网数据变更。
 
-### 5.3 网关缺口（第三轮 + PUT 专项探测后，仍需运维开通，共 3 项）
+### 5.3 网关缺口（2026-12-10 复核后，剩余待运维确认 1 项 + 确认不迁移 2 项）
 
-1. `POST /cd-cloud-pipeline-exeplan/v2/exeplan`（每日构建计划创建）—— 路径已发布（GET 正常），但 **POST 方法未发布**；已试 `/post` `/add` `/save` `/create` `/schedule`、`v1/v3` 版本、复数形态、query 参与匹配均 `APIG.0101`；
-2. `DELETE /cd-cloud-pipeline-exeplan/v2/exeplan`（每日构建计划删除）—— 同上，**DELETE 方法未发布**；已试 `/delete` 后缀、`?scheduleId=` 等均 404；
-3. `GET /cd-cloud-pipeline/v2/repo/authManage/list`（仓授权检查）—— 整条 `/list` 路径未发布；已枚举前缀（cache/assistant/repo/auth…）、版本（v1/v3）、路径变体均 404。**注意**：`POST /v2/repo/authManage`（无 `/list`）已发布，但为「创建授权」语义（需 `name` 字段），不是查询；查询接口是否以其他路径发布**待运维确认**。
+- **剩余待运维确认（1 项）**：
+  - `GET /cd-cloud-pipeline/v2/repo/authManage/list`（仓授权检查）—— 整条 `/list` 路径未发布；已枚举前缀（cache/assistant/repo/auth…）、版本（v1/v3）、路径变体均 404。**注意**：`POST /v2/repo/authManage`（无 `/list`）已发布，但为「创建授权」语义（需 `name` 字段），不是查询；查询接口是否以其他路径发布**待运维确认**（阻塞 Batch 2 仓授权与 MR 绑定脱 Cookie 闭环）。
+- **已确认 APIG 无此路由且无法开通，转保留 Web BFF 优化（2 项）**：
+  1. `POST /cd-cloud-pipeline-exeplan/v2/exeplan`（每日构建计划创建）—— 路径已发布（GET 正常），但 **POST 方法未发布**；已试 `/post` `/add` `/save` `/create` `/schedule`、`v1/v3` 版本、复数形态、query 参与匹配均 `APIG.0101`；
+  2. `DELETE /cd-cloud-pipeline-exeplan/v2/exeplan`（每日构建计划删除）—— 同上，**DELETE 方法未发布**；已试 `/delete` 后缀、`?scheduleId=` 等均 404。
 
-**PUT 专项结论（2026-12-07 复核 Postman「修改执行计划」样例）：**
+**PUT 专项结论（2026-12-07 复核 Postman「修改执行计划」样例 + 2026-12-10 现网确认）：**
 
 - 按 JSON 集合**完全照做**（`x-apig-appcode` + `host` + `x-user-name` + 完整真实 body + HTTP/1.1 + 路径/query 变体）实测：`PUT /v2/exeplan` 仍稳定返回 `APIG.0101 method PUT not found`；同组 `PUT/DELETE /v2/exescheme` 均 200 正常 —— 证明网关方法匹配机制本身没问题，**是 `exeplan` 这条 API 只发布了 GET**；
-- **PUT 在语义上也无法替代 POST/DELETE**：样例 body 含 `id` 与 `createTime`/`changeTime`/`toDelete` 等既有字段，属「**更新**」语义；`DELETE` 的 `scheduleId` 删除语义无法由 PUT 承担（除非服务端 PUT 实现为 upsert + `toDelete` 软删，实测无法验证）；
-- 另：样例中存在的数据 ID 在其 `pipelineId` 的现网 319 条计划列表中**不存在**（历史/测试数据），不能作为「路由已发布」的证据。
+- **PUT 在语义上也无法替代 POST/DELETE**：样例 body 含 `id` 与 `createTime`/`changeTime`/`toDelete` 等既有字段，属「**更新**」语义；`DELETE` 的 `scheduleId` 删除语义无法由 PUT 承担；
+- 另：样例中存在的数据 ID 在其 `pipelineId` 的现网 319 条计划列表中**不存在**（历史/测试数据），不能作为「路由已发布」的证据；
+- **最终结论（2026-12-10）**：已与现网确认 APIG 上确实没有每日构建计划写接口且无法开通，不再等待开通，按 §4.3 对现有 Web BFF 通道做可靠性优化。
 
 > ~~`GET /codecheck-portalservice-fusion/rest/v1/tasks-for-web`~~ **已排除**：实际查询路由发布为 `GET /rest/v1/tasks?search=`（第三轮实测 200，结构匹配），无需开通。
-
-> 注：3 阻塞 Batch 2 仓授权与 MR 绑定脱 Cookie 闭环；1、2 阻塞 Batch 2 每日构建计划创建/删除。若运维无法补方法，可向服务方确认 PUT 是否实现 upsert（id 为空即创建）与 `toDelete` 软删，再决定是否用 PUT 单方法承载创建/更新/删除。
 
 ### 5.4 权限缺口（路由已通、服务账号无权限或缺操作人请求头，共 2 类）
 
@@ -206,7 +217,7 @@
 
 ### 5.6 实测结论
 
-13 项待迁 Web 域能力中：**10 项路由已通**（其中 7 项可直接纳入 Batch 0 适配，3 项需解决服务账号权限/请求头后进 Batch 1）；**3 项网关未发布**（`exeplan` 的 POST/DELETE 方法、`authManage` 查询路径）需运维处理；另有 1 项（分支列表）即使 Pipeline APIG / `authManage` 未开通也可改走 CodeHub APIG 作为彻底解耦方案。**CodeCheck 查询已确认可用（路径为 `/rest/v1/tasks`，非 `tasks-for-web`）**；Batch 0 所需的全部读取、方案更新/删除、MR 绑定 GET 均已就绪。
+13 项原待迁 Web 域能力中：**10 项路由已通**（其中 7 项可直接纳入 Batch 0 适配，3 项需解决服务账号权限/请求头后进 Batch 1）；**1 项网关未发布待运维确认**（`authManage` 查询路径）；**2 项已确认 APIG 无路由且无法开通**（`exeplan` 的 POST/DELETE 方法），明确留用 Web BFF 并按 §4.3 做可靠性优化。另有 1 项（分支列表）即使 Pipeline APIG / `authManage` 未开通也可改走 CodeHub APIG 作为彻底解耦方案。**CodeCheck 查询已确认可用（路径为 `/rest/v1/tasks`，非 `tasks-for-web`）**；Batch 0 所需的全部读取、方案更新/删除、MR 绑定 GET 均已就绪。
 
 ### 5.7 Postman 集合补充核对（2026-12-07 第二轮，依据 `Pipeline.postman_collection(1).json`）
 
@@ -250,7 +261,7 @@
 
 | # | 问题 | 2026-12-07 决议 | 2026-12-10 代码复核批注 |
 | :-- | :--- | :--- | :--- |
-| Q1 | APIG 路由开通清单与 AppCode 配额 | 路由清单已实测明确（§5.2/§5.3，剩 3 条待运维处理）；**流控按 Q8 简化，不做专门配额评估** | 需补确认各 APIG 子分组 AppCode/Host 复用关系（见 §6.3） |
+| Q1 | APIG 路由开通清单与 AppCode 配额 | 路由清单已实测明确（§5.2/§5.3，剩 3 条待运维处理）；**流控按 Q8 简化，不做专门配额评估** | 2026-12-10 更新：2 条 `exeplan` 写路由确认无法开通，实际剩 1 条 `authManage` 待运维确认；需补确认各 APIG 子分组 AppCode/Host 复用关系（见 §6.3） |
 | Q2 | CodeCheck 公共共享凭据归属 | **公共共享凭据，保持现状，不做替换**。服务账号缺项目角色的 403（§5.4）仍需运维开权限 | 与 `checker.go` 模板逻辑一致；开通角色后需实测 `POST /rest/v2/tasks` 的 `result` 类型 |
 | Q3 | APIG 响应结构一致性 | 已实测（§5.5）：仅 MR 绑定 GET 缺 `status` 字段需容错，其余一致 | 需同步补测 `POST /rest/v2/tasks` 成功态响应体 |
 | Q4 | MR 绑定 GET 经 APIG 可用性 | 已实测通过（§5.2） | 可在 Batch 0 立即迁移 |
@@ -264,9 +275,8 @@
 
 ### 6.2 剩余运维前置动作（待运维/服务方处理）
 
-1. **开通 2 条执行计划写路由**：`POST /cd-cloud-pipeline-exeplan/v2/exeplan` 与 `DELETE /cd-cloud-pipeline-exeplan/v2/exeplan`（或确认 `PUT` 是否支持 upsert + `toDelete` 软删）；
-2. **确认并开通 `authManage` 查询接口**：确认 `GET /cd-cloud-pipeline/v2/repo/authManage/list` 在 APIG 的发布形态（目前枚举路径全部 404，仅 `POST /v2/repo/authManage`「创建授权」可用）；
-3. **给服务账号补充业务权限**：流水线 `POST /v2/exescheme`、`POST /v2/schemes/execution` 的 `no permission!`（§5.4-1），CodeCheck 目标项目成员角色（§5.4-2）。
+1. **确认并开通 `authManage` 查询接口**：确认 `GET /cd-cloud-pipeline/v2/repo/authManage/list` 在 APIG 的发布形态（目前枚举路径全部 404，仅 `POST /v2/repo/authManage`「创建授权」可用）；
+2. **给服务账号补充业务权限**：流水线 `POST /v2/exescheme`、`POST /v2/schemes/execution` 的 `no permission!`（§5.4-1），CodeCheck 目标项目成员角色（§5.4-2）。
 
 ### 6.3 待现网同事查勘的疑惑清单（按优先级排序）
 
@@ -278,8 +288,8 @@
 2. **【§5.4 & Q11】`POST /v2/schemes/execution` 与 `POST /v2/exescheme` 的 `no permission!` 根因**
    - **疑惑**：现网 `RunScheme` 代码会传入 `x-user-name`（操作人工号）和 `x-user-owner`（流水线 OwnerID），而 §5.2 首轮 curl 探测未带这两个头。补上 `x-user-name` / `x-user-owner` 后是否立即通过，还是仍需运维为 `<服务账号>` 在对应 project/service 下配置角色授权？同时服务方是否允许在 APIG 网关侧校核 `x-auth-token` 与 `x-user-name` 的关系？
    - **验证动作**：现网用真实 `pipelineId` / `schemeId` 补测一次带 `x-user-name`、`x-user-owner` 的 curl 请求。
-3. **【§5.3】每日构建计划 `POST/DELETE /v2/exeplan` 的替代或开通计划**
-   - **疑惑**：APIG 侧短期内能否补发 `POST` / `DELETE /cd-cloud-pipeline-exeplan/v2/exeplan`？如果不能，服务方 `PUT /v2/exeplan`（若开通）或现网服务端是否支持 `id=""` 创建与 `toDelete` 软删？若两者均不可行，是否同意在 Batch 2 阶段单独为 `exeplan` 写操作保留独立通道/延后拆轨？
+3. **✅ 已闭环（2026-12-10 现网确认）【§5.3】每日构建计划 `POST/DELETE /v2/exeplan` 的替代或开通计划**
+   - **结论**：已与现网同事确认，APIG 网关上不存在该组写接口且无法开通；明确保留现有 Web BFF 通道，并按 §4.3 方案在既有代码上做可靠性与幂等性优化（`FetchRemoteExecutionPlans` 读接口仍随 Batch 0 切至 APIG）。
 
 #### P1 — 影响代码实现细节（Batch 0/1 动工前需核对）
 
@@ -303,7 +313,7 @@
 - **`credentialId` 语义与鉴权冲突**（Q6）：若在查勘未闭环前误用服务账号替代当前用户查询，可能导致 MR 绑定写入错误凭据或触发失败（`credential invalid`），Batch 2 实施前必须先在测试流水线实测验证。
 - **响应结构差异**（Q3，已知 MR 绑定 GET 缺 `status` + 待测 CodeCheck 创建 `result` 类型）：切换时对 `status` 缺失做容错，并对 CodeCheck 创建响应做兼容解析。
 - **路径隐式改写风险**：清理 `scheme.go` / `plan.go` 中的 `/put`、`/get`→`/delete` 字符串替换时，需同步核对所有配置模板与测试夹具，避免旧通道回归失败。
-- **Star 同步误伤风险**：Phase 4 严禁删除 `star_smart_sheet` 所需的浏览器 Cookie/cftk 透传与 `ErrSSOExpired` 检测。
+- **Star 与每日构建写操作透传误伤风险**：Phase 4 严禁删除 `star_smart_sheet` 与每日构建计划写操作所需的浏览器 Cookie/cftk 透传及 `ErrSSOExpired` 检测。
 - **分支集合差异**（Q7）：若选走 APIG 分支接口且前端可选分支变化不可接受，切换至 CodeHub `GetRemoteBranchesDetail` 方案。
 - **配额超限**：按 Q8 简化，不补限流器；若上线后遇到 APIG 限流（429/流控错误码），再按实际用量评估。
 
@@ -313,15 +323,16 @@
 
 1. **Batch 0 验证（测试流水线，无浏览器会话）**：`pipelineDetail` 读取、执行方案 GET/PUT/DELETE、执行计划 GET、MR 绑定 GET/PUT/DELETE、CodeCheck 查询（`/rest/v1/tasks`）与删除（`/v4/tasks/batch`）全部走通；`FetchRemoteMRBindings` 失败时不误触发重复 POST；
 2. **Batch 1 验证（服务账号，无浏览器会话）**：检查任务创建（含回查 ID）→ 更新规则集 → 删除任务；执行方案创建 → 一键执行（确认工号/Owner 审计与权限正常）；
-3. **Batch 2 验证**：MR 绑定「查 → 建 → 改 → 删」全链路、每日构建计划全链路、分支列表返回集合对照；
+3. **Batch 2 与保留通道验证**：MR 绑定「查 → 建 → 改 → 删」全链路、分支列表返回集合对照；每日构建计划全链路（读走 APIG + 创建前置查重 / 回查 + 删除 404 幂等 + SSO 过期透出 401）；
 4. **后台无会话任务验证**：验证 [ADR-04](../05-adr/04-third-party-sync-reliability-and-apig-migration.md) 规划的 MR 绑定 / 执行方案后台对账流程在无用户会话状态下跑通（不再出现 SSO 302 / HTML 解析错误）；
-5. **入口与周边回归**：从 Pipeline / CodeCheck / CodeHub 入口移除 `prepareRequestHeaders` 透传后回归全部前端入口；同时验证 `handlers/committer_sync.go`（Star 同步）仍正常透传 Cookie 并保留 SSO 过期 401 提示；
+5. **入口与周边回归**：从除每日构建写操作与 Star 同步外的全部入口移除 `prepareRequestHeaders` 透传后回归测试；同时验证 `handlers/committer_sync.go`（Star 同步）与每日构建计划创建/修改/删除仍正常透传 Cookie 并保留 SSO 过期 401 提示；
 6. **日志与测试门禁**：日志审计确认 `mr_binding.go` 与 `plan.go` 无 Cookie/cftk 明文泄漏；本地 `gitlab-proxy` 与后端隔离库单测（`TEST_DB_DSN`）全绿。
 
 ---
 
 ## 九、明确不迁移项
 
+- 每日构建计划写操作（`create_execution_plan_url` POST 与 `get_execution_plan_url` 派生 DELETE）：2026-12-10 现网确认 APIG 无此路由且无法开通，保留 Web BFF 透传并按 §4.3 优化（`FetchRemoteExecutionPlans` 读接口仍迁 APIG）；
 - `star_smart_sheet`（`star.example.com`，外部系统，无 APIG 通道，**继续保留专属浏览器 Cookie/cftk 透传及 SSO 过期处理**）；
 - `bench_sync`（内网服务 `127.0.0.1:8000`）；
 - `pipeline_link_template` / `link_checker_task_url`（纯前端跳转链接模板）；

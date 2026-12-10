@@ -45,7 +45,7 @@
 | 代码检查任务创建 | `create_checker_task_url` | Cookie/cftk 透传 | 待现网确认 |
 | 代码检查任务规则集更新 | `apig.checker_task_url` | APIG Token（`PUT`） | 已走 APIG Token |
 | 代码检查任务删除 | `delete_checker_task_url` | Cookie/cftk 透传 | 待现网确认 |
-| 每日构建执行计划查询 / 创建 / 删除 | `get_execution_plan_url`、`create_execution_plan_url` | Cookie/cftk 透传 | 待现网确认 |
+| 每日构建执行计划查询 / 创建 / 删除 | `get_execution_plan_url`、`create_execution_plan_url` | Cookie/cftk 透传 | `GET` 已确认走 APIG（`GET /cd-cloud-pipeline-exeplan/v2/exeplan`）；`POST / DELETE` 经 2026-12-10 现网确认 APIG 无此路由且无法开通，保留 Web BFF 并在现有方案上优化 |
 
 由负责人核实上述接口在现网 APIG 网关的可用性、请求路径、方法、鉴权头及响应结构后，更新本表并进入下一阶段设计。
 
@@ -64,7 +64,7 @@
    - 当本地期望关闭（`mr_trigger=false`）：删除该 `schemeId` 下的全部远端绑定；远端返回 `404` 或「不存在」视作删除成功（幂等）。
    - `POST` 创建请求超时不盲目立即重试，交给下一轮对账先查列表——若远端已落成则直接回填 `mr_binding_id`，避免重复创建。
 3. **取消新建方案时的全量级联回滚**：新建执行方案时若步骤 3（MR 绑定）失败，不再回滚整个执行方案，而是保留已建成的本地与远端方案主体，将 `mr_sync_status` 标记为 `pending` 交由对账流程补齐。
-4. **每日构建执行计划复用同类模式**：`ExecutionPlan` 存在相同的局部失败与漏删/漏建风险，后续可复用同套期望状态与对账框架。
+4. **每日构建执行计划复用同类模式（读走 APIG、写留会话内幂等优化）**：`ExecutionPlan` 存在相同的局部失败与漏删/漏建风险；鉴于 2026-12-10 已确认 `POST/DELETE` 无法脱离用户 Cookie 迁至 APIG，仅其**读对账**（差异识别、创建前查重、创建后回查）走 APIG 通道，写侧采用阶段 1B 模式（用户会话内幂等重试、SSO 过期透出 401 重登提示、本地脏状态修复及前端告警与一键重推），不纳入无会话纯后台自动写对账。
 
 ### D4：分阶段实施路径
 
