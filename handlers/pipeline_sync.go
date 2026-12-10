@@ -8,16 +8,16 @@ import (
 
 	commonAudit "code-common/backend/audit"
 	"code-pipeline/models"
-	"code-pipeline/services"
 
+	pipelinesvc "code-pipeline/services/pipeline"
 	"github.com/gin-gonic/gin"
 )
 
 // ConfirmSyncRequest 确认同步提交 Payload
-type ConfirmSyncRequest = services.ConfirmSyncRequest
+type ConfirmSyncRequest = pipelinesvc.ConfirmSyncRequest
 
 // SyncSingleItemRequest 单条/分项定向同步请求
-type SyncSingleItemRequest = services.SyncSingleItemRequest
+type SyncSingleItemRequest = pipelinesvc.SyncSingleItemRequest
 
 // FetchPipelineInfoFromRemote 根据 pipeline_id 调用配置接口获取三方流水线系统中的名称等信息
 func (h *Handlers) FetchPipelineInfoFromRemote(c *gin.Context) {

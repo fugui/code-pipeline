@@ -7,16 +7,16 @@ import (
 
 	commonAudit "code-common/backend/audit"
 	"code-pipeline/models"
-	"code-pipeline/services"
 
+	pipelinesvc "code-pipeline/services/pipeline"
 	"github.com/gin-gonic/gin"
 )
 
 // PipelineGroupRequest 流水线组请求结构体
-type PipelineGroupRequest = services.PipelineGroupInput
+type PipelineGroupRequest = pipelinesvc.PipelineGroupInput
 
 // PipelineGroupResponse 流水线组响应结构体 (包含实时方案数统计)
-type PipelineGroupResponse = services.PipelineGroupSummary
+type PipelineGroupResponse = pipelinesvc.PipelineGroupSummary
 
 // AttachDetachPipelinesRequest 批量关联/解绑流水线请求结构体
 type AttachDetachPipelinesRequest struct {

@@ -8,16 +8,16 @@ import (
 
 	commonAudit "code-common/backend/audit"
 	"code-pipeline/models"
-	"code-pipeline/services"
 
+	pipelinesvc "code-pipeline/services/pipeline"
 	"github.com/gin-gonic/gin"
 )
 
 // PipelineRequest 流水线输入结构体
-type PipelineRequest = services.PipelineInput
+type PipelineRequest = pipelinesvc.PipelineInput
 
 // ExecutionSchemeRequest 执行方案输入结构体
-type ExecutionSchemeRequest = services.ExecutionSchemeInput
+type ExecutionSchemeRequest = pipelinesvc.ExecutionSchemeInput
 
 // GetPipelines 获取流水线列表
 func (h *Handlers) GetPipelines(c *gin.Context) {

@@ -9,8 +9,8 @@ import (
 	commonAudit "code-common/backend/audit"
 	"code-pipeline/models"
 	"code-pipeline/repositories"
-	"code-pipeline/services"
 
+	reposvc "code-pipeline/services/repo"
 	"github.com/gin-gonic/gin"
 )
 
@@ -52,7 +52,7 @@ func (h *Handlers) GetManagedApprovals(c *gin.Context) {
 
 // CreateManagedApproval 提交代码仓或保护分支创建申请
 func (h *Handlers) CreateManagedApproval(c *gin.Context) {
-	var req services.CreateApprovalInput
+	var req reposvc.CreateApprovalInput
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request format"})
 		return
@@ -198,7 +198,7 @@ func (h *Handlers) ListApprovalReviewers(c *gin.Context) {
 
 // CreateApprovalReviewer 新增审核人员配置（管理员专属）
 func (h *Handlers) CreateApprovalReviewer(c *gin.Context) {
-	var req services.ApprovalReviewerInput
+	var req reposvc.ApprovalReviewerInput
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request format"})
 		return
@@ -230,7 +230,7 @@ func (h *Handlers) UpdateApprovalReviewer(c *gin.Context) {
 		return
 	}
 
-	var req services.ApprovalReviewerInput
+	var req reposvc.ApprovalReviewerInput
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request format"})
 		return

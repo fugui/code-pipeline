@@ -13,8 +13,8 @@ import (
 	commonAuth "code-common/backend/auth"
 	commonModels "code-common/backend/models"
 	"code-pipeline/models"
-	"code-pipeline/services"
 
+	authsvc "code-pipeline/services/auth"
 	"github.com/gin-gonic/gin"
 )
 
@@ -69,7 +69,7 @@ func (h *Handlers) StartCodeHubOAuth(c *gin.Context) {
 	resources := parseQueryResources(c.QueryArray("resources"))
 	redirect, err := mgr.BuildAuthorizeURLWithResources(c.Request.Context(), uc.UserID, returnTo, resources)
 	if err != nil {
-		if errors.Is(err, services.ErrInvalidOAuthResources) {
+		if errors.Is(err, authsvc.ErrInvalidOAuthResources) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "授权仓库列表超出长度限制或格式非法"})
 			return
 		}

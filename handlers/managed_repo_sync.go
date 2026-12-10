@@ -9,8 +9,8 @@ import (
 	commonAudit "code-common/backend/audit"
 	"code-pipeline/models"
 	"code-pipeline/repositories"
-	"code-pipeline/services"
 
+	reposvc "code-pipeline/services/repo"
 	"github.com/gin-gonic/gin"
 )
 
@@ -22,7 +22,7 @@ func (h *Handlers) UpdateManagedRepo(c *gin.Context) {
 		return
 	}
 
-	var req services.UpdateManagedRepoInput
+	var req reposvc.UpdateManagedRepoInput
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
 		return
@@ -48,7 +48,7 @@ func (h *Handlers) UpdateManagedRepo(c *gin.Context) {
 
 // BatchUpdateManagedRepos 批量修订被管代码仓元数据，并仅推送其中 sync_to_bench=true 的仓库
 func (h *Handlers) BatchUpdateManagedRepos(c *gin.Context) {
-	var req services.BatchUpdateManagedReposInput
+	var req reposvc.BatchUpdateManagedReposInput
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
 		return

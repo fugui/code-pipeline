@@ -6,8 +6,8 @@ import (
 	"net/http"
 
 	commonAudit "code-common/backend/audit"
-	"code-pipeline/services"
 
+	pipelinesvc "code-pipeline/services/pipeline"
 	"github.com/gin-gonic/gin"
 )
 
@@ -27,7 +27,7 @@ func (h *Handlers) ReportExecutionLog(c *gin.Context) {
 
 	report, err := h.svc.Execution.ReportExecutionLog(c.Request.Context(), rawData, c.Request.URL.Path)
 	if err != nil {
-		var repErr *services.ExecutionReportError
+		var repErr *pipelinesvc.ExecutionReportError
 		if errors.As(err, &repErr) {
 			c.JSON(repErr.HTTPStatus, gin.H{
 				"code":  repErr.Code,

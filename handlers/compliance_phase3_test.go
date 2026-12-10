@@ -18,6 +18,7 @@ import (
 	"code-pipeline/services"
 	"code-pipeline/services/clients/codehub"
 
+	compliancesvc "code-pipeline/services/compliance"
 	"github.com/gin-gonic/gin"
 	"gorm.io/datatypes"
 )
@@ -178,7 +179,7 @@ func TestCompliancePhase3_BaselinesExemptionsAndBatchRemediationHTTP(t *testing.
 	if wBatchPlan.Code != http.StatusOK {
 		t.Fatalf("expected 200 batch plan, got %d body=%s", wBatchPlan.Code, wBatchPlan.Body.String())
 	}
-	var batchPlanResp services.BatchRemediationPlanResponse
+	var batchPlanResp compliancesvc.BatchRemediationPlanResponse
 	_ = json.Unmarshal(wBatchPlan.Body.Bytes(), &batchPlanResp)
 	if batchPlanResp.TotalRepos != 2 || batchPlanResp.ReadyRepos != 2 {
 		t.Fatalf("unexpected batch plan response: %+v", batchPlanResp)

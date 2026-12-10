@@ -4,8 +4,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"code-pipeline/services"
-
+	reposvc "code-pipeline/services/repo"
 	"github.com/gin-gonic/gin"
 )
 
@@ -52,7 +51,7 @@ func (h *Handlers) CheckMergeGate(c *gin.Context) {
 		return
 	}
 
-	res := h.svc.MergeGate.Check(c.Request.Context(), services.MergeGateParams{
+	res := h.svc.MergeGate.Check(c.Request.Context(), reposvc.MergeGateParams{
 		ProjectID: projectID,
 		MRIid:     mrIid,
 		Username:  username,

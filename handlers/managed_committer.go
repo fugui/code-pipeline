@@ -10,13 +10,13 @@ import (
 	commonAuth "code-common/backend/auth"
 	"code-pipeline/models"
 	"code-pipeline/repositories"
-	"code-pipeline/services"
 
+	reposvc "code-pipeline/services/repo"
 	"github.com/gin-gonic/gin"
 )
 
 // changeLogEntry 类型别名，兼容同包单测
-type changeLogEntry = services.CommitterChangeLogEntry
+type changeLogEntry = reposvc.CommitterChangeLogEntry
 
 // GetCommitters 分页查询 Committer 列表
 func (h *Handlers) GetCommitters(c *gin.Context) {
@@ -86,7 +86,7 @@ func (h *Handlers) CreateCommitter(c *gin.Context) {
 	if !requireSuperAdmin(c) {
 		return
 	}
-	var req services.CreateCommitterInput
+	var req reposvc.CreateCommitterInput
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的请求格式"})
 		return
@@ -118,7 +118,7 @@ func (h *Handlers) UpdateCommitter(c *gin.Context) {
 		return
 	}
 
-	var req services.UpdateCommitterInput
+	var req reposvc.UpdateCommitterInput
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的请求格式"})
 		return

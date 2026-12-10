@@ -7,11 +7,15 @@ import (
 
 	"code-pipeline/models"
 	"code-pipeline/repositories"
-	"code-pipeline/services/clients/bench"
+	authsvc "code-pipeline/services/auth"
+	benchclient "code-pipeline/services/clients/bench"
 	"code-pipeline/services/clients/codehub"
-	"code-pipeline/services/clients/pipeline"
-	"code-pipeline/services/clients/star"
-	"code-pipeline/services/clients/token"
+	pipelineclient "code-pipeline/services/clients/pipeline"
+	starclient "code-pipeline/services/clients/star"
+	tokenclient "code-pipeline/services/clients/token"
+	compliancesvc "code-pipeline/services/compliance"
+	pipelinesvc "code-pipeline/services/pipeline"
+	reposvc "code-pipeline/services/repo"
 	"code-pipeline/utils"
 
 	"gorm.io/gorm"
@@ -20,49 +24,49 @@ import (
 // ContainerOptions 允许测试或调用方按需覆写外部客户端与队列节流参数
 type ContainerOptions struct {
 	HTTPClient         *http.Client
-	PipelineClient     pipeline.Client
+	PipelineClient     pipelineclient.Client
 	CodeHubClient      codehub.Client
-	StarClient         star.StarClient
-	BenchSyncClient    bench.BenchSyncClient
-	BranchAuditor      BranchAuditor
-	GroupSyncQueue     *GroupSyncQueue
+	StarClient         starclient.StarClient
+	BenchSyncClient    benchclient.BenchSyncClient
+	BranchAuditor      reposvc.BranchAuditor
+	GroupSyncQueue     *reposvc.GroupSyncQueue
 	GroupSyncStepDelay *time.Duration
-	OAuthTokenManager  *OAuthTokenManager
+	OAuthTokenManager  *authsvc.OAuthTokenManager
 }
 
 // Container 聚合后端全部仓储、外部客户端、后台队列与领域服务实例
 type Container struct {
 	Store           *repositories.Store
 	Cfg             *models.Config
-	TokenManager    *token.TokenManager
-	PipelineClient  pipeline.Client
+	TokenManager    *tokenclient.TokenManager
+	PipelineClient  pipelineclient.Client
 	CodeHubClient   codehub.Client
-	StarClient      star.StarClient
-	BenchSyncClient bench.BenchSyncClient
-	BranchAuditor   BranchAuditor
-	GroupSyncQueue  *GroupSyncQueue
-	CommitterCache  *CommitterCache
-	MergeGateEngine *MergeGateEngine
+	StarClient      starclient.StarClient
+	BenchSyncClient benchclient.BenchSyncClient
+	BranchAuditor   reposvc.BranchAuditor
+	GroupSyncQueue  *reposvc.GroupSyncQueue
+	CommitterCache  *reposvc.CommitterCache
+	MergeGateEngine *reposvc.MergeGateEngine
 
-	Auth                  *AuthService
-	SystemOptions         *SystemOptionsService
-	Languages             *LanguageService
-	MR                    *MRService
-	Execution             *ExecutionService
-	Repos                 *RepoService
-	Pipelines             *PipelineService
-	Schemes               *ExecutionSchemeService
-	PipelineSync          *PipelineSyncService
-	ManagedGroups         *ManagedGroupService
-	ManagedRepos          *ManagedRepoService
-	Approvals             *ManagedApprovalService
-	ApprovalReviewers     *ApprovalReviewerService
-	Compliance            *ComplianceService
-	ComplianceScheduler   *ComplianceScheduler
-	ComplianceRemediation *ComplianceRemediationService
-	Committers            *CommitterService
-	MergeGate             *MergeGateService
-	OAuthTokenManager     *OAuthTokenManager
+	Auth                  *authsvc.AuthService
+	SystemOptions         *authsvc.SystemOptionsService
+	Languages             *pipelinesvc.LanguageService
+	MR                    *pipelinesvc.MRService
+	Execution             *pipelinesvc.ExecutionService
+	Repos                 *pipelinesvc.CIRepoService
+	Pipelines             *pipelinesvc.PipelineService
+	Schemes               *pipelinesvc.ExecutionSchemeService
+	PipelineSync          *pipelinesvc.PipelineSyncService
+	ManagedGroups         *reposvc.GroupService
+	ManagedRepos          *reposvc.RepoService
+	Approvals             *reposvc.ApprovalService
+	ApprovalReviewers     *reposvc.ApprovalReviewerService
+	Compliance            *compliancesvc.ComplianceService
+	ComplianceScheduler   *compliancesvc.ComplianceScheduler
+	ComplianceRemediation *compliancesvc.RemediationService
+	Committers            *reposvc.CommitterService
+	MergeGate             *reposvc.MergeGateService
+	OAuthTokenManager     *authsvc.OAuthTokenManager
 }
 
 // NewContainer 基于注入的 *gorm.DB 与 *models.Config 指针装配完整的三层 DI 服务容器
@@ -89,7 +93,7 @@ func NewContainer(db *gorm.DB, cfg *models.Config, opts *ContainerOptions) *Cont
 	}
 
 	store := repositories.NewStore(db)
-	tokenMgr := token.NewTokenManager(cfg.PipelineSystem.APIG, apigHTTPClient)
+	tokenMgr := tokenclient.NewTokenManager(cfg.PipelineSystem.APIG, apigHTTPClient)
 
 	codehubLimiter := utils.NewRateLimiter(utils.RateLimiterOptions{
 		PerMinute: cfg.CodeHub.RateLimitPerMinute,
@@ -97,109 +101,111 @@ func NewContainer(db *gorm.DB, cfg *models.Config, opts *ContainerOptions) *Cont
 		HourBurst: cfg.CodeHub.RateLimitHourBurst,
 	})
 
-	pipelineClient := o.PipelineClient
-	if pipelineClient == nil {
-		var pStore pipeline.Store
+	pClient := o.PipelineClient
+	if pClient == nil {
+		var pStore pipelineclient.Store
 		if db != nil {
-			pStore = pipeline.NewGormPipelineStore(db)
+			pStore = pipelineclient.NewGormPipelineStore(db)
 		}
-		pc := pipeline.NewHTTPClient(cfg.PipelineSystem, tokenMgr, pStore, pipelineHTTPClient)
+		pc := pipelineclient.NewHTTPClient(cfg.PipelineSystem, tokenMgr, pStore, pipelineHTTPClient)
 		pc.SetAPIGHTTPClient(apigHTTPClient)
-		pipelineClient = pc
+		pClient = pc
 	}
 
-	codehubClient := o.CodeHubClient
-	if codehubClient == nil {
+	chClient := o.CodeHubClient
+	if chClient == nil {
 		ch := codehub.NewHTTPClient(cfg.EffectiveCodeHubConfig(), httpClient)
 		ch.SetRateLimiter(codehubLimiter)
-		codehubClient = ch
+		chClient = ch
 	}
 
-	starClient := o.StarClient
-	if starClient == nil {
-		starClient = star.NewStarClient(cfg.StarSmartSheet, httpClient)
+	sClient := o.StarClient
+	if sClient == nil {
+		sClient = starclient.NewStarClient(cfg.StarSmartSheet, httpClient)
 	}
 
-	benchClient := o.BenchSyncClient
-	if benchClient == nil {
-		var bStore bench.BenchSyncStore
+	bClient := o.BenchSyncClient
+	if bClient == nil {
+		var bStore benchclient.BenchSyncStore
 		if db != nil {
-			bStore = bench.NewGormBenchSyncStore(db)
+			bStore = benchclient.NewGormBenchSyncStore(db)
 		}
-		benchClient = bench.NewBenchSyncClient(cfg.BenchSync, cfg.Auth, bStore, httpClient)
+		bClient = benchclient.NewBenchSyncClient(cfg.BenchSync, cfg.Auth, bStore, httpClient)
 	}
 
 	branchAuditor := o.BranchAuditor
 	if branchAuditor == nil {
-		branchAuditor = NewBranchAuditor(db, codehubClient)
+		branchAuditor = reposvc.NewBranchAuditor(db, chClient)
 	}
 
 	syncQueue := o.GroupSyncQueue
 	if syncQueue == nil {
-		stepDelay := DefaultGroupSyncStepDelay
+		stepDelay := reposvc.DefaultGroupSyncStepDelay
 		if o.GroupSyncStepDelay != nil {
 			stepDelay = *o.GroupSyncStepDelay
 		}
-		syncQueue = NewGroupSyncQueue(db, codehubClient, benchClient, branchAuditor, stepDelay)
+		syncQueue = reposvc.NewGroupSyncQueue(db, chClient, bClient, branchAuditor, stepDelay)
 	}
 
-	committerCache := NewCommitterCache()
-	mergeGateEngine := NewDefaultMergeGateEngine(committerCache)
-	langService := NewLanguageService(cfg)
-	complianceSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, codehubClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
-	complianceScheduler := NewComplianceScheduler(store.Compliance, store.ManagedRepos, complianceSvc, branchAuditor, cfg)
+	committerCache := reposvc.NewCommitterCache()
+	mergeGateEngine := reposvc.NewDefaultMergeGateEngine(committerCache)
+	langService := pipelinesvc.NewLanguageService(cfg)
+	complianceSvc := compliancesvc.NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	complianceScheduler := compliancesvc.NewComplianceScheduler(store.Compliance, store.ManagedRepos, complianceSvc, branchAuditor, cfg)
 	complianceScheduler.SetRateLimiter(codehubLimiter)
-	remediationSvc := NewComplianceRemediationService(complianceSvc, store.Compliance, store.ManagedRepos, codehubClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	remediationSvc := compliancesvc.NewRemediationService(complianceSvc, store.Compliance, store.ManagedRepos, chClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
 
-	// OAuth 用户身份管理器：仅配置启用且 DB 就绪时创建；nil 时全部调用回落服务 token（灰度开关）
+	// OAuth 用户身份管理器：仅配置启用且 DB 就绪时创建；nil 时不注入以避免 typed-nil 接口陷阱
 	oauthMgr := o.OAuthTokenManager
 	if oauthMgr == nil && cfg.CodeHubOAuth.Enabled && db != nil {
-		oauthMgr = NewOAuthTokenManager(cfg.EffectiveCodeHubOAuthConfig(), store.OauthTokens, httpClient)
+		oauthMgr = authsvc.NewOAuthTokenManager(cfg.EffectiveCodeHubOAuthConfig(), store.OauthTokens, httpClient)
 	}
-	remediationSvc.SetOAuthTokenManager(oauthMgr)
+	if oauthMgr != nil {
+		remediationSvc.SetOAuthTokenResolver(oauthMgr)
+	}
 
 	// bench 克隆走 30 分钟仓级 CI token（仅 OAuth 启用时注入；换发失败时 code-bench 回落既有凭证）
-	if httpBench, ok := benchClient.(*bench.HTTPBenchSyncClient); ok && oauthMgr.Enabled() {
+	if httpBench, ok := bClient.(*benchclient.HTTPBenchSyncClient); ok && oauthMgr != nil && oauthMgr.Enabled() {
 		httpBench.SetCloneTokenIssuer(func(ctx context.Context, userID uint, projectID string) (string, error) {
 			token, _, err := oauthMgr.CreateCIToken(ctx, userID, projectID)
 			return token, err
 		})
 	}
 
-	approvalsSvc := NewManagedApprovalService(store.Approvals, store.ApprovalReviewers, store.Users, store.ManagedGroups, store.ManagedRepos, codehubClient, benchClient)
+	approvalsSvc := reposvc.NewApprovalService(store.Approvals, store.ApprovalReviewers, store.Users, store.ManagedGroups, store.ManagedRepos, chClient, bClient)
 	approvalsSvc.SetBaselineInitializer(remediationSvc)
 
 	return &Container{
 		Store:           store,
 		Cfg:             cfg,
 		TokenManager:    tokenMgr,
-		PipelineClient:  pipelineClient,
-		CodeHubClient:   codehubClient,
-		StarClient:      starClient,
-		BenchSyncClient: benchClient,
+		PipelineClient:  pClient,
+		CodeHubClient:   chClient,
+		StarClient:      sClient,
+		BenchSyncClient: bClient,
 		BranchAuditor:   branchAuditor,
 		GroupSyncQueue:  syncQueue,
 		CommitterCache:  committerCache,
 		MergeGateEngine: mergeGateEngine,
 
-		Auth:                  NewAuthService(store.Users, cfg),
-		SystemOptions:         NewSystemOptionsService(store.Users),
+		Auth:                  authsvc.NewAuthService(store.Users, cfg),
+		SystemOptions:         authsvc.NewSystemOptionsService(store.Users),
 		Languages:             langService,
-		MR:                    NewMRService(store.MrExec, store.CodeRepos, codehubClient),
-		Execution:             NewExecutionService(store.MrExec, store.Pipelines, store.ManagedRepos, store.CodeRepos, cfg),
-		Repos:                 NewRepoService(store.CodeRepos, store.Users, store.Pipelines, pipelineClient, codehubClient, cfg),
-		Pipelines:             NewPipelineService(store.Pipelines, store, pipelineClient, cfg),
-		Schemes:               NewExecutionSchemeService(store.Pipelines, store.CodeRepos, pipelineClient, langService, cfg),
-		PipelineSync:          NewPipelineSyncService(store.Pipelines, store.CodeRepos, store, pipelineClient),
-		ManagedGroups:         NewManagedGroupService(store.ManagedGroups, store.ManagedRepos, store.Compliance, store, codehubClient, syncQueue),
-		ManagedRepos:          NewManagedRepoService(store.ManagedRepos, store.ManagedGroups, store.Users, store.CodeRepos, codehubClient, benchClient, branchAuditor),
+		MR:                    pipelinesvc.NewMRService(store.MrExec, store.CodeRepos, chClient),
+		Execution:             pipelinesvc.NewExecutionService(store.MrExec, store.Pipelines, store.ManagedRepos, store.CodeRepos, cfg),
+		Repos:                 pipelinesvc.NewCIRepoService(store.CodeRepos, store.Users, store.Pipelines, pClient, chClient, cfg),
+		Pipelines:             pipelinesvc.NewPipelineService(store.Pipelines, store, pClient, cfg),
+		Schemes:               pipelinesvc.NewExecutionSchemeService(store.Pipelines, store.CodeRepos, pClient, langService, cfg),
+		PipelineSync:          pipelinesvc.NewPipelineSyncService(store.Pipelines, store.CodeRepos, store, pClient),
+		ManagedGroups:         reposvc.NewGroupService(store.ManagedGroups, store.ManagedRepos, store.Compliance, store, chClient, syncQueue),
+		ManagedRepos:          reposvc.NewRepoService(store.ManagedRepos, store.ManagedGroups, store.Users, store.CodeRepos, chClient, bClient, branchAuditor),
 		Approvals:             approvalsSvc,
-		ApprovalReviewers:     NewApprovalReviewerService(store.ApprovalReviewers, store.Approvals, store.Users, store.ManagedGroups),
+		ApprovalReviewers:     reposvc.NewApprovalReviewerService(store.ApprovalReviewers, store.Approvals, store.Users, store.ManagedGroups),
 		Compliance:            complianceSvc,
 		ComplianceScheduler:   complianceScheduler,
 		ComplianceRemediation: remediationSvc,
-		Committers:            NewCommitterService(store.Committers, store.Users, store.ManagedRepos, starClient, benchClient, committerCache),
-		MergeGate:             NewMergeGateService(mergeGateEngine, store.Committers),
+		Committers:            reposvc.NewCommitterService(store.Committers, store.Users, store.ManagedRepos, sClient, bClient, committerCache),
+		MergeGate:             reposvc.NewMergeGateService(mergeGateEngine, store.Committers),
 		OAuthTokenManager:     oauthMgr,
 	}
 }

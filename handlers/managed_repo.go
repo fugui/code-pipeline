@@ -9,14 +9,14 @@ import (
 	commonAudit "code-common/backend/audit"
 	"code-pipeline/models"
 	"code-pipeline/repositories"
-	"code-pipeline/services"
 
+	reposvc "code-pipeline/services/repo"
 	"github.com/gin-gonic/gin"
 )
 
 // CreateManagedGroup 引入被管顶层根组
 func (h *Handlers) CreateManagedGroup(c *gin.Context) {
-	var req services.CreateManagedGroupInput
+	var req reposvc.CreateManagedGroupInput
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request format"})
 		return
@@ -123,7 +123,7 @@ func (h *Handlers) CreateManagedBranch(c *gin.Context) {
 
 // ConfigureManagedACL 成员或群组授权配置
 func (h *Handlers) ConfigureManagedACL(c *gin.Context) {
-	var req services.ConfigureManagedACLInput
+	var req reposvc.ConfigureManagedACLInput
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request format"})
 		return

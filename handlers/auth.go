@@ -12,8 +12,8 @@ import (
 	commonAuth "code-common/backend/auth"
 	commonModels "code-common/backend/models"
 	"code-pipeline/models"
-	"code-pipeline/services"
 
+	authsvc "code-pipeline/services/auth"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -100,7 +100,7 @@ func (h *Handlers) Login(c *gin.Context) {
 
 	result, err := h.svc.Auth.Login(c.Request.Context(), req.Email, req.Username, req.Password, c.ClientIP())
 	if err != nil {
-		var auditFail *services.LoginAuditFailure
+		var auditFail *authsvc.LoginAuditFailure
 		if errors.As(err, &auditFail) {
 			commonAudit.SetAuditContext(c, "auth", "login", commonModels.AuditLevelP2,
 				auditFail.Summary,

@@ -18,6 +18,7 @@ import (
 	"code-pipeline/services"
 	"code-pipeline/services/clients/codehub"
 
+	compliancesvc "code-pipeline/services/compliance"
 	"github.com/gin-gonic/gin"
 	"gorm.io/datatypes"
 )
@@ -215,7 +216,7 @@ func TestComplianceRemediationHTTP_RBACPlanApplyRollbackAndAudit(t *testing.T) {
 	if wOwnerPlan.Code != http.StatusOK {
 		t.Fatalf("expected 200 for owner plan, got %d (%s)", wOwnerPlan.Code, wOwnerPlan.Body.String())
 	}
-	var planResp services.RemediationPlan
+	var planResp compliancesvc.RemediationPlan
 	_ = json.Unmarshal(wOwnerPlan.Body.Bytes(), &planResp)
 	if planResp.PlanHash == "" {
 		t.Fatalf("expected non-empty plan_hash")
@@ -230,7 +231,7 @@ func TestComplianceRemediationHTTP_RBACPlanApplyRollbackAndAudit(t *testing.T) {
 	if wOwnerApply.Code != http.StatusOK {
 		t.Fatalf("expected 200 for owner apply, got %d (%s)", wOwnerApply.Code, wOwnerApply.Body.String())
 	}
-	var applyResp services.RemediationExecutionResponse
+	var applyResp compliancesvc.RemediationExecutionResponse
 	_ = json.Unmarshal(wOwnerApply.Body.Bytes(), &applyResp)
 	if applyResp.RemediationLog == nil || applyResp.RemediationLog.ID == 0 || applyResp.Report == nil {
 		t.Fatalf("unexpected apply HTTP response: %+v", applyResp)

@@ -18,6 +18,7 @@ import (
 	"code-pipeline/services"
 	"code-pipeline/utils"
 
+	authsvc "code-pipeline/services/auth"
 	"github.com/gin-gonic/gin"
 )
 
@@ -115,7 +116,7 @@ func setupOAuthHandlerRouter(t *testing.T, enabled bool) (*gin.Engine, string, *
 		},
 	}
 
-	var mgr *services.OAuthTokenManager
+	var mgr *authsvc.OAuthTokenManager
 	repo := newMemoryOAuthRepo()
 	if enabled {
 		tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -140,7 +141,7 @@ func setupOAuthHandlerRouter(t *testing.T, enabled bool) (*gin.Engine, string, *
 			CITokenTTL:    30 * time.Minute,
 		}
 		cfg.CodeHubOAuth = oauthCfg
-		mgr = services.NewOAuthTokenManager(oauthCfg, repo, tokenSrv.Client())
+		mgr = authsvc.NewOAuthTokenManager(oauthCfg, repo, tokenSrv.Client())
 	}
 
 	svc := &services.Container{
@@ -437,7 +438,7 @@ func setupOAuthHandlerRouterWithResources(t *testing.T, resources []string) (*gi
 		CodeHubOAuth: oauthCfg,
 	}
 	repo := newMemoryOAuthRepo()
-	mgr := services.NewOAuthTokenManager(oauthCfg, repo, http.DefaultClient)
+	mgr := authsvc.NewOAuthTokenManager(oauthCfg, repo, http.DefaultClient)
 	svc := &services.Container{Cfg: &cfg, OAuthTokenManager: mgr}
 	h := New(svc, &cfg, nil)
 	r := gin.New()

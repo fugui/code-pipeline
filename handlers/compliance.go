@@ -11,8 +11,8 @@ import (
 	commonAuth "code-common/backend/auth"
 	"code-pipeline/models"
 	"code-pipeline/repositories"
-	"code-pipeline/services"
 
+	compliancesvc "code-pipeline/services/compliance"
 	"github.com/gin-gonic/gin"
 )
 
@@ -38,7 +38,7 @@ func (h *Handlers) UpdateGlobalComplianceBaseline(c *gin.Context) {
 		return
 	}
 
-	before, updated, err := h.svc.Compliance.UpdateGlobalBaseline(c.Request.Context(), services.ComplianceBaselineUpdateInput{
+	before, updated, err := h.svc.Compliance.UpdateGlobalBaseline(c.Request.Context(), compliancesvc.ComplianceBaselineUpdateInput{
 		Name:        req.Name,
 		Description: req.Description,
 		Rules:       req.Rules,
@@ -99,7 +99,7 @@ func (h *Handlers) CreateComplianceBaseline(c *gin.Context) {
 	}
 
 	// 保持既有行为：从 c.GetUint("user_id") 读取 CreatorID
-	baseline, err := h.svc.Compliance.CreateBaseline(c.Request.Context(), services.ComplianceBaselineCreateInput{
+	baseline, err := h.svc.Compliance.CreateBaseline(c.Request.Context(), compliancesvc.ComplianceBaselineCreateInput{
 		Name:        req.Name,
 		Description: req.Description,
 		IsDefault:   req.IsDefault,
@@ -140,7 +140,7 @@ func (h *Handlers) UpdateComplianceBaseline(c *gin.Context) {
 		return
 	}
 
-	before, updated, err := h.svc.Compliance.UpdateBaseline(c.Request.Context(), uint(id), services.ComplianceBaselineUpdateInput{
+	before, updated, err := h.svc.Compliance.UpdateBaseline(c.Request.Context(), uint(id), compliancesvc.ComplianceBaselineUpdateInput{
 		Name:        req.Name,
 		Description: req.Description,
 		IsDefault:   req.IsDefault,
@@ -374,7 +374,7 @@ func (h *Handlers) GetManagedDashboardStats(c *gin.Context) {
 
 // GetDefaultComplianceRules 获取系统内置的默认合规规则集
 func (h *Handlers) GetDefaultComplianceRules(c *gin.Context) {
-	c.JSON(http.StatusOK, services.DefaultComplianceRules())
+	c.JSON(http.StatusOK, compliancesvc.DefaultComplianceRules())
 }
 
 // TriggerRepoRemoteProtectionCheck 管理员主动触发远程保护状态查询
@@ -423,7 +423,7 @@ func (h *Handlers) ApplyRepoComplianceRemediation(c *gin.Context) {
 		return
 	}
 
-	var req services.ApplyRemediationRequest
+	var req compliancesvc.ApplyRemediationRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的请求格式"})
 		return
@@ -572,7 +572,7 @@ func (h *Handlers) CreateRepoComplianceExemption(c *gin.Context) {
 	}
 
 	uc := commonAuth.GetUserContext(c)
-	entry, err := h.svc.Compliance.CreateRepoExemption(c.Request.Context(), uint(id), services.ComplianceExemptionCreateInput{
+	entry, err := h.svc.Compliance.CreateRepoExemption(c.Request.Context(), uint(id), compliancesvc.ComplianceExemptionCreateInput{
 		CheckKey:    req.CheckKey,
 		Reason:      req.Reason,
 		ExpiresAt:   expTime,
@@ -620,7 +620,7 @@ func (h *Handlers) DeleteRepoComplianceExemption(c *gin.Context) {
 
 // BatchPlanComplianceRemediation 批量「一键合格」Dry-Run Diff 影响评估预览（管理员专属）
 func (h *Handlers) BatchPlanComplianceRemediation(c *gin.Context) {
-	var req services.BatchRemediationPlanRequest
+	var req compliancesvc.BatchRemediationPlanRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的批量预览请求参数"})
 		return
@@ -636,7 +636,7 @@ func (h *Handlers) BatchPlanComplianceRemediation(c *gin.Context) {
 
 // BatchApplyComplianceRemediation 并发信号量限流执行批量「一键合格」（管理员专属，P1 审计）
 func (h *Handlers) BatchApplyComplianceRemediation(c *gin.Context) {
-	var req services.BatchRemediationApplyRequest
+	var req compliancesvc.BatchRemediationApplyRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的批量下发请求参数"})
 		return
