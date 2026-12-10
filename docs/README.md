@@ -45,7 +45,8 @@ docs/
 │   ├── 01-legacy-table-preservation-and-prefix-policy.md         # ADR-01：存量业务表锁定表名与新表 pipeline_ 前缀策略
 │   ├── 02-backend-three-layer-di-refactoring.md                  # ADR-02：后端三层 DI 重构与零接口破坏兼容边界
 │   ├── 03-frontend-de-monolith-and-vanilla-css.md                # ADR-03：前端巨石拆解、React Router 化与 100% Vanilla CSS 治理
-│   └── 04-third-party-sync-reliability-and-apig-migration.md    # ADR-04：执行方案三方同步可靠性治理与 BFF 全量切换 APIG（提议）
+│   ├── 04-third-party-sync-reliability-and-apig-migration.md    # ADR-04：执行方案三方同步可靠性治理与 BFF 全量切换 APIG（提议）
+│   └── 05-backend-domain-package-reorganization.md               # ADR-05：后端 handlers 与 services 按粗粒度业务域子包化重组（提议）
 ├── 06-ops/                                                       # 运维、验证与发布指南
 │   ├── 01-verification-and-deployment-guide.md                   # TEST_DB_DSN 隔离验证、静态扫描门禁与现网灰度回滚指南
 │   └── 02-repo-compliance-operation-guide.md                     # 代码仓合规治理与一键合格全角色操作指南
@@ -65,6 +66,7 @@ docs/
 | **查阅全局路线图与量化清零指标** | [01-roadmap.md](./04-tasks/01-roadmap.md) |
 | **核对现网 HTTP 路由与兼容性契约** | [01-http-api-contract.md](./03-api/01-http-api-contract.md) |
 | **查看后端三层 DI 与拆分目标** | [02-backend-di-and-clients.md](./02-design/02-backend-di-and-clients.md) |
+| **评审后端业务域子包重组方案** | [05-backend-domain-package-reorganization.md](./05-adr/05-backend-domain-package-reorganization.md) |
 | **查看前端组件拆解与 Vanilla CSS 规范** | [03-frontend-architecture-and-css.md](./02-design/03-frontend-architecture-and-css.md) |
 | **查看代码仓审批流与架构强绑定设计** | [07-repo-creation-approval-and-arch-binding.md](./02-design/07-repo-creation-approval-and-arch-binding.md) |
 | **查看代码仓合规检查与一键合格设计** | [08-repo-compliance-and-auto-remediation.md](./02-design/08-repo-compliance-and-auto-remediation.md) |
