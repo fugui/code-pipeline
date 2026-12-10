@@ -294,6 +294,5 @@ func (s *MRService) HandleWebhook(ctx context.Context, rawBytes []byte, eventHea
 		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to save webhook event", err)
 	}
 
-	log.Printf("[Webhook] Successfully recorded MR event: %s (#%d) action=%s by %s", repoName, event.MrNum, action, authorName)
 	return &WebhookHandleResult{EventID: event.ID}, nil
 }
