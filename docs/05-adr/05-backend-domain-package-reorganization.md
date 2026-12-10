@@ -1,6 +1,6 @@
 # ADR-05：后端 `handlers` 与 `services` 按粗粒度业务域子包化重组
 
-- **状态**：提议 (Proposed)，待架构师团队评审
+- **状态**：已采纳并实施 (Accepted & Implemented)
 - **日期**：2026-12-10
 - **关联文档**：[ADR-02](./02-backend-three-layer-di-refactoring.md) · [01-system-architecture.md](../02-design/01-system-architecture.md) · [02-backend-di-and-clients.md](../02-design/02-backend-di-and-clients.md) · [01-http-api-contract.md](../03-api/01-http-api-contract.md)
 
@@ -117,7 +117,7 @@ flowchart TD
 | 序号 | 现状跨文件引用 | 归属调整与解耦方式 | 精确接口 / 类型签名 |
 | :---: | :--- | :--- | :--- |
 | **1** | `compliance_scheduler.go` 调用 `BranchAuditor.AuditAllReposBranches` | `branch_audit.go` 归入 `services/repo/`；`services/compliance/scheduler.go` 本地定义消费端单方法接口 `BranchAuditor`，由 `Container` 注入 `repo.GormBranchAuditor` | `type BranchAuditor interface { AuditAllReposBranches(ctx context.Context) }` |
-| **2** | `compliance_remediation.go` 持有 `*OAuthTokenManager` 并调用 `Enabled()` 与 `ResolveAccessToken(...)` | `oauth_token_manager.go` 归入 `services/auth/`；`services/compliance/` 本地定义消费端 2 方法接口 `OAuthTokenResolver` | `type OAuthTokenResolver interface { Enabled() bool; ResolveAccessToken(ctx context.Context, userID uint) (token, source string, err error) }`<br>⚠️ **`container.go` 装配防坑**：仅当 `oauthMgr != nil` 时调用 `SetOAuthTokenResolver(oauthMgr)`，严禁将 `(*auth.OAuthTokenManager)(nil)` 直接赋给接口，规避 Go typed-nil 陷阱 |
+| **2** | `compliance_remediation.go` 持有 `*OAuthTokenManager` 并调用 `Enabled()` 与 `ResolveAccessToken(...)` | `oauth_token_manager.go` 归入 `services/auth/`；`services/compliance/` 本地定义消费端 2 方法接口 `OAuthTokenResolver`；同时将 `ErrOAuthUnavailable` 哨兵定义下沉至 `services/svcerr/errors.go`（`auth.ErrOAuthUnavailable` 保持同名转发），确保 `services/compliance` 零跨包引用 `services/auth` | `type OAuthTokenResolver interface { Enabled() bool; ResolveAccessToken(ctx context.Context, userID uint) (token, source string, err error) }`<br>⚠️ **`container.go` 装配防坑**：仅当 `oauthMgr != nil` 时调用 `SetOAuthTokenResolver(oauthMgr)`，严禁将 `(*auth.OAuthTokenManager)(nil)` 直接赋给接口，规避 Go typed-nil 陷阱 |
 | **3** | `managed_approval_service.go` 依赖接口 `BaselineInitializer`（原定义在 `compliance_remediation.go`） | 将 `BaselineInitializer` 接口定义**下沉至消费者** `services/repo/approval_service.go`；`compliance.ComplianceRemediationService`（或 `compliance.RemediationService`）隐式实现 | `type BaselineInitializer interface { EnsureProtectedBranchTwoStep(ctx context.Context, projectID, branchName string) error; InitializeSafeBaselineForNewRepo(ctx context.Context, repo *models.ManagedRepository, operatorID uint) (string, error) }` |
 | **4** | `committer_service.go` 复用 `system_options_service.go` 中定义的 `DeptOptionItem` | 将纯数据传输结构体 `DeptOptionItem` 上移至 `models/shared.go`，`services/auth` 与 `services/repo` 共同引用 `models.DeptOptionItem` | `models.DeptOptionItem`（字段与 JSON Tag 100% 不变） |
 

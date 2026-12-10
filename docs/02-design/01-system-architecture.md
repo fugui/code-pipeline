@@ -14,11 +14,11 @@ flowchart LR
     Browser["独立访问浏览器 (/pipeline/*)"] -->|单二进制 embed 静态资源| Server
     FE -->|"/pipeline/api/* 或 /api/* (JWT)"| Server["code-pipeline 后端<br/>(code-common/backend/server.Run)"]
 
-    subgraph Backend["code-pipeline Go 服务"]
-        MW["Audit & Auth 中间件链"] --> Handlers["handlers (瘦 HTTP 适配层)"]
-        Handlers --> Services["services (领域服务 + 异步 Worker)"]
-        Services --> Repos["repositories (GORM 数据访问层)"]
-        Services --> Clients["clients (外部集成客户端接口)"]
+    subgraph Backend["code-pipeline Go 服务（ADR-05 四域镜像子包）"]
+        MW["Audit & Auth 中间件链"] --> Handlers["handlers 根门面 (handlers.go + routes.go)<br/>→ handlers/{auth,pipeline,repo,compliance} + handlers/httpx"]
+        Handlers --> Services["services 根门面 (container.go)<br/>→ services/{auth,pipeline,repo,compliance} + services/svcerr"]
+        Services --> Repos["repositories (Store 聚合 GORM 数据访问层)"]
+        Services --> Clients["services/clients/{codehub,pipeline,star,bench,token}"]
     end
 
     Repos -->|共享 PostgreSQL 连接池| PG[("PostgreSQL<br/>(16 张自有表 + 5 张共享只读表)")]
@@ -43,9 +43,9 @@ flowchart LR
 2. 初始化数据库连接（`database.InitDB`），仅对 16 张自有表执行 `AutoMigrate`，严禁生产环境迁移共享表。
 3. 初始化全局审计引擎（`commonAudit.Init`）、种子管理员（`commonAuth.EnsureSeedAdmin`）、默认合规基线与 Committer 门禁缓存。
 4. 构建可取消的根生命周期上下文 `rootCtx, rootCancel := signal.NotifyContext(...)`。
-5. 按序实例化并装配 `AppContainer`：`Repositories -> External Clients -> Domain Services -> Workers -> Handlers`。
-6. 启动后台队列 Worker（`GroupSyncQueue.Start(rootCtx)`）。
-7. 注册全部 Gin 路由，并在 `commonServer.Options.OnShutdown` 中依次关闭后台队列（`rootCancel()` + 等待 Worker 安全退出）与审计引擎（`commonAudit.Close(ctx)`）。
+5. 按序实例化并装配 `services.Container`（`services/container.go`）：`Repositories -> External Clients (services/clients/{codehub,pipeline,star,bench,token}) -> Domain Services (services/{auth,pipeline,repo,compliance}) -> Workers -> Handlers (handlers/{auth,pipeline,repo,compliance})`。
+6. 启动后台队列 Worker（`GroupSyncQueue.Start(...)`、`ComplianceScheduler.Start(...)`、`OAuthTokenManager.StartBackground(...)`）。
+7. 注册全部 Gin 路由（`handlers/routes.go` 创建 `pub` / `authed` / `admin` 路由组并委派至四大业务域子包），并在 `commonServer.Options.OnShutdown` 中依次关闭后台调度与审计引擎（`commonAudit.Close(ctx)`）。
 
 > **重点修复项**：原 `main.go` 将 `context.Background()` 传入 `services.StartGroupSyncQueue`，导致进程关闭时同步队列无法优雅停机；且原 `StartBranchAuditTimer` 仅输出日志无实际定时器，M2 将其直接清理。
 
@@ -59,6 +59,7 @@ flowchart LR
 ### 2.3 并发与 IO 可靠性治理
 - **有界并发扇出**：原 `handlers/mr.go` 的 `GetMrListFromGit` 对所有活跃仓库无上限并发起 Goroutine，M2 改由 Service 层使用带上限信号量（如 `maxConcurrency = 10`）与 `errgroup`/WaitGroup 并发池执行，防止仓库数增长打爆远端或本地连接池。
 - **执行日志落盘目录可配置与测试隔离**：原 `handlers/execution.go` 硬编码写相对路径 `"logs/build_logs"` 导致单测污染源码目录（已遗留 `handlers/logs/`）。重构后将上报日志根目录抽为可配置选项（默认 `"logs"`），测试显式注入 `t.TempDir()`，同时严格保持单测清理与 `.gitignore` 规则。
+- **后端域子包边界隔离**（详见 [ADR-05](../05-adr/05-backend-domain-package-reorganization.md)）：`handlers/` 与 `services/` 采用镜像四域子包（`auth` / `pipeline` / `repo` / `compliance`）+ 极薄根门面架构，四个业务域子包间在编译期保持严格 DAG、零互相 `import`；测试公共基座统一收敛于 `internal/testutil/db.go`。
 
 ---
 
