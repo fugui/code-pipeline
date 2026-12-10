@@ -68,12 +68,12 @@ export const ArchTreeSelect: React.FC<ArchTreeSelectProps> = ({
   }
 
   return (
-    <div ref={containerRef} className="code-arch-tree-select">
+    <div ref={containerRef} className="code-mrepo-arch-tree-select">
       <div
         role="button"
         tabIndex={disabled ? -1 : 0}
         aria-expanded={open}
-        className={`code-arch-tree-trigger${open ? ' code-arch-tree-trigger--open' : ''}${disabled ? ' code-arch-tree-trigger--disabled' : ''}`}
+        className={`code-mrepo-arch-tree-trigger${open ? ' code-mrepo-arch-tree-trigger--open' : ''}${disabled ? ' code-mrepo-arch-tree-trigger--disabled' : ''}`}
         onClick={() => {
           if (!disabled) setOpen(prev => !prev)
         }}
@@ -88,17 +88,17 @@ export const ArchTreeSelect: React.FC<ArchTreeSelectProps> = ({
         }}
       >
         {selectedNode ? (
-          <span className="code-arch-tree-value" title={selectedNode.full_path}>
+          <span className="code-mrepo-arch-tree-value" title={selectedNode.full_path}>
             {selectedNode.full_path || selectedNode.name_cn || selectedNode.identifier}
           </span>
         ) : (
-          <span className="code-arch-tree-placeholder">{placeholder}</span>
+          <span className="code-mrepo-arch-tree-placeholder">{placeholder}</span>
         )}
 
         {allowClear && selectedNode && !disabled && (
           <button
             type="button"
-            className="code-arch-tree-clear"
+            className="code-mrepo-arch-tree-clear"
             title="清空选择"
             onClick={handleClear}
           >
@@ -106,20 +106,20 @@ export const ArchTreeSelect: React.FC<ArchTreeSelectProps> = ({
           </button>
         )}
 
-        <span className="code-arch-tree-arrow">
+        <span className="code-mrepo-arch-tree-arrow">
           <ChevronDown size={14} />
         </span>
       </div>
 
       {open && !disabled && (
-        <div className="code-arch-tree-dropdown">
-          <div className="code-arch-tree-search-box">
+        <div className="code-mrepo-arch-tree-dropdown">
+          <div className="code-mrepo-arch-tree-search-box">
             <input
               type="text"
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
               placeholder="搜索产品 / 子系统 / 功能组..."
-              className="code-arch-tree-search-input"
+              className="code-mrepo-arch-tree-search-input"
               autoFocus
               onKeyDown={(e) => {
                 if (e.key === 'Escape') setOpen(false)
@@ -127,9 +127,9 @@ export const ArchTreeSelect: React.FC<ArchTreeSelectProps> = ({
             />
           </div>
 
-          <div className="code-arch-tree-list">
+          <div className="code-mrepo-arch-tree-list">
             {filteredItems.length === 0 ? (
-              <div className="code-arch-tree-empty">暂无匹配的架构树节点</div>
+              <div className="code-mrepo-arch-tree-empty">暂无匹配的架构树节点</div>
             ) : (
               filteredItems.map(({ node, depth, selectable, directChildCount, directAvailableCount }) => {
                 const isSelected = value === node.id
@@ -138,26 +138,26 @@ export const ArchTreeSelect: React.FC<ArchTreeSelectProps> = ({
                     key={node.id}
                     aria-disabled={!selectable}
                     title={node.full_path}
-                    className={`code-arch-tree-option${isSelected ? ' code-arch-tree-option--selected' : ''}${!selectable ? ' code-arch-tree-option--disabled' : ''}`}
+                    className={`code-mrepo-arch-tree-option${isSelected ? ' code-mrepo-arch-tree-option--selected' : ''}${!selectable ? ' code-mrepo-arch-tree-option--disabled' : ''}`}
                     style={{ paddingLeft: `${12 + depth * 16}px` }}
                     onClick={() => {
                       if (selectable) handleSelect(node)
                     }}
                   >
-                    <span className="code-arch-tree-option-main">
-                      {depth > 0 && <span className="code-arch-tree-branch">└</span>}
+                    <span className="code-mrepo-arch-tree-option-main">
+                      {depth > 0 && <span className="code-mrepo-arch-tree-branch">└</span>}
                       <span
-                        className={`code-arch-tree-type-tag code-arch-tree-type-tag--${node.type}`}
+                        className={`code-mrepo-arch-tree-type-tag code-mrepo-arch-tree-type-tag--${node.type}`}
                       >
                         {getArchTypeLabel(node.type)}
                       </span>
-                      <span className="code-arch-tree-option-name">
+                      <span className="code-mrepo-arch-tree-option-name">
                         {node.name_cn || node.name_en || node.identifier}
                       </span>
-                      <span className="code-arch-tree-option-code">{node.identifier}</span>
+                      <span className="code-mrepo-arch-tree-option-code">{node.identifier}</span>
                     </span>
                     {selectable && (
-                      <span className="code-arch-tree-option-count">
+                      <span className="code-mrepo-arch-tree-option-count">
                         {directChildCount > 0
                           ? `可绑 ${directAvailableCount}/${directChildCount}`
                           : '无下级'}

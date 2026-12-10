@@ -1871,12 +1871,12 @@
 }
 
 /* 树状父级选择器 */
-.code-arch-tree-select {
+.code-mrepo-arch-tree-select {
   position: relative;
   width: 100%;
 }
 
-.code-arch-tree-trigger {
+.code-mrepo-arch-tree-trigger {
   width: 100%;
   min-height: 36px;
   padding: 6px 52px 6px 10px;
@@ -1893,32 +1893,32 @@
   text-align: left;
 }
 
-.code-arch-tree-trigger:hover:not(.code-arch-tree-trigger--disabled) {
+.code-mrepo-arch-tree-trigger:hover:not(.code-mrepo-arch-tree-trigger--disabled) {
   border-color: var(--color-border-hover);
 }
 
-.code-arch-tree-trigger--open {
+.code-mrepo-arch-tree-trigger--open {
   border-color: var(--color-primary);
 }
 
-.code-arch-tree-trigger--disabled {
+.code-mrepo-arch-tree-trigger--disabled {
   opacity: 0.6;
   cursor: not-allowed;
 }
 
-.code-arch-tree-value {
+.code-mrepo-arch-tree-value {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   flex: 1;
 }
 
-.code-arch-tree-placeholder {
+.code-mrepo-arch-tree-placeholder {
   color: var(--color-text-muted);
   flex: 1;
 }
 
-.code-arch-tree-clear {
+.code-mrepo-arch-tree-clear {
   position: absolute;
   right: 28px;
   top: 50%;
@@ -1932,11 +1932,11 @@
   align-items: center;
 }
 
-.code-arch-tree-clear:hover {
+.code-mrepo-arch-tree-clear:hover {
   color: var(--color-text-primary);
 }
 
-.code-arch-tree-arrow {
+.code-mrepo-arch-tree-arrow {
   position: absolute;
   right: 10px;
   top: 50%;
@@ -1947,7 +1947,7 @@
   align-items: center;
 }
 
-.code-arch-tree-dropdown {
+.code-mrepo-arch-tree-dropdown {
   position: absolute;
   top: 100%;
   left: 0;
@@ -1961,13 +1961,13 @@
   overflow: hidden;
 }
 
-.code-arch-tree-search-box {
+.code-mrepo-arch-tree-search-box {
   padding: 8px;
   border-bottom: 1px solid var(--color-border-subtle);
   background: var(--color-bg-surface);
 }
 
-.code-arch-tree-search-input {
+.code-mrepo-arch-tree-search-input {
   width: 100%;
   padding: 6px 10px;
   border-radius: var(--radius-sm);
@@ -1979,16 +1979,16 @@
   outline: none;
 }
 
-.code-arch-tree-search-input:focus {
+.code-mrepo-arch-tree-search-input:focus {
   border-color: var(--color-border-focus);
 }
 
-.code-arch-tree-list {
+.code-mrepo-arch-tree-list {
   max-height: 260px;
   overflow-y: auto;
 }
 
-.code-arch-tree-option {
+.code-mrepo-arch-tree-option {
   padding: 7px 12px;
   cursor: pointer;
   display: flex;
@@ -2000,22 +2000,22 @@
   transition: var(--transition-fast);
 }
 
-.code-arch-tree-option:hover:not(.code-arch-tree-option--disabled) {
+.code-mrepo-arch-tree-option:hover:not(.code-mrepo-arch-tree-option--disabled) {
   background: var(--color-bg-hover);
 }
 
-.code-arch-tree-option--selected {
+.code-mrepo-arch-tree-option--selected {
   background: var(--color-primary-subtle);
   color: var(--color-primary);
   font-weight: 600;
 }
 
-.code-arch-tree-option--disabled {
+.code-mrepo-arch-tree-option--disabled {
   color: var(--color-text-muted);
   cursor: not-allowed;
 }
 
-.code-arch-tree-option-main {
+.code-mrepo-arch-tree-option-main {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -2023,13 +2023,13 @@
   min-width: 0;
 }
 
-.code-arch-tree-branch {
+.code-mrepo-arch-tree-branch {
   color: var(--color-text-muted);
   font-size: 12px;
   flex-shrink: 0;
 }
 
-.code-arch-tree-type-tag {
+.code-mrepo-arch-tree-type-tag {
   padding: 1px 6px;
   border-radius: var(--radius-xs);
   font-size: 10px;
@@ -2037,41 +2037,41 @@
   flex-shrink: 0;
 }
 
-.code-arch-tree-type-tag--product {
+.code-mrepo-arch-tree-type-tag--product {
   background: var(--color-bg-muted);
   color: var(--color-text-muted);
 }
 
-.code-arch-tree-type-tag--subsystem {
+.code-mrepo-arch-tree-type-tag--subsystem {
   background: var(--color-info-subtle);
   color: var(--color-info);
 }
 
-.code-arch-tree-type-tag--group {
+.code-mrepo-arch-tree-type-tag--group {
   background: var(--color-primary-subtle);
   color: var(--color-primary);
 }
 
-.code-arch-tree-option-name {
+.code-mrepo-arch-tree-option-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.code-arch-tree-option-code {
+.code-mrepo-arch-tree-option-code {
   font-family: var(--font-family-mono);
   font-size: 11px;
   color: var(--color-text-secondary);
   flex-shrink: 0;
 }
 
-.code-arch-tree-option-count {
+.code-mrepo-arch-tree-option-count {
   font-size: 11px;
   color: var(--color-text-muted);
   flex-shrink: 0;
 }
 
-.code-arch-tree-empty {
+.code-mrepo-arch-tree-empty {
   padding: 16px;
   text-align: center;
   color: var(--color-text-muted);
