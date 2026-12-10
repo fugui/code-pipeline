@@ -109,7 +109,11 @@ func (h *Handlers) SyncSingleExecutionSchemeItem(c *gin.Context) {
 	if req.Direction == "push_to_remote" {
 		pushTimeout := 90 * time.Second
 		if h.cfg != nil {
-			if candidate := h.cfg.PipelineSystem.EffectiveHTTPTimeout() + 30*time.Second; candidate > pushTimeout {
+			baseTimeout := h.cfg.PipelineSystem.EffectiveHTTPTimeout()
+			if apigTimeout := h.cfg.PipelineSystem.APIG.EffectiveTimeout(); apigTimeout > baseTimeout {
+				baseTimeout = apigTimeout
+			}
+			if candidate := baseTimeout + 30*time.Second; candidate > pushTimeout {
 				pushTimeout = candidate
 			}
 		}
