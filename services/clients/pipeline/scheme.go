@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -138,105 +139,137 @@ func (c *HTTPClient) buildMergedCustomAttributes(scheme *models.ExecutionScheme,
 	return escapedCustomAttributes, nil
 }
 
-// createExecutionSchemeStep 步骤二：创建执行方案（关联代码检查任务）
-func (c *HTTPClient) createExecutionSchemeStep(ctx context.Context, pipelineBusinessID string, scheme *models.ExecutionScheme, taskID, repoURL string, headers map[string]string) (string, error) {
+// createExecutionSchemeStep 步骤二：创建执行方案（关联代码检查任务；若三方因幽灵重名冲突报错，自动加短后缀重试）
+func (c *HTTPClient) createExecutionSchemeStep(ctx context.Context, pipelineBusinessID string, scheme *models.ExecutionScheme, taskID, repoURL string, headers map[string]string) (string, string, error) {
 	var apiURLStr string
 	if c.cfg.EnableAPIGAuth {
 		apiURLStr = c.cfg.APIG.ResolveRouteURL(models.APIGRouteExecutionScheme)
 		if apiURLStr == "" {
-			return "", fmt.Errorf("apig.base_url (or routes.execution_scheme) not configured")
+			return "", "", fmt.Errorf("apig.base_url (or routes.execution_scheme) not configured")
 		}
 	} else {
 		apiURLStr = c.cfg.CreateExecutionSchemeURL
 		if apiURLStr == "" {
-			return "", fmt.Errorf("create_execution_scheme_url not configured")
+			return "", "", fmt.Errorf("create_execution_scheme_url not configured")
 		}
 	}
 
 	tmpl := c.cfg.CreateExecutionSchemeBody
 	if tmpl == "" {
-		return "", fmt.Errorf("create_execution_scheme_body not configured")
+		return "", "", fmt.Errorf("create_execution_scheme_body not configured")
 	}
 
 	escapedCustomAttributes, err := c.buildMergedCustomAttributes(scheme, taskID, repoURL)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 
-	schemeName := scheme.Name
+	baseName := strings.TrimSpace(scheme.Name)
+	if baseName == "" {
+		return "", "", fmt.Errorf("execution scheme name cannot be empty")
+	}
 	formattedEmpID := c.ResolveOperatorIdentifier(ctx)
 
-	payload, err := utils.RenderJSONTemplate(tmpl, map[string]string{
-		"SCHEME_NAME":       schemeName,
-		"NAME":              schemeName,
-		"PIPELINE_ID":       pipelineBusinessID,
-		"USER_EMAIL":        formattedEmpID,
-		"CUSTOM_ATTRIBUTES": escapedCustomAttributes,
-	})
-	if err != nil {
-		return "", fmt.Errorf("failed to render create_execution_scheme_body template: %w", err)
-	}
-
-	log.Printf("[SyncCreateScheme] Step 2: Creating Execution Scheme. URL: %s", apiURLStr)
-
-	var body []byte
-	if c.cfg.EnableAPIGAuth {
-		body, err = c.sendAPIGRequest(ctx, apigDomainPipeline, "POST", apiURLStr, payload, utils.HTTPOptions{}, []int{http.StatusOK, http.StatusCreated}, "APIGCreateExecutionSchemeStep")
-	} else {
-		body, err = c.sendRequest(ctx, "POST", apiURLStr, payload, utils.HTTPOptions{
-			Headers: headers,
-		}, []int{http.StatusOK, http.StatusCreated}, "CreateExecutionSchemeStep")
-	}
-	if err != nil {
-		return "", err
-	}
-
-	var createResp struct {
-		Result  string `json:"result"`
-		Message string `json:"message"`
-	}
-	if err := json.Unmarshal(body, &createResp); err != nil {
-		log.Printf("[SyncCreateScheme] Step 2: Failed to parse create response: %v, Body: %s", err, string(body))
-		return "", fmt.Errorf("failed to parse create execution scheme response: %w", err)
-	}
-
-	if createResp.Result != "success" {
-		log.Printf("[SyncCreateScheme] Step 2: Create response result is not success: %s, Message: %s", createResp.Result, createResp.Message)
-		return "", fmt.Errorf("failed to create execution scheme: status %s, message %s", createResp.Result, createResp.Message)
-	}
-
-	log.Printf("[SyncCreateScheme] Step 2: Create success. Fetching scheme ID for name: %s", schemeName)
-
-	var extID string
-	for retry := 0; retry < 3; retry++ {
-		if retry > 0 {
-			time.Sleep(500 * time.Millisecond)
+	var lastDupCode, lastDupMsg string
+	for attempt := 0; attempt <= maxNameConflictRetries; attempt++ {
+		candidateName := baseName
+		if attempt > 0 {
+			candidateName = generateConflictSafeName(baseName)
 		}
 
-		entities, err := c.FetchRemoteExecutionSchemes(ctx, pipelineBusinessID, headers)
+		payload, err := utils.RenderJSONTemplate(tmpl, map[string]string{
+			"SCHEME_NAME":       candidateName,
+			"NAME":              candidateName,
+			"PIPELINE_ID":       pipelineBusinessID,
+			"USER_EMAIL":        formattedEmpID,
+			"CUSTOM_ATTRIBUTES": escapedCustomAttributes,
+		})
 		if err != nil {
-			log.Printf("[SyncCreateScheme] Step 2: Failed to fetch remote execution schemes (retry %d): %v", retry, err)
-			continue
+			return "", "", fmt.Errorf("failed to render create_execution_scheme_body template: %w", err)
 		}
 
-		for _, entity := range entities {
-			if entity.Name == schemeName {
-				extID = entity.ID
+		log.Printf("[SyncCreateScheme] Step 2: Creating Execution Scheme. URL: %s, Name: %s (attempt %d)", apiURLStr, candidateName, attempt+1)
+
+		var body []byte
+		if c.cfg.EnableAPIGAuth {
+			body, err = c.sendAPIGRequest(ctx, apigDomainPipeline, "POST", apiURLStr, payload, utils.HTTPOptions{}, []int{http.StatusOK, http.StatusCreated}, "APIGCreateExecutionSchemeStep")
+		} else {
+			body, err = c.sendRequest(ctx, "POST", apiURLStr, payload, utils.HTTPOptions{
+				Headers: headers,
+			}, []int{http.StatusOK, http.StatusCreated}, "CreateExecutionSchemeStep")
+		}
+		if err != nil {
+			var statusErr *utils.HTTPStatusError
+			if errors.As(err, &statusErr) && len(statusErr.Body) > 0 {
+				code, msg := parseRemoteErrorEnvelope(statusErr.Body)
+				if isDuplicateRemoteNameError(code, msg) {
+					lastDupCode, lastDupMsg = code, msg
+					log.Printf("[SyncCreateScheme] Step 2: Scheme name %q conflicted remotely (HTTP %d, code=%s, message=%s), retrying with suffix", candidateName, statusErr.StatusCode, code, msg)
+					continue
+				}
+			}
+			return "", "", err
+		}
+
+		var env remoteErrorEnvelope
+		if err := json.Unmarshal(body, &env); err != nil {
+			log.Printf("[SyncCreateScheme] Step 2: Failed to parse create response: %v, Body: %s", err, string(body))
+			return "", "", fmt.Errorf("failed to parse create execution scheme response: %w", err)
+		}
+
+		var resultStr string
+		if len(env.Result) > 0 {
+			_ = json.Unmarshal(env.Result, &resultStr)
+		}
+		if resultStr != "success" {
+			code, msg := parseRemoteErrorEnvelope(body)
+			if isDuplicateRemoteNameError(code, msg) {
+				lastDupCode, lastDupMsg = code, msg
+				log.Printf("[SyncCreateScheme] Step 2: Scheme name %q conflicted remotely (code=%s, message=%s), retrying with suffix", candidateName, code, msg)
+				continue
+			}
+			if msg == "" {
+				msg = env.Message
+			}
+			log.Printf("[SyncCreateScheme] Step 2: Create response result is not success: %s, Message: %s", resultStr, msg)
+			return "", "", fmt.Errorf("failed to create execution scheme: status %s, message %s", resultStr, msg)
+		}
+
+		log.Printf("[SyncCreateScheme] Step 2: Create success. Fetching scheme ID for name: %s", candidateName)
+
+		var extID string
+		for retry := 0; retry < 3; retry++ {
+			if retry > 0 {
+				time.Sleep(500 * time.Millisecond)
+			}
+
+			entities, err := c.FetchRemoteExecutionSchemes(ctx, pipelineBusinessID, headers)
+			if err != nil {
+				log.Printf("[SyncCreateScheme] Step 2: Failed to fetch remote execution schemes (retry %d): %v", retry, err)
+				continue
+			}
+
+			for _, entity := range entities {
+				if entity.Name == candidateName {
+					extID = entity.ID
+					break
+				}
+			}
+
+			if extID != "" {
 				break
 			}
 		}
 
-		if extID != "" {
-			break
+		if extID == "" {
+			log.Printf("[SyncCreateScheme] Step 2: Failed to retrieve scheme ID by name %s after retries", candidateName)
+			return "", "", fmt.Errorf("failed to retrieve scheme ID by name %s", candidateName)
 		}
+
+		return extID, candidateName, nil
 	}
 
-	if extID == "" {
-		log.Printf("[SyncCreateScheme] Step 2: Failed to retrieve scheme ID by name %s after retries", schemeName)
-		return "", fmt.Errorf("failed to retrieve scheme ID by name %s", schemeName)
-	}
-
-	return extID, nil
+	return "", "", fmt.Errorf("execution scheme %q conflict retries exhausted (%d attempts, code: %s, message: %s)", baseName, maxNameConflictRetries+1, lastDupCode, lastDupMsg)
 }
 
 // SyncUpdateExecutionSchemeRemote 同步调用三方系统接口修改 ExecutionScheme（构建参数更新）
@@ -279,7 +312,10 @@ func (c *HTTPClient) SyncUpdateExecutionSchemeRemote(ctx context.Context, scheme
 		return err
 	}
 
-	schemeName := scheme.Name
+	schemeName := strings.TrimSpace(scheme.ExecutionSchemeName)
+	if schemeName == "" {
+		schemeName = strings.TrimSpace(scheme.Name)
+	}
 	formattedEmpID := c.ResolveOperatorIdentifier(ctx)
 
 	payload, err := utils.RenderJSONTemplate(tmpl, map[string]string{
@@ -398,13 +434,16 @@ func (c *HTTPClient) SyncCreateExecutionSchemeRemote(ctx context.Context, pipeli
 				targetTaskName = utils.ExtractRepoName(repoURL)
 			}
 
-			createdTaskID, created, err := c.createOrReuseCheckerTaskStep(ctx, repoURL, scheme.Branch, scheme.Languages, targetTaskName, headers)
+			createdTaskID, actualTaskName, created, err := c.createOrReuseCheckerTaskStep(ctx, repoURL, scheme.Branch, scheme.Languages, targetTaskName, headers)
 			if err != nil {
 				log.Printf("[Pipeline] Remote sync Step 1 failed: %v\n", err)
 				return "", err
 			}
 			taskID = createdTaskID
-			taskName = targetTaskName
+			taskName = actualTaskName
+			if strings.TrimSpace(taskName) == "" {
+				taskName = targetTaskName
+			}
 			checkerTaskCreated = created
 
 			repo.CodeCheckerTaskID = taskID
@@ -420,14 +459,17 @@ func (c *HTTPClient) SyncCreateExecutionSchemeRemote(ctx context.Context, pipeli
 	scheme.CodeCheckerTaskName = taskName
 
 	// 2. 创建执行方案（并关联代码检查任务）
-	extID, err := c.createExecutionSchemeStep(ctx, pipelineBusinessID, scheme, taskID, repoURL, headers)
+	extID, actualSchemeName, err := c.createExecutionSchemeStep(ctx, pipelineBusinessID, scheme, taskID, repoURL, headers)
 	if err != nil {
 		log.Printf("[Pipeline] Remote sync Step 2 failed: %v\n", err)
 		c.rollbackCreateExecutionScheme(ctx, scheme, checkerTaskCreated, headers, "Step 2")
 		return "", err
 	}
+	if strings.TrimSpace(actualSchemeName) == "" {
+		actualSchemeName = scheme.Name
+	}
 	scheme.ExecutionSchemeID = extID
-	scheme.ExecutionSchemeName = scheme.Name
+	scheme.ExecutionSchemeName = actualSchemeName
 
 	// 3. 创建 MR 触发关联（关联该方案）
 	if scheme.MRTrigger {
@@ -438,7 +480,7 @@ func (c *HTTPClient) SyncCreateExecutionSchemeRemote(ctx context.Context, pipeli
 			return "", err
 		}
 		scheme.MRBindingID = mrBindingID
-		scheme.MRBindingName = scheme.Name
+		scheme.MRBindingName = actualSchemeName
 	}
 
 	// 4. 创建每日构建的执行计划
@@ -450,7 +492,9 @@ func (c *HTTPClient) SyncCreateExecutionSchemeRemote(ctx context.Context, pipeli
 			return "", err
 		}
 		scheme.ExecutionPlanID = planID
-		scheme.ExecutionPlanName = scheme.Name
+		if strings.TrimSpace(scheme.ExecutionPlanName) == "" {
+			scheme.ExecutionPlanName = actualSchemeName
+		}
 	}
 
 	return extID, nil

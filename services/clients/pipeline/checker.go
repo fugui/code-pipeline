@@ -119,6 +119,18 @@ func findExactCheckerTask(infos []models.CheckerTaskInfo, taskName string) *mode
 	return nil
 }
 
+func isReusableCheckerTask(info *models.CheckerTaskInfo, repoURL string) bool {
+	if info == nil || strings.TrimSpace(info.ID) == "" {
+		return false
+	}
+	targetRepo := strings.TrimSpace(repoURL)
+	remoteRepo := strings.TrimSpace(info.RepoURL)
+	if targetRepo != "" && remoteRepo != "" {
+		return utils.NormalizeGitURL(remoteRepo) == utils.NormalizeGitURL(targetRepo)
+	}
+	return true
+}
+
 func (c *HTTPClient) queryExactCheckerTaskID(ctx context.Context, taskName string, headers map[string]string) (string, error) {
 	infos, err := c.QueryCheckerTaskInfo(ctx, taskName, headers)
 	if err != nil {
@@ -214,81 +226,120 @@ func (c *HTTPClient) BuildCheckerTaskPayloadMap(repoURL, branch, languages, task
 	return resultMap, nil
 }
 
-// CreateCheckerTaskStep 步骤一：创建代码检查执行任务（幂等：预查重 + 重名降级复用）
+// CreateCheckerTaskStep 步骤一：创建代码检查执行任务（幂等：预查重 + 同仓复用 + 幽灵重名加后缀重试）
 func (c *HTTPClient) CreateCheckerTaskStep(ctx context.Context, repoURL, branch, languages, taskName string, headers map[string]string) (string, error) {
-	taskID, _, err := c.createOrReuseCheckerTaskStep(ctx, repoURL, branch, languages, taskName, headers)
+	taskID, _, _, err := c.createOrReuseCheckerTaskStep(ctx, repoURL, branch, languages, taskName, headers)
 	return taskID, err
 }
 
-func (c *HTTPClient) createOrReuseCheckerTaskStep(ctx context.Context, repoURL, branch, languages, taskName string, headers map[string]string) (string, bool, error) {
+func (c *HTTPClient) createOrReuseCheckerTaskStep(ctx context.Context, repoURL, branch, languages, taskName string, headers map[string]string) (string, string, bool, error) {
 	apiURL := c.cfg.CreateCheckerTaskURL
 	if apiURL == "" {
-		return "", false, fmt.Errorf("create_checker_task_url not configured")
+		return "", "", false, fmt.Errorf("create_checker_task_url not configured")
 	}
 
-	finalTaskName := resolveCheckerTaskName(repoURL, taskName)
+	baseTaskName := resolveCheckerTaskName(repoURL, taskName)
+	skipBaseName := false
 
-	// POST 前预查重：远端若已精确存在同名任务则直接复用，避免重复创建或触发重名报错
-	existingInfos, preQueryErr := c.QueryCheckerTaskInfo(ctx, finalTaskName, headers)
+	// POST 前预查重：远端若已精确存在同仓同名任务则直接复用；若归属其他仓则跳过原名直接走后缀创建
+	existingInfos, preQueryErr := c.QueryCheckerTaskInfo(ctx, baseTaskName, headers)
 	if preQueryErr != nil {
 		if errors.Is(preQueryErr, utils.ErrSSOExpired) || ctx.Err() != nil {
-			return "", false, preQueryErr
+			return "", "", false, preQueryErr
 		}
-		log.Printf("[SyncCreatePlan] Step 1: Pre-POST checker task lookup warning for %q: %v", finalTaskName, preQueryErr)
-	} else if matched := findExactCheckerTask(existingInfos, finalTaskName); matched != nil && strings.TrimSpace(matched.ID) != "" {
-		log.Printf("[SyncCreatePlan] Step 1: Reusing existing remote checker task %s (%s) found before POST", matched.ID, matched.Name)
-		return strings.TrimSpace(matched.ID), false, nil
+		log.Printf("[SyncCreatePlan] Step 1: Pre-POST checker task lookup warning for %q: %v", baseTaskName, preQueryErr)
+	} else if matched := findExactCheckerTask(existingInfos, baseTaskName); matched != nil && strings.TrimSpace(matched.ID) != "" {
+		if isReusableCheckerTask(matched, repoURL) {
+			actualName := strings.TrimSpace(matched.Name)
+			if actualName == "" {
+				actualName = baseTaskName
+			}
+			log.Printf("[SyncCreatePlan] Step 1: Reusing existing remote checker task %s (%s) found before POST", matched.ID, actualName)
+			return strings.TrimSpace(matched.ID), actualName, false, nil
+		}
+		log.Printf("[SyncCreatePlan] Step 1: Remote checker task %q (%s) belongs to another repo (%s != %s), skipping base name", baseTaskName, matched.ID, matched.RepoURL, repoURL)
+		skipBaseName = true
 	}
 
-	payloadMap, err := c.BuildCheckerTaskPayloadMap(repoURL, branch, languages, finalTaskName)
-	if err != nil {
-		return "", false, err
-	}
+	var lastDupCode, lastDupMsg string
+	for attempt := 0; attempt <= maxNameConflictRetries; attempt++ {
+		candidateName := baseTaskName
+		if attempt > 0 || skipBaseName {
+			candidateName = generateConflictSafeName(baseTaskName)
+		}
 
-	log.Printf("[SyncCreatePlan] Step 1: Creating Checker Task. URL: %s", apiURL)
+		payloadMap, err := c.BuildCheckerTaskPayloadMap(repoURL, branch, languages, candidateName)
+		if err != nil {
+			return "", "", false, err
+		}
 
-	body, err := c.sendRequest(ctx, "POST", apiURL, payloadMap, utils.HTTPOptions{
-		Headers: headers,
-	}, []int{http.StatusOK, http.StatusCreated}, "CreateCheckerTaskStep")
-	if err != nil {
-		var statusErr *utils.HTTPStatusError
-		if errors.As(err, &statusErr) && len(statusErr.Body) > 0 {
-			var errResp checkerTaskStatusResp
-			if unmarshalErr := json.Unmarshal(statusErr.Body, &errResp); unmarshalErr == nil && isDuplicateCheckerTaskError(errResp.errCode(), errResp.errMessage()) {
-				log.Printf("[SyncCreatePlan] Step 1: Checker task %q already exists remotely (HTTP %d, code=%s), falling back to query & reuse", finalTaskName, statusErr.StatusCode, errResp.errCode())
-				reusedID, qErr := c.queryExactCheckerTaskID(ctx, finalTaskName, headers)
-				if qErr != nil {
-					return "", false, fmt.Errorf("checker task %q already exists (code: %s, message: %s), failed to resolve existing task ID: %w", finalTaskName, errResp.errCode(), errResp.errMessage(), qErr)
+		log.Printf("[SyncCreatePlan] Step 1: Creating Checker Task. URL: %s, Name: %s (attempt %d)", apiURL, candidateName, attempt+1)
+
+		body, err := c.sendRequest(ctx, "POST", apiURL, payloadMap, utils.HTTPOptions{
+			Headers: headers,
+		}, []int{http.StatusOK, http.StatusCreated}, "CreateCheckerTaskStep")
+
+		isDuplicate := false
+		if err != nil {
+			var statusErr *utils.HTTPStatusError
+			if !errors.As(err, &statusErr) || len(statusErr.Body) == 0 {
+				return "", "", false, err
+			}
+			code, msg := parseRemoteErrorEnvelope(statusErr.Body)
+			if !isDuplicateCheckerTaskError(code, msg) {
+				return "", "", false, err
+			}
+			isDuplicate = true
+			lastDupCode, lastDupMsg = code, msg
+		} else {
+			var statusResp checkerTaskStatusResp
+			if unmarshalErr := json.Unmarshal(body, &statusResp); unmarshalErr != nil {
+				log.Printf("[SyncCreatePlan] Step 1: Failed to parse response status: %v, Body: %s", unmarshalErr, string(body))
+				return "", "", false, fmt.Errorf("failed to parse checker task status response JSON: %w", unmarshalErr)
+			}
+			if statusResp.isFailed() {
+				code, msg := statusResp.errCode(), statusResp.errMessage()
+				if !isDuplicateCheckerTaskError(code, msg) {
+					return "", "", false, formatCheckerTaskStatusError("create", statusResp)
 				}
-				return reusedID, false, nil
+				isDuplicate = true
+				lastDupCode, lastDupMsg = code, msg
 			}
 		}
-		return "", false, err
-	}
 
-	var statusResp checkerTaskStatusResp
-	if err := json.Unmarshal(body, &statusResp); err != nil {
-		log.Printf("[SyncCreatePlan] Step 1: Failed to parse response status: %v, Body: %s", err, string(body))
-		return "", false, fmt.Errorf("failed to parse checker task status response JSON: %w", err)
-	}
-	if statusResp.isFailed() {
-		if isDuplicateCheckerTaskError(statusResp.errCode(), statusResp.errMessage()) {
-			log.Printf("[SyncCreatePlan] Step 1: Checker task %q already exists remotely (code=%s), falling back to query & reuse", finalTaskName, statusResp.errCode())
-			reusedID, qErr := c.queryExactCheckerTaskID(ctx, finalTaskName, headers)
-			if qErr != nil {
-				return "", false, fmt.Errorf("checker task %q already exists (code: %s, message: %s), failed to resolve existing task ID: %w", finalTaskName, statusResp.errCode(), statusResp.errMessage(), qErr)
+		if isDuplicate {
+			if candidateName == baseTaskName {
+				infos, qErr := c.QueryCheckerTaskInfo(ctx, baseTaskName, headers)
+				if qErr != nil {
+					if errors.Is(qErr, utils.ErrSSOExpired) || ctx.Err() != nil {
+						return "", "", false, qErr
+					}
+					log.Printf("[SyncCreatePlan] Step 1: Duplicate fallback query warning for %q: %v, retrying with suffix", baseTaskName, qErr)
+				} else if matched := findExactCheckerTask(infos, baseTaskName); matched != nil && isReusableCheckerTask(matched, repoURL) {
+					actualName := strings.TrimSpace(matched.Name)
+					if actualName == "" {
+						actualName = baseTaskName
+					}
+					log.Printf("[SyncCreatePlan] Step 1: Checker task %q already exists remotely (code=%s), reused existing task %s (%s)", baseTaskName, lastDupCode, matched.ID, actualName)
+					return strings.TrimSpace(matched.ID), actualName, false, nil
+				} else {
+					log.Printf("[SyncCreatePlan] Step 1: Checker task %q returned duplicate (code=%s) but no reusable same-repo task found remotely (ghost/cross-repo conflict), retrying with suffix", baseTaskName, lastDupCode)
+				}
+			} else {
+				log.Printf("[SyncCreatePlan] Step 1: Suffixed checker task %q also collided (code=%s), retrying with new suffix", candidateName, lastDupCode)
 			}
-			return reusedID, false, nil
+			continue
 		}
-		return "", false, formatCheckerTaskStatusError("create", statusResp)
+
+		taskID, err := c.queryExactCheckerTaskID(ctx, candidateName, headers)
+		if err != nil {
+			return "", "", false, err
+		}
+
+		return taskID, candidateName, true, nil
 	}
 
-	taskID, err := c.queryExactCheckerTaskID(ctx, finalTaskName, headers)
-	if err != nil {
-		return "", false, err
-	}
-
-	return taskID, true, nil
+	return "", "", false, fmt.Errorf("checker task %q conflict retries exhausted (%d attempts, code: %s, message: %s)", baseTaskName, maxNameConflictRetries+1, lastDupCode, lastDupMsg)
 }
 
 // SyncUpdateCheckerTaskRemote 在三方系统中修改/更新代码检查任务（PUT 方法）

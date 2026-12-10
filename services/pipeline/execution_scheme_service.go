@@ -259,7 +259,9 @@ func (s *ExecutionSchemeService) UpdateScheme(ctx context.Context, id uint, req 
 	if req.Name != "" {
 		newName := strings.TrimSpace(req.Name)
 		updates["name"] = newName
-		updates["execution_scheme_name"] = newName
+		if nameChanged {
+			updates["execution_scheme_name"] = newName
+		}
 	}
 	if req.Branchs != "" {
 		updates["branch"] = req.Branchs
@@ -303,8 +305,9 @@ func (s *ExecutionSchemeService) UpdateScheme(ctx context.Context, id uint, req 
 	if languagesChanged && repoURL != "" {
 		pendingScheme := scheme
 		pendingScheme.Languages = effectiveLanguages
-		if req.Name != "" {
+		if nameChanged {
 			pendingScheme.Name = strings.TrimSpace(req.Name)
+			pendingScheme.ExecutionSchemeName = pendingScheme.Name
 		}
 		if req.Branchs != "" {
 			pendingScheme.Branch = req.Branchs
@@ -418,11 +421,15 @@ func (s *ExecutionSchemeService) UpdateScheme(ctx context.Context, id uint, req 
 			}
 			log.Printf("[UpdateExecutionScheme] Warning: failed to create remote execution plan for scheme %d: %v", scheme.ID, planErr)
 		} else {
+			planName := strings.TrimSpace(scheme.ExecutionPlanName)
+			if planName == "" {
+				planName = scheme.Name
+			}
 			scheme.ExecutionPlanID = planID
-			scheme.ExecutionPlanName = scheme.Name
+			scheme.ExecutionPlanName = planName
 			if dbErr := s.updateSchemeFieldsIsolated(ctx, scheme.ID, map[string]interface{}{
 				"execution_plan_id":   planID,
-				"execution_plan_name": scheme.Name,
+				"execution_plan_name": planName,
 			}); dbErr != nil {
 				log.Printf("[UpdateExecutionScheme] Warning: failed saving execution plan fields for scheme %d: %v", scheme.ID, dbErr)
 			}
@@ -451,11 +458,15 @@ func (s *ExecutionSchemeService) UpdateScheme(ctx context.Context, id uint, req 
 				}
 				log.Printf("[UpdateExecutionScheme] Warning: failed to recreate remote execution plan for scheme %d: %v", scheme.ID, planErr)
 			} else {
+				planName := strings.TrimSpace(scheme.ExecutionPlanName)
+				if planName == "" {
+					planName = scheme.Name
+				}
 				scheme.ExecutionPlanID = planID
-				scheme.ExecutionPlanName = scheme.Name
+				scheme.ExecutionPlanName = planName
 				if dbErr := s.updateSchemeFieldsIsolated(ctx, scheme.ID, map[string]interface{}{
 					"execution_plan_id":   planID,
-					"execution_plan_name": scheme.Name,
+					"execution_plan_name": planName,
 				}); dbErr != nil {
 					log.Printf("[UpdateExecutionScheme] Warning: failed updating execution plan fields for scheme %d: %v", scheme.ID, dbErr)
 				}

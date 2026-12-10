@@ -594,9 +594,9 @@ func TestAPIG_Batch0NineEndpointsContracts(t *testing.T) {
 			Name:            "demo-scheme",
 			Branch:          "master",
 		}
-		extID, err := client.createExecutionSchemeStep(context.Background(), "pipe-1", scheme, "", "https://example.com/org/demo-repo.git", nil)
-		if err != nil || extID != "ext-s-1" {
-			t.Fatalf("createExecutionSchemeStep failed: extID=%q err=%v", extID, err)
+		extID, actualSchemeName, err := client.createExecutionSchemeStep(context.Background(), "pipe-1", scheme, "", "https://example.com/org/demo-repo.git", nil)
+		if err != nil || extID != "ext-s-1" || actualSchemeName != "demo-scheme" {
+			t.Fatalf("createExecutionSchemeStep failed: extID=%q actualSchemeName=%q err=%v", extID, actualSchemeName, err)
 		}
 		scheme.ExecutionSchemeID = extID
 

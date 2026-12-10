@@ -6,7 +6,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -621,4 +623,431 @@ func TestSyncCreateExecutionSchemeRemote_RollbackCleansOnlyNewlyCreatedCheckerTa
 			t.Fatalf("expected backfilled repo CodeCheckerTaskID preserved, got %q", store.repos[2002].CodeCheckerTaskID)
 		}
 	})
+}
+
+func TestGenerateConflictSafeName_LengthAndCharset(t *testing.T) {
+	t.Parallel()
+
+	pattern := regexp.MustCompile(`^DC_DCDAA_1b_bugfix_[0-9a-z]{4}$`)
+	first := generateConflictSafeName("DC_DCDAA_1b_bugfix")
+	second := generateConflictSafeName("DC_DCDAA_1b_bugfix")
+	if !pattern.MatchString(first) || !pattern.MatchString(second) {
+		t.Fatalf("unexpected generated name format: first=%q second=%q", first, second)
+	}
+	if first == second {
+		t.Fatalf("expected distinct random suffixes across consecutive calls, both got %q", first)
+	}
+
+	longBase := strings.Repeat("a", 130)
+	truncated := generateConflictSafeName(longBase)
+	if len([]rune(truncated)) > maxRemoteNameLen {
+		t.Fatalf("expected truncated length <= %d, got %d (%q)", maxRemoteNameLen, len([]rune(truncated)), truncated)
+	}
+	if !regexp.MustCompile(`^a+_[0-9a-z]{4}$`).MatchString(truncated) {
+		t.Fatalf("unexpected truncated name: %q", truncated)
+	}
+}
+
+func TestCreateCheckerTaskStep_GhostDuplicateAutoRenamesWithSuffix(t *testing.T) {
+	t.Parallel()
+
+	var mu sync.Mutex
+	var postedNames []string
+	var createdName string
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method {
+		case http.MethodGet:
+			search := r.URL.Query().Get("search")
+			mu.Lock()
+			matched := createdName != "" && strings.EqualFold(search, createdName)
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			if matched {
+				_, _ = w.Write([]byte(`{"status":"success","result":{"info":[{"id":"task-ghost-healed","name":"` + search + `","repoURL":"https://example.com/org/dcdaa.git"}]}}`))
+				return
+			}
+			// 原名查询始终为空：模拟三方删不干净/幽灵占位
+			_, _ = w.Write([]byte(`{"status":"success","result":{"info":[]}}`))
+		case http.MethodPost:
+			raw, _ := io.ReadAll(r.Body)
+			var payload struct {
+				Name string `json:"name"`
+			}
+			_ = json.Unmarshal(raw, &payload)
+			mu.Lock()
+			postedNames = append(postedNames, payload.Name)
+			if payload.Name == "DC_DCDAA_1b_bugfix" {
+				mu.Unlock()
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"error":{"code":"CC.10010203.400","message":"已存在相同任务名(不区分大小写),请修改任务名后重试"},"httpStatus":"BAD_REQUEST","status":"error"}`))
+				return
+			}
+			createdName = payload.Name
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"success"}`))
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+
+	cfg := models.PipelineSystemConfig{
+		CreateCheckerTaskURL:  server.URL + "/create",
+		QueryCheckerTaskURL:   server.URL + "/query",
+		CreateCheckerTaskBody: `{"name":"{NAME}","branch":"{REPO_BRANCH}"}`,
+	}
+	client := NewHTTPClient(cfg, nil, nil, server.Client())
+
+	taskID, actualName, created, err := client.createOrReuseCheckerTaskStep(context.Background(), "https://example.com/org/dcdaa.git", "1b_bugfix", "C++", "DC_DCDAA_1b_bugfix", nil)
+	if err != nil {
+		t.Fatalf("expected ghost duplicate auto-rename to succeed, got err: %v", err)
+	}
+	if taskID != "task-ghost-healed" || !created {
+		t.Fatalf("expected task-ghost-healed with created=true, got id=%q created=%v", taskID, created)
+	}
+	if len(postedNames) != 2 || postedNames[0] != "DC_DCDAA_1b_bugfix" {
+		t.Fatalf("expected 2 POST attempts starting with base name, got %v", postedNames)
+	}
+	if !regexp.MustCompile(`^DC_DCDAA_1b_bugfix_[0-9a-z]{4}$`).MatchString(actualName) || actualName != postedNames[1] {
+		t.Fatalf("unexpected actualName %q (posted=%v)", actualName, postedNames)
+	}
+}
+
+func TestCreateCheckerTaskStep_CrossRepoDuplicateRenamesInsteadOfReusing(t *testing.T) {
+	t.Parallel()
+
+	var mu sync.Mutex
+	var postedNames []string
+	var createdName string
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method {
+		case http.MethodGet:
+			search := r.URL.Query().Get("search")
+			mu.Lock()
+			matchedNew := createdName != "" && strings.EqualFold(search, createdName)
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			if matchedNew {
+				_, _ = w.Write([]byte(`{"status":"success","result":{"info":[{"id":"task-new-repo","name":"` + search + `","repoURL":"https://example.com/org/dcdaa.git"}]}}`))
+				return
+			}
+			// 同名任务归属另一个仓库
+			_, _ = w.Write([]byte(`{"status":"success","result":{"info":[{"id":"task-other-repo","name":"shared-name","repoURL":"https://example.com/other/repo.git"}]}}`))
+		case http.MethodPost:
+			raw, _ := io.ReadAll(r.Body)
+			var payload struct {
+				Name string `json:"name"`
+			}
+			_ = json.Unmarshal(raw, &payload)
+			mu.Lock()
+			postedNames = append(postedNames, payload.Name)
+			createdName = payload.Name
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"success"}`))
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+
+	cfg := models.PipelineSystemConfig{
+		CreateCheckerTaskURL:  server.URL + "/create",
+		QueryCheckerTaskURL:   server.URL + "/query",
+		CreateCheckerTaskBody: `{"name":"{NAME}"}`,
+	}
+	client := NewHTTPClient(cfg, nil, nil, server.Client())
+
+	taskID, actualName, created, err := client.createOrReuseCheckerTaskStep(context.Background(), "https://example.com/org/dcdaa.git", "master", "Go", "shared-name", nil)
+	if err != nil {
+		t.Fatalf("expected cross-repo duplicate to create suffixed task, got err: %v", err)
+	}
+	if taskID != "task-new-repo" || !created {
+		t.Fatalf("expected new task-new-repo created=true, got id=%q created=%v", taskID, created)
+	}
+	if len(postedNames) != 1 || postedNames[0] == "shared-name" || actualName != postedNames[0] {
+		t.Fatalf("expected 1 POST with suffixed name (skipping base name), got posted=%v actual=%q", postedNames, actualName)
+	}
+}
+
+func TestCreateCheckerTaskStep_SameRepoDuplicateStillReuses(t *testing.T) {
+	t.Parallel()
+
+	var postCalls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"success","result":{"info":[{"id":"task-same-repo","name":"DC_DCDAA_1b_bugfix","repoURL":"git@example.com:ORG/dcdaa.git"}]}}`))
+			return
+		}
+		atomic.AddInt32(&postCalls, 1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	cfg := models.PipelineSystemConfig{
+		CreateCheckerTaskURL:  server.URL + "/create",
+		QueryCheckerTaskURL:   server.URL + "/query",
+		CreateCheckerTaskBody: `{"name":"{NAME}"}`,
+	}
+	client := NewHTTPClient(cfg, nil, nil, server.Client())
+
+	taskID, actualName, created, err := client.createOrReuseCheckerTaskStep(context.Background(), "https://example.com/org/dcdaa.git", "1b_bugfix", "C++", "DC_DCDAA_1b_bugfix", nil)
+	if err != nil {
+		t.Fatalf("expected same-repo normalized URL to reuse, got err: %v", err)
+	}
+	if taskID != "task-same-repo" || actualName != "DC_DCDAA_1b_bugfix" || created {
+		t.Fatalf("unexpected result: id=%q name=%q created=%v", taskID, actualName, created)
+	}
+	if atomic.LoadInt32(&postCalls) != 0 {
+		t.Fatalf("expected 0 POST calls on pre-POST same-repo reuse, got %d", atomic.LoadInt32(&postCalls))
+	}
+}
+
+func TestCreateCheckerTaskStep_PostSuccessNoExactMatchReturnsError(t *testing.T) {
+	t.Parallel()
+
+	var created bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet {
+			w.WriteHeader(http.StatusOK)
+			if !created {
+				_, _ = w.Write([]byte(`{"status":"success","result":{"info":[]}}`))
+				return
+			}
+			// 仅返回相似名称，严禁裸取 infos[0]
+			_, _ = w.Write([]byte(`{"status":"success","result":{"info":[{"id":"wrong-id","name":"dcdaa_other"}]}}`))
+			return
+		}
+		if r.Method == http.MethodPost {
+			created = true
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"success"}`))
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer server.Close()
+
+	cfg := models.PipelineSystemConfig{
+		CreateCheckerTaskURL:  server.URL + "/create",
+		QueryCheckerTaskURL:   server.URL + "/query",
+		CreateCheckerTaskBody: `{"name":"{NAME}"}`,
+	}
+	client := NewHTTPClient(cfg, nil, nil, server.Client())
+
+	_, err := client.CreateCheckerTaskStep(context.Background(), "https://example.com/org/dcdaa.git", "master", "Go", "dcdaa", nil)
+	if err == nil || !strings.Contains(err.Error(), "dcdaa") {
+		t.Fatalf("expected exact-match error containing 'dcdaa', got: %v", err)
+	}
+}
+
+func TestSyncCreateExecutionSchemeRemote_GhostSchemeAndCheckerNameAutoSuffix(t *testing.T) {
+	t.Parallel()
+
+	var mu sync.Mutex
+	var createdCheckerName string
+	var createdSchemeName string
+	var updatedSchemeName string
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.Path, "query-checker-task"):
+			search := r.URL.Query().Get("search")
+			mu.Lock()
+			matched := createdCheckerName != "" && strings.EqualFold(search, createdCheckerName)
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			if matched {
+				_, _ = w.Write([]byte(`{"status":"success","result":{"info":[{"id":"checker-healed-1","name":"` + search + `","repoURL":"https://example.com/org/dcdaa.git"}]}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"status":"success","result":{"info":[]}}`))
+		case strings.Contains(r.URL.Path, "create-checker-task"):
+			raw, _ := io.ReadAll(r.Body)
+			var payload struct {
+				Name string `json:"name"`
+			}
+			_ = json.Unmarshal(raw, &payload)
+			if payload.Name == "DC_DCDAA_1b_bugfix" {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"status":"error","error":{"code":"CC.10010203.400","message":"已存在相同任务名(不区分大小写)"}}`))
+				return
+			}
+			mu.Lock()
+			createdCheckerName = payload.Name
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"success"}`))
+		case strings.Contains(r.URL.Path, "create-scheme") && r.Method == http.MethodPost:
+			raw, _ := io.ReadAll(r.Body)
+			var payload struct {
+				Name string `json:"name"`
+			}
+			_ = json.Unmarshal(raw, &payload)
+			if payload.Name == "DC_DCDAA_1b_bugfix" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"result":"failed","message":"已经有一个同名方案存在，不能同名创建"}`))
+				return
+			}
+			mu.Lock()
+			createdSchemeName = payload.Name
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"result":"success"}`))
+		case strings.Contains(r.URL.Path, "create-scheme/put") && r.Method == http.MethodPut:
+			raw, _ := io.ReadAll(r.Body)
+			var payload struct {
+				Name string `json:"name"`
+			}
+			_ = json.Unmarshal(raw, &payload)
+			mu.Lock()
+			updatedSchemeName = payload.Name
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"result":"success"}`))
+		case strings.Contains(r.URL.Path, "get-schemes"):
+			mu.Lock()
+			name := createdSchemeName
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			if name == "" {
+				_, _ = w.Write([]byte(`{"entities":[]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"entities":[{"id":"ext-scheme-healed","name":"` + name + `"}]}`))
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"success"}`))
+		}
+	}))
+	defer server.Close()
+
+	store := newFakePipelineStore()
+	store.pipelines[501] = models.Pipeline{ID: 501, PipelineID: "pipe-501"}
+	store.repos[3001] = models.Repository{
+		ID:      3001,
+		Name:    "dcdaa",
+		HTTPURL: "https://example.com/org/dcdaa.git",
+	}
+
+	cfg := models.PipelineSystemConfig{
+		CreateCheckerTaskURL:      server.URL + "/create-checker-task",
+		QueryCheckerTaskURL:       server.URL + "/query-checker-task",
+		CreateExecutionSchemeURL:  server.URL + "/create-scheme",
+		GetExecutionSchemeURL:     server.URL + "/get-schemes",
+		CreateExecutionSchemeBody: `{"name":"{SCHEME_NAME}","pipeline_id":"{PIPELINE_ID}","custom_attributes":"{CUSTOM_ATTRIBUTES}"}`,
+		CreateCheckerTaskBody:     `{"name":"{NAME}"}`,
+	}
+	client := NewHTTPClient(cfg, nil, store, server.Client())
+
+	scheme := models.ExecutionScheme{
+		LocalPipelineID: 501,
+		RepositoryID:    3001,
+		Name:            "DC_DCDAA_1b_bugfix",
+		Branch:          "1b_bugfix",
+		Languages:       "C++",
+	}
+	extID, err := client.SyncCreateExecutionSchemeRemote(context.Background(), "pipe-501", &scheme, nil)
+	if err != nil {
+		t.Fatalf("expected SyncCreateExecutionSchemeRemote ghost recovery to succeed, got: %v", err)
+	}
+	if extID != "ext-scheme-healed" {
+		t.Fatalf("expected extID 'ext-scheme-healed', got %q", extID)
+	}
+	if scheme.Name != "DC_DCDAA_1b_bugfix" {
+		t.Fatalf("expected local scheme.Name preserved as 'DC_DCDAA_1b_bugfix', got %q", scheme.Name)
+	}
+	if scheme.CodeCheckerTaskName != createdCheckerName || store.repos[3001].CodeCheckerTaskName != createdCheckerName {
+		t.Fatalf("expected checker task name backfilled to %q, got scheme=%q repo=%q", createdCheckerName, scheme.CodeCheckerTaskName, store.repos[3001].CodeCheckerTaskName)
+	}
+	if scheme.ExecutionSchemeName != createdSchemeName || createdSchemeName == "DC_DCDAA_1b_bugfix" {
+		t.Fatalf("expected suffixed ExecutionSchemeName backfilled, got scheme=%q created=%q", scheme.ExecutionSchemeName, createdSchemeName)
+	}
+
+	if err := client.SyncUpdateExecutionSchemeRemote(context.Background(), &scheme, "https://example.com/org/dcdaa.git", nil); err != nil {
+		t.Fatalf("SyncUpdateExecutionSchemeRemote failed: %v", err)
+	}
+	if updatedSchemeName != scheme.ExecutionSchemeName {
+		t.Fatalf("expected PUT update to use ExecutionSchemeName %q, got %q", scheme.ExecutionSchemeName, updatedSchemeName)
+	}
+}
+
+func TestCreateExecutionPlanStep_DuplicateNameAutoSuffix(t *testing.T) {
+	t.Parallel()
+
+	var mu sync.Mutex
+	var createdPlanName string
+	var postedNames []string
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.Path, "exeplan/get"):
+			mu.Lock()
+			name := createdPlanName
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			if name == "" {
+				_, _ = w.Write([]byte(`{"entities":[]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"entities":[{"id":"plan-healed-1","scheduleName":"` + name + `","pfkSchemeId":"ext-scheme-1"}]}`))
+		case strings.Contains(r.URL.Path, "exeplan/post"):
+			raw, _ := io.ReadAll(r.Body)
+			var payload struct {
+				Name string `json:"name"`
+			}
+			_ = json.Unmarshal(raw, &payload)
+			mu.Lock()
+			postedNames = append(postedNames, payload.Name)
+			if payload.Name == "DC_DCDAA_1b_bugfix" {
+				mu.Unlock()
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"result":"failed","message":"计划名称已存在"}`))
+				return
+			}
+			createdPlanName = payload.Name
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"result":"success"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	store := newFakePipelineStore()
+	store.pipelines[601] = models.Pipeline{ID: 601, PipelineID: "pipe-601", Name: "P601", ServiceID: "svc", WorkspaceID: "ws"}
+
+	cfg := models.PipelineSystemConfig{
+		GetExecutionPlanURL:     server.URL + "/exeplan/get",
+		CreateExecutionPlanURL:  server.URL + "/exeplan/post",
+		CreateExecutionPlanBody: `{"name":"{NAME}","scheme_id":"{SCHEME_ID}"}`,
+	}
+	client := NewHTTPClient(cfg, nil, store, server.Client())
+
+	scheme := models.ExecutionScheme{
+		LocalPipelineID: 601,
+		Name:            "DC_DCDAA_1b_bugfix",
+		DailyBuildTime:  "01:00",
+	}
+	planID, err := client.CreateExecutionPlanStep(context.Background(), "pipe-601", &scheme, "ext-scheme-1", nil)
+	if err != nil {
+		t.Fatalf("expected CreateExecutionPlanStep conflict auto-suffix to succeed, got err: %v", err)
+	}
+	if planID != "plan-healed-1" {
+		t.Fatalf("expected 'plan-healed-1', got %q", planID)
+	}
+	if len(postedNames) != 2 || postedNames[0] != "DC_DCDAA_1b_bugfix" || scheme.ExecutionPlanName != createdPlanName {
+		t.Fatalf("unexpected plan conflict recovery: posted=%v planName=%q created=%q", postedNames, scheme.ExecutionPlanName, createdPlanName)
+	}
 }

@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"code-pipeline/models"
@@ -636,10 +637,14 @@ func (s *PipelineSyncService) syncSinglePushToRemote(ctx context.Context, p *mod
 		}
 
 		if req.LocalID != 0 {
+			execSchemeName := strings.TrimSpace(localScheme.ExecutionSchemeName)
+			if execSchemeName == "" {
+				execSchemeName = localScheme.Name
+			}
 			dbCtx, dbCancel := context.WithTimeout(context.WithoutCancel(ctx), defaultPipelineSyncDBTimeout)
 			updErr := s.pipelineRepo.UpdateSchemeFields(dbCtx, req.LocalID, map[string]interface{}{
 				"execution_scheme_id":    newExtID,
-				"execution_scheme_name":  localScheme.Name,
+				"execution_scheme_name":  execSchemeName,
 				"mr_binding_id":          localScheme.MRBindingID,
 				"mr_binding_name":        localScheme.MRBindingName,
 				"execution_plan_id":      localScheme.ExecutionPlanID,

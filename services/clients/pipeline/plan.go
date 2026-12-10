@@ -14,22 +14,22 @@ import (
 	"code-pipeline/utils"
 )
 
-func findMatchingExecutionPlanID(plans []models.RemoteExecutionPlan, schemeID, schemeName string) string {
+func findMatchingExecutionPlan(plans []models.RemoteExecutionPlan, schemeID, schemeName string) *models.RemoteExecutionPlan {
 	if schemeID != "" {
-		for _, entity := range plans {
-			if entity.ID != "" && entity.PfkSchemeID != "" && entity.PfkSchemeID == schemeID {
-				return entity.ID
+		for i := range plans {
+			if plans[i].ID != "" && plans[i].PfkSchemeID != "" && plans[i].PfkSchemeID == schemeID {
+				return &plans[i]
 			}
 		}
 	}
 	if schemeName != "" {
-		for _, entity := range plans {
-			if entity.ID != "" && entity.ScheduleName == schemeName {
-				return entity.ID
+		for i := range plans {
+			if plans[i].ID != "" && plans[i].ScheduleName == schemeName {
+				return &plans[i]
 			}
 		}
 	}
-	return ""
+	return nil
 }
 
 // FetchRemoteExecutionPlans 从三方系统获取指定流水线的执行计划（定时任务）原始数据列表
@@ -93,6 +93,14 @@ func (c *HTTPClient) CreateExecutionPlanStep(ctx context.Context, pipelineBusine
 		return "", fmt.Errorf("failed to fetch pipeline with ID %d: %w", scheme.LocalPipelineID, err)
 	}
 
+	basePlanName := strings.TrimSpace(scheme.ExecutionPlanName)
+	if basePlanName == "" {
+		basePlanName = strings.TrimSpace(scheme.ExecutionSchemeName)
+	}
+	if basePlanName == "" {
+		basePlanName = strings.TrimSpace(scheme.Name)
+	}
+
 	// 前置幂等查重：利用 FetchRemoteExecutionPlans（APIG 模式下脱离 Cookie）按 schemeId / schemeName 查重，
 	// 若远端已存在对应计划则直接回填 execution_plan_id，防止超时重试重复创建。
 	if pipelineBusinessID != "" {
@@ -103,9 +111,14 @@ func (c *HTTPClient) CreateExecutionPlanStep(ctx context.Context, pipelineBusine
 			}
 			return "", fmt.Errorf("failed to check existing remote execution plans before create: %w", fetchErr)
 		}
-		if existingID := findMatchingExecutionPlanID(existingPlans, schemeID, scheme.Name); existingID != "" {
-			log.Printf("[SyncCreateScheme] Step 4: Found existing remote execution plan %s for scheme=%s (schemeID=%s), skipping POST create", existingID, scheme.Name, schemeID)
-			return existingID, nil
+		if matched := findMatchingExecutionPlan(existingPlans, schemeID, basePlanName); matched != nil {
+			actualName := strings.TrimSpace(matched.ScheduleName)
+			if actualName == "" {
+				actualName = basePlanName
+			}
+			scheme.ExecutionPlanName = actualName
+			log.Printf("[SyncCreateScheme] Step 4: Found existing remote execution plan %s (%s) for scheme=%s (schemeID=%s), skipping POST create", matched.ID, actualName, scheme.Name, schemeID)
+			return matched.ID, nil
 		}
 	}
 
@@ -122,63 +135,95 @@ func (c *HTTPClient) CreateExecutionPlanStep(ctx context.Context, pipelineBusine
 		stopTime = t.Add(2 * time.Hour).Format("15:04")
 	}
 
-	payload, err := utils.RenderJSONTemplate(tmpl, map[string]string{
-		"NAME":             scheme.Name,
-		"PIPELINE_ID":      pipelineBusinessID,
-		"SCHEME_ID":        schemeID,
-		"DAILY_BUILD_TIME": dailyTimeStr,
-		"STOP_TIME":        stopTime,
-		"EMPLOYEE_ID":      formattedEmpID,
-		"PIPELINE_NAME":    pipelineObj.Name,
-		"SERVICE_ID":       pipelineObj.ServiceID,
-		"WORKSPACE_ID":     pipelineObj.WorkspaceID,
-	})
-	if err != nil {
-		return "", fmt.Errorf("failed to render create_execution_plan_body template: %w", err)
-	}
-
-	log.Printf("[SyncCreateScheme] Step 4: Creating Execution Plan. URL: %s", apiURLStr)
-
-	body, err := c.sendRequest(ctx, "POST", apiURLStr, payload, utils.HTTPOptions{
-		Headers: headers,
-	}, []int{http.StatusOK, http.StatusCreated}, "CreateExecutionPlanStep")
-	if err != nil {
-		return "", err
-	}
-
-	var createResp struct {
-		Result string `json:"result"`
-	}
-	if err := json.Unmarshal(body, &createResp); err != nil {
-		return "", fmt.Errorf("failed to parse create execution plan response JSON: %w, response: %s", err, string(body))
-	}
-	if createResp.Result != "success" {
-		return "", fmt.Errorf("create execution plan failed: expected result='success', got result='%s', response: %s", createResp.Result, string(body))
-	}
-
-	var executionPlanID string
-	for retry := 0; retry < 3; retry++ {
-		if retry > 0 {
-			time.Sleep(500 * time.Millisecond)
+	var lastDupCode, lastDupMsg string
+	for attempt := 0; attempt <= maxNameConflictRetries; attempt++ {
+		candidatePlanName := basePlanName
+		if attempt > 0 {
+			candidatePlanName = generateConflictSafeName(basePlanName)
 		}
 
-		entities, err := c.FetchRemoteExecutionPlans(ctx, pipelineBusinessID, headers)
+		payload, err := utils.RenderJSONTemplate(tmpl, map[string]string{
+			"NAME":             candidatePlanName,
+			"PIPELINE_ID":      pipelineBusinessID,
+			"SCHEME_ID":        schemeID,
+			"DAILY_BUILD_TIME": dailyTimeStr,
+			"STOP_TIME":        stopTime,
+			"EMPLOYEE_ID":      formattedEmpID,
+			"PIPELINE_NAME":    pipelineObj.Name,
+			"SERVICE_ID":       pipelineObj.ServiceID,
+			"WORKSPACE_ID":     pipelineObj.WorkspaceID,
+		})
 		if err != nil {
-			log.Printf("[SyncCreateScheme] Step 4: Failed to fetch remote execution plans (retry %d): %v", retry, err)
-			continue
+			return "", fmt.Errorf("failed to render create_execution_plan_body template: %w", err)
 		}
 
-		if matchedID := findMatchingExecutionPlanID(entities, schemeID, scheme.Name); matchedID != "" {
-			executionPlanID = matchedID
-			break
+		log.Printf("[SyncCreateScheme] Step 4: Creating Execution Plan. URL: %s, Name: %s (attempt %d)", apiURLStr, candidatePlanName, attempt+1)
+
+		body, err := c.sendRequest(ctx, "POST", apiURLStr, payload, utils.HTTPOptions{
+			Headers: headers,
+		}, []int{http.StatusOK, http.StatusCreated}, "CreateExecutionPlanStep")
+		if err != nil {
+			var statusErr *utils.HTTPStatusError
+			if errors.As(err, &statusErr) && len(statusErr.Body) > 0 {
+				code, msg := parseRemoteErrorEnvelope(statusErr.Body)
+				if isDuplicateRemoteNameError(code, msg) {
+					lastDupCode, lastDupMsg = code, msg
+					log.Printf("[SyncCreateScheme] Step 4: Execution plan name %q conflicted remotely (HTTP %d, code=%s, message=%s), retrying with suffix", candidatePlanName, statusErr.StatusCode, code, msg)
+					continue
+				}
+			}
+			return "", err
 		}
+
+		var env remoteErrorEnvelope
+		if err := json.Unmarshal(body, &env); err != nil {
+			return "", fmt.Errorf("failed to parse create execution plan response JSON: %w, response: %s", err, string(body))
+		}
+		var resultStr string
+		if len(env.Result) > 0 {
+			_ = json.Unmarshal(env.Result, &resultStr)
+		}
+		if resultStr != "success" {
+			code, msg := parseRemoteErrorEnvelope(body)
+			if isDuplicateRemoteNameError(code, msg) {
+				lastDupCode, lastDupMsg = code, msg
+				log.Printf("[SyncCreateScheme] Step 4: Execution plan name %q conflicted remotely (code=%s, message=%s), retrying with suffix", candidatePlanName, code, msg)
+				continue
+			}
+			return "", fmt.Errorf("create execution plan failed: expected result='success', got result='%s', response: %s", resultStr, string(body))
+		}
+
+		var matchedPlan *models.RemoteExecutionPlan
+		for retry := 0; retry < 3; retry++ {
+			if retry > 0 {
+				time.Sleep(500 * time.Millisecond)
+			}
+
+			entities, err := c.FetchRemoteExecutionPlans(ctx, pipelineBusinessID, headers)
+			if err != nil {
+				log.Printf("[SyncCreateScheme] Step 4: Failed to fetch remote execution plans (retry %d): %v", retry, err)
+				continue
+			}
+
+			if matched := findMatchingExecutionPlan(entities, schemeID, candidatePlanName); matched != nil {
+				matchedPlan = matched
+				break
+			}
+		}
+
+		if matchedPlan == nil {
+			return "", fmt.Errorf("failed to fetch created execution plan ID for name: %s", candidatePlanName)
+		}
+
+		actualPlanName := strings.TrimSpace(matchedPlan.ScheduleName)
+		if actualPlanName == "" {
+			actualPlanName = candidatePlanName
+		}
+		scheme.ExecutionPlanName = actualPlanName
+		return matchedPlan.ID, nil
 	}
 
-	if executionPlanID == "" {
-		return "", fmt.Errorf("failed to fetch created execution plan ID for name: %s", scheme.Name)
-	}
-
-	return executionPlanID, nil
+	return "", fmt.Errorf("execution plan %q conflict retries exhausted (%d attempts, code: %s, message: %s)", basePlanName, maxNameConflictRetries+1, lastDupCode, lastDupMsg)
 }
 
 // SyncDeleteExecutionPlanRemote 单独删除三方系统中的执行计划（每日构建，保留 Web BFF 通道并对 404 保持幂等）

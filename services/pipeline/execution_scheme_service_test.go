@@ -266,4 +266,41 @@ func TestExecutionSchemeService_ContextWithoutCancelAndRunAuditHeaders(t *testin
 			t.Fatalf("expected spoofed X-User-Owner stripped, got %v", gotHeaders)
 		}
 	})
+
+	t.Run("UpdateScheme preserves remote ExecutionSchemeName when local Name is unchanged", func(t *testing.T) {
+		scheme := models.ExecutionScheme{
+			LocalPipelineID:     p.ID,
+			RepositoryID:        repo.ID,
+			Name:                "DC_DCDAA_1b_bugfix",
+			ExecutionSchemeID:   "ext-s-suffix",
+			ExecutionSchemeName: "DC_DCDAA_1b_bugfix_a3f9",
+			Branch:              "master",
+			Languages:           "GO",
+		}
+		if err := db.Create(&scheme).Error; err != nil {
+			t.Fatalf("create scheme: %v", err)
+		}
+
+		svc := NewExecutionSchemeService(store.Pipelines, store.CodeRepos, &schemeTestPipelineClient{}, nil, &models.Config{})
+		_, updated, err := svc.UpdateScheme(context.Background(), scheme.ID, ExecutionSchemeInput{
+			RepositoryID:     &repo.ID,
+			Name:             "DC_DCDAA_1b_bugfix",
+			Branchs:          "master",
+			Languages:        "GO",
+			CustomAttributes: `{"buildParameters":[{"name":"K","value":"V"}]}`,
+		}, nil)
+		if err != nil {
+			t.Fatalf("UpdateScheme failed: %v", err)
+		}
+		if updated.ExecutionSchemeName != "DC_DCDAA_1b_bugfix_a3f9" {
+			t.Fatalf("expected ExecutionSchemeName preserved as 'DC_DCDAA_1b_bugfix_a3f9', got %q", updated.ExecutionSchemeName)
+		}
+		var persisted models.ExecutionScheme
+		if err := db.First(&persisted, scheme.ID).Error; err != nil {
+			t.Fatalf("reload scheme: %v", err)
+		}
+		if persisted.ExecutionSchemeName != "DC_DCDAA_1b_bugfix_a3f9" {
+			t.Fatalf("expected DB ExecutionSchemeName preserved, got %q", persisted.ExecutionSchemeName)
+		}
+	})
 }
