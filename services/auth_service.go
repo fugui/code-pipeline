@@ -14,6 +14,7 @@ import (
 	"code-pipeline/models"
 	"code-pipeline/repositories"
 
+	"code-pipeline/services/svcerr"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -71,7 +72,7 @@ func (s *AuthService) GetAuthConfig() AuthConfigResult {
 func (s *AuthService) Login(ctx context.Context, email, username, password, clientIP string) (*LoginResult, error) {
 	authCfg := s.cfg.Auth
 	if !authCfg.StandaloneMode && !authCfg.PasswordLoginEnabled {
-		return nil, NewServiceError(http.StatusForbidden, "本地直接登录已停用，请使用主门户登录。")
+		return nil, svcerr.NewServiceError(http.StatusForbidden, "本地直接登录已停用，请使用主门户登录。")
 	}
 
 	identifier := strings.ToLower(strings.TrimSpace(email))
@@ -79,7 +80,7 @@ func (s *AuthService) Login(ctx context.Context, email, username, password, clie
 		identifier = strings.ToLower(strings.TrimSpace(username))
 	}
 	if identifier == "" {
-		return nil, NewServiceError(http.StatusBadRequest, "Email or Username is required")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "Email or Username is required")
 	}
 
 	user, err := s.userRepo.FindUserByEmailOrUsername(ctx, identifier)
@@ -125,7 +126,7 @@ func (s *AuthService) Login(ctx context.Context, email, username, password, clie
 		6*time.Hour,
 	)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "Failed to generate auth token", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to generate auth token", err)
 	}
 
 	now := time.Now()
@@ -145,28 +146,28 @@ func (s *AuthService) Login(ctx context.Context, email, username, password, clie
 func (s *AuthService) UpdatePassword(ctx context.Context, userID uint, oldPassword, newPassword string) (*models.User, error) {
 	authCfg := s.cfg.Auth
 	if !authCfg.StandaloneMode && !authCfg.PasswordLoginEnabled {
-		return nil, NewServiceError(http.StatusBadRequest, "请在 CodeBench 主控制台修改您的密码！")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "请在 CodeBench 主控制台修改您的密码！")
 	}
 
 	user, err := s.userRepo.FindUserByID(ctx, userID)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, NewServiceError(http.StatusNotFound, "User not found")
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "User not found")
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "Failed to query user", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query user", err)
 	}
 
 	if err := bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(oldPassword)); err != nil {
-		return nil, NewServiceError(http.StatusUnauthorized, "当前密码不正确")
+		return nil, svcerr.NewServiceError(http.StatusUnauthorized, "当前密码不正确")
 	}
 
 	hashed, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "Failed to hash password", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to hash password", err)
 	}
 
 	if err := s.userRepo.UpdateUserPassword(ctx, user.ID, string(hashed)); err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "Failed to update password", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to update password", err)
 	}
 
 	return user, nil
@@ -177,9 +178,9 @@ func (s *AuthService) GetMe(ctx context.Context, userID uint) (*models.User, []s
 	user, err := s.userRepo.FindUserByID(ctx, userID)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, nil, NewServiceError(http.StatusNotFound, "User not found")
+			return nil, nil, svcerr.NewServiceError(http.StatusNotFound, "User not found")
 		}
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "Failed to query user", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query user", err)
 	}
 
 	var roles []string

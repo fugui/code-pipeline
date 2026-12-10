@@ -16,6 +16,7 @@ import (
 	"code-pipeline/models"
 	"code-pipeline/repositories"
 	"code-pipeline/services/clients/codehub"
+	"code-pipeline/services/svcerr"
 	"code-pipeline/utils"
 )
 
@@ -327,7 +328,7 @@ func (s *ComplianceScheduler) EnqueueAllReposAudit(ctx context.Context, triggerT
 	if active, err := s.complianceRepo.FindActiveAuditJob(ctx); err == nil && active != nil {
 		return active, true, nil
 	} else if err != nil && !errors.Is(err, repositories.ErrNotFound) {
-		return nil, false, WrapServiceError(http.StatusInternalServerError, "查询运行中巡检任务失败", err)
+		return nil, false, svcerr.WrapServiceError(http.StatusInternalServerError, "查询运行中巡检任务失败", err)
 	}
 
 	now := time.Now()
@@ -339,7 +340,7 @@ func (s *ComplianceScheduler) EnqueueAllReposAudit(ctx context.Context, triggerT
 		UpdatedAt:   now,
 	}
 	if err := s.complianceRepo.CreateAuditJob(ctx, job); err != nil {
-		return nil, false, WrapServiceError(http.StatusInternalServerError, "创建合规巡检任务失败", err)
+		return nil, false, svcerr.WrapServiceError(http.StatusInternalServerError, "创建合规巡检任务失败", err)
 	}
 
 	runCtx := s.ensureRootCtxLocked()
@@ -361,7 +362,7 @@ func (s *ComplianceScheduler) GetActiveAuditJob(ctx context.Context) (*models.Co
 		if errors.Is(err, repositories.ErrNotFound) {
 			return nil, nil
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "查询运行中巡检任务失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询运行中巡检任务失败", err)
 	}
 	return job, nil
 }
@@ -376,16 +377,16 @@ func (s *ComplianceScheduler) CancelAuditJob(ctx context.Context, jobID uint, re
 	job, err := s.complianceRepo.FindAuditJobByID(ctx, jobID)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, NewServiceError(http.StatusNotFound, "合规巡检任务不存在")
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "合规巡检任务不存在")
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "查询合规巡检任务失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询合规巡检任务失败", err)
 	}
 
 	if job.Status == models.AuditJobStatusCancelled {
 		return job, nil
 	}
 	if job.Status != models.AuditJobStatusPending && job.Status != models.AuditJobStatusRunning {
-		return nil, NewServiceError(http.StatusConflict, "巡检任务已结束，无法取消")
+		return nil, svcerr.NewServiceError(http.StatusConflict, "巡检任务已结束，无法取消")
 	}
 
 	s.mu.Lock()
@@ -412,7 +413,7 @@ func (s *ComplianceScheduler) CancelAuditJob(ctx context.Context, jobID uint, re
 		"finished_at":   now,
 		"updated_at":    now,
 	}); err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "取消合规巡检任务失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "取消合规巡检任务失败", err)
 	}
 
 	updated, err := s.complianceRepo.FindAuditJobByID(ctx, jobID)
@@ -431,9 +432,9 @@ func (s *ComplianceScheduler) GetAuditJob(ctx context.Context, jobID uint) (*mod
 	job, err := s.complianceRepo.FindAuditJobByID(ctx, jobID)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, NewServiceError(http.StatusNotFound, "合规巡检任务不存在")
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "合规巡检任务不存在")
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "查询合规巡检任务失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询合规巡检任务失败", err)
 	}
 	return job, nil
 }

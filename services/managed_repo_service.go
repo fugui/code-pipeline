@@ -16,6 +16,8 @@ import (
 	"code-pipeline/services/clients/codehub"
 	"code-pipeline/utils"
 
+	"code-pipeline/services/clients/bench"
+	"code-pipeline/services/svcerr"
 	"gorm.io/datatypes"
 )
 
@@ -68,7 +70,7 @@ type UpdateManagedRepoResult struct {
 	Before      models.ManagedRepository
 	Updated     models.ManagedRepository
 	SyncWarning string
-	SyncResults []BenchSyncResult
+	SyncResults []bench.BenchSyncResult
 }
 
 // BatchUpdateManagedReposInput 批量修订被管代码仓元数据入参
@@ -86,7 +88,7 @@ type BatchUpdateManagedReposInput struct {
 type BatchUpdateManagedReposResult struct {
 	UpdatedCount int
 	PushedCount  int
-	SyncResults  []BenchSyncResult
+	SyncResults  []bench.BenchSyncResult
 	SyncWarning  string
 	Updates      map[string]interface{}
 }
@@ -94,21 +96,21 @@ type BatchUpdateManagedReposResult struct {
 // OnboardResult 批量纳管至 CodeBench 结果
 type OnboardResult struct {
 	OnboardedCount int
-	SyncResults    []BenchSyncResult
+	SyncResults    []bench.BenchSyncResult
 	SyncWarning    string
 }
 
 // OffboardResult 批量取消纳管结果
 type OffboardResult struct {
 	OffboardedCount   int
-	DeactivateResults []BenchDeactivateResult
+	DeactivateResults []bench.BenchDeactivateResult
 	SyncWarning       string
 }
 
 // RetrySyncResult 单仓重试同步结果
 type RetrySyncResult struct {
 	Repo        models.ManagedRepository
-	SyncResults []BenchSyncResult
+	SyncResults []bench.BenchSyncResult
 }
 
 // CreateManagedBranchResult 创建受保护开发分支结果
@@ -193,7 +195,7 @@ type ManagedRepoService struct {
 	userRepo      repositories.UserDeptRepository
 	codeRepoRepo  repositories.CodeRepoRepository
 	codehubClient codehub.Client
-	benchClient   BenchSyncClient
+	benchClient   bench.BenchSyncClient
 	branchAuditor BranchAuditor
 }
 
@@ -204,7 +206,7 @@ func NewManagedRepoService(
 	userRepo repositories.UserDeptRepository,
 	codeRepoRepo repositories.CodeRepoRepository,
 	codehubClient codehub.Client,
-	benchClient BenchSyncClient,
+	benchClient bench.BenchSyncClient,
 	branchAuditor BranchAuditor,
 ) *ManagedRepoService {
 	return &ManagedRepoService{
@@ -222,7 +224,7 @@ func NewManagedRepoService(
 func (s *ManagedRepoService) ListRepos(ctx context.Context, filter repositories.ManagedRepoListFilter) ([]models.ManagedRepository, error) {
 	repos, err := s.managedRepo.List(ctx, filter)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "Failed to fetch repositories", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to fetch repositories", err)
 	}
 	return repos, nil
 }
@@ -230,20 +232,20 @@ func (s *ManagedRepoService) ListRepos(ctx context.Context, filter repositories.
 // CreateBranch 在远程创建 feature 前缀开发分支并自动配置分支保护
 func (s *ManagedRepoService) CreateBranch(ctx context.Context, repoID uint, branchName, sourceBranch string) (*CreateManagedBranchResult, error) {
 	if !strings.HasPrefix(branchName, "feature") {
-		return nil, NewServiceError(http.StatusBadRequest, "Branch name must start with 'feature' prefix (e.g. feature-xxx or feature/xxx)")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "Branch name must start with 'feature' prefix (e.g. feature-xxx or feature/xxx)")
 	}
 
 	repo, err := s.managedRepo.FindByID(ctx, repoID)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, NewServiceError(http.StatusNotFound, "Managed repository not found")
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "Managed repository not found")
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "Failed to query managed repository", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query managed repository", err)
 	}
 
 	projectIDStr := strconv.Itoa(int(repo.ID))
 	if err := s.codehubClient.CreateRemoteBranch(ctx, projectIDStr, branchName, sourceBranch); err != nil {
-		return nil, WrapServiceError(http.StatusBadGateway, fmt.Sprintf("Failed to create remote branch: %v", err), err)
+		return nil, svcerr.WrapServiceError(http.StatusBadGateway, fmt.Sprintf("Failed to create remote branch: %v", err), err)
 	}
 
 	res := &CreateManagedBranchResult{
@@ -260,7 +262,7 @@ func (s *ManagedRepoService) CreateBranch(ctx context.Context, repoID uint, bran
 func (s *ManagedRepoService) GetBranchAudit(ctx context.Context, repoID uint, statusFilter string) ([]models.ManagedBranchMonitor, error) {
 	audits, err := s.managedRepo.ListBranchMonitors(ctx, repoID, statusFilter)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "Failed to fetch branch audits", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to fetch branch audits", err)
 	}
 	return audits, nil
 }
@@ -268,10 +270,10 @@ func (s *ManagedRepoService) GetBranchAudit(ctx context.Context, repoID uint, st
 // TriggerBranchAudit 即时触发单仓分支审计
 func (s *ManagedRepoService) TriggerBranchAudit(ctx context.Context, repoID uint) error {
 	if s.branchAuditor == nil {
-		return NewServiceError(http.StatusInternalServerError, "Branch auditor is not initialized")
+		return svcerr.NewServiceError(http.StatusInternalServerError, "Branch auditor is not initialized")
 	}
 	if err := s.branchAuditor.AuditSingleRepoBranches(ctx, repoID); err != nil {
-		return WrapServiceError(http.StatusBadGateway, fmt.Sprintf("Failed to audit branches: %v", err), err)
+		return svcerr.WrapServiceError(http.StatusBadGateway, fmt.Sprintf("Failed to audit branches: %v", err), err)
 	}
 	return nil
 }
@@ -285,15 +287,15 @@ func (s *ManagedRepoService) NotifyBranchOwner(branchName, ownerName string) str
 // CleanupBranches 批量删除远程陈旧分支并触发单仓分支审计刷新缓存
 func (s *ManagedRepoService) CleanupBranches(ctx context.Context, repoID uint, branchNames []string) (*CleanupBranchesResult, error) {
 	if len(branchNames) == 0 {
-		return nil, NewServiceError(http.StatusBadRequest, "Invalid request format or empty branch list")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "Invalid request format or empty branch list")
 	}
 
 	repo, err := s.managedRepo.FindByID(ctx, repoID)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, NewServiceError(http.StatusNotFound, "Managed repository not found")
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "Managed repository not found")
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "Failed to query managed repository", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query managed repository", err)
 	}
 
 	projectID := strconv.FormatUint(uint64(repo.ID), 10)
@@ -320,7 +322,7 @@ func (s *ManagedRepoService) CleanupBranches(ctx context.Context, repoID uint, b
 	}
 
 	if len(errMsgs) > 0 && deletedCount == 0 {
-		return nil, NewServiceError(http.StatusInternalServerError, fmt.Sprintf("Failed to delete branches: %s", strings.Join(errMsgs, "; ")))
+		return nil, svcerr.NewServiceError(http.StatusInternalServerError, fmt.Sprintf("Failed to delete branches: %s", strings.Join(errMsgs, "; ")))
 	}
 
 	return &CleanupBranchesResult{
@@ -335,9 +337,9 @@ func (s *ManagedRepoService) ToggleArchive(ctx context.Context, repoID uint, cal
 	repo, err := s.managedRepo.FindByID(ctx, repoID)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, NewServiceError(http.StatusNotFound, "Repository not found")
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "Repository not found")
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "Failed to query repository", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query repository", err)
 	}
 
 	newArchived := !repo.IsArchived
@@ -350,7 +352,7 @@ func (s *ManagedRepoService) ToggleArchive(ctx context.Context, repoID uint, cal
 	}
 
 	if err := s.managedRepo.UpdateFields(ctx, repo.ID, updates); err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "Failed to update repository archived status", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to update repository archived status", err)
 	}
 
 	if repo.SyncToBench && s.benchClient != nil {
@@ -372,14 +374,14 @@ func (s *ManagedRepoService) ToggleHide(ctx context.Context, repoID uint) (*mode
 	repo, err := s.managedRepo.FindByID(ctx, repoID)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, false, NewServiceError(http.StatusNotFound, "Repository not found")
+			return nil, false, svcerr.NewServiceError(http.StatusNotFound, "Repository not found")
 		}
-		return nil, false, WrapServiceError(http.StatusInternalServerError, "Failed to query repository", err)
+		return nil, false, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query repository", err)
 	}
 
 	newHidden := !repo.IsHidden
 	if err := s.managedRepo.UpdateFields(ctx, repo.ID, map[string]interface{}{"is_hidden": newHidden}); err != nil {
-		return nil, false, WrapServiceError(http.StatusInternalServerError, "Failed to update repository hidden status", err)
+		return nil, false, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to update repository hidden status", err)
 	}
 	return repo, newHidden, nil
 }
@@ -389,19 +391,19 @@ func (s *ManagedRepoService) UpdateRepo(ctx context.Context, repoID uint, req Up
 	repo, err := s.managedRepo.FindByID(ctx, repoID)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, NewServiceError(http.StatusNotFound, "Managed repository not found")
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "Managed repository not found")
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "Failed to query managed repository", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query managed repository", err)
 	}
 	beforeSnap := *repo
 
 	updates := map[string]interface{}{}
 	if req.OwnerID != nil {
 		if *req.OwnerID == 0 {
-			return nil, NewServiceError(http.StatusBadRequest, "owner_id 不能为空")
+			return nil, svcerr.NewServiceError(http.StatusBadRequest, "owner_id 不能为空")
 		}
 		if _, err := s.userRepo.FindUserByID(ctx, *req.OwnerID); err != nil {
-			return nil, NewServiceError(http.StatusBadRequest, fmt.Sprintf("责任人用户 ID %d 不存在", *req.OwnerID))
+			return nil, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("责任人用户 ID %d 不存在", *req.OwnerID))
 		}
 		updates["owner_id"] = *req.OwnerID
 	}
@@ -410,7 +412,7 @@ func (s *ManagedRepoService) UpdateRepo(ctx context.Context, repoID uint, req Up
 			updates["department_id"] = nil
 		} else {
 			if _, err := s.userRepo.FindDepartmentByID(ctx, *req.DepartmentID); err != nil {
-				return nil, NewServiceError(http.StatusBadRequest, fmt.Sprintf("部门 ID %d 不存在", *req.DepartmentID))
+				return nil, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("部门 ID %d 不存在", *req.DepartmentID))
 			}
 			updates["department_id"] = *req.DepartmentID
 		}
@@ -421,7 +423,7 @@ func (s *ManagedRepoService) UpdateRepo(ctx context.Context, repoID uint, req Up
 		} else {
 			if s.userRepo.HasSubsystemTable(ctx) {
 				if _, err := s.userRepo.FindSubsystemByIDAndType(ctx, *req.SubsystemID, "subsystem"); err != nil {
-					return nil, NewServiceError(http.StatusBadRequest, fmt.Sprintf("子系统 ID %d 不存在", *req.SubsystemID))
+					return nil, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("子系统 ID %d 不存在", *req.SubsystemID))
 				}
 			}
 			updates["subsystem_id"] = *req.SubsystemID
@@ -430,7 +432,7 @@ func (s *ManagedRepoService) UpdateRepo(ctx context.Context, repoID uint, req Up
 	if req.DefaultBranch != nil {
 		branch := strings.TrimSpace(*req.DefaultBranch)
 		if !IsValidManagedBranchName(branch) {
-			return nil, NewServiceError(http.StatusBadRequest, fmt.Sprintf("分支名称 '%s' 不合法", *req.DefaultBranch))
+			return nil, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("分支名称 '%s' 不合法", *req.DefaultBranch))
 		}
 		updates["default_branch"] = branch
 	}
@@ -452,7 +454,7 @@ func (s *ManagedRepoService) UpdateRepo(ctx context.Context, repoID uint, req Up
 		} else {
 			b, marshalErr := json.Marshal(*req.RelatedMembers)
 			if marshalErr != nil {
-				return nil, NewServiceError(http.StatusBadRequest, "related_members 格式无效")
+				return nil, svcerr.NewServiceError(http.StatusBadRequest, "related_members 格式无效")
 			}
 			updates["related_members"] = datatypes.JSON(b)
 		}
@@ -466,15 +468,15 @@ func (s *ManagedRepoService) UpdateRepo(ctx context.Context, repoID uint, req Up
 	}
 
 	if len(updates) == 0 {
-		return nil, NewServiceError(http.StatusBadRequest, "No fields to update")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "No fields to update")
 	}
 
 	if err := s.managedRepo.UpdateFields(ctx, repo.ID, updates); err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("Failed to update repository: %v", err), err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("Failed to update repository: %v", err), err)
 	}
 
 	var syncWarning string
-	var syncResults []BenchSyncResult
+	var syncResults []bench.BenchSyncResult
 
 	if targetSyncToBench && s.benchClient != nil {
 		res, syncErr := s.benchClient.SyncManagedRepoIDsToBench(ctx, []uint{repo.ID}, callerToken)
@@ -496,13 +498,13 @@ func (s *ManagedRepoService) UpdateRepo(ctx context.Context, repoID uint, req Up
 			"bench_sync_error":  "",
 			"bench_synced_at":   nil,
 		}); err != nil {
-			return nil, WrapServiceError(http.StatusInternalServerError, "Failed to clear sync status", err)
+			return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to clear sync status", err)
 		}
 	}
 
 	updated, err := s.managedRepo.FindByIDPreloaded(ctx, repo.ID)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "Failed to reload repository", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to reload repository", err)
 	}
 
 	return &UpdateManagedRepoResult{
@@ -516,16 +518,16 @@ func (s *ManagedRepoService) UpdateRepo(ctx context.Context, repoID uint, req Up
 // BatchUpdateRepos 批量修订被管代码仓元数据（限 1..200），并仅推送其中 sync_to_bench=true 的仓库
 func (s *ManagedRepoService) BatchUpdateRepos(ctx context.Context, req BatchUpdateManagedReposInput, callerToken string) (*BatchUpdateManagedReposResult, error) {
 	if len(req.RepoIDs) == 0 || len(req.RepoIDs) > 200 {
-		return nil, NewServiceError(http.StatusBadRequest, "repo_ids 数量必须在 1 到 200 之间")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "repo_ids 数量必须在 1 到 200 之间")
 	}
 
 	updates := map[string]interface{}{}
 	if req.OwnerID != nil {
 		if *req.OwnerID == 0 {
-			return nil, NewServiceError(http.StatusBadRequest, "owner_id 不能为空")
+			return nil, svcerr.NewServiceError(http.StatusBadRequest, "owner_id 不能为空")
 		}
 		if _, err := s.userRepo.FindUserByID(ctx, *req.OwnerID); err != nil {
-			return nil, NewServiceError(http.StatusBadRequest, "所选责任人不存在")
+			return nil, svcerr.NewServiceError(http.StatusBadRequest, "所选责任人不存在")
 		}
 		updates["owner_id"] = *req.OwnerID
 	}
@@ -534,7 +536,7 @@ func (s *ManagedRepoService) BatchUpdateRepos(ctx context.Context, req BatchUpda
 			updates["department_id"] = nil
 		} else {
 			if _, err := s.userRepo.FindDepartmentByID(ctx, *req.DepartmentID); err != nil {
-				return nil, NewServiceError(http.StatusBadRequest, "所选部门不存在")
+				return nil, svcerr.NewServiceError(http.StatusBadRequest, "所选部门不存在")
 			}
 			updates["department_id"] = *req.DepartmentID
 		}
@@ -545,7 +547,7 @@ func (s *ManagedRepoService) BatchUpdateRepos(ctx context.Context, req BatchUpda
 		} else {
 			if s.userRepo.HasSubsystemTable(ctx) {
 				if _, err := s.userRepo.FindSubsystemByIDAndType(ctx, *req.SubsystemID, "subsystem"); err != nil {
-					return nil, NewServiceError(http.StatusBadRequest, "所选子系统不存在")
+					return nil, svcerr.NewServiceError(http.StatusBadRequest, "所选子系统不存在")
 				}
 			}
 			updates["subsystem_id"] = *req.SubsystemID
@@ -554,7 +556,7 @@ func (s *ManagedRepoService) BatchUpdateRepos(ctx context.Context, req BatchUpda
 	if req.DefaultBranch != nil {
 		b := strings.TrimSpace(*req.DefaultBranch)
 		if !IsValidManagedBranchName(b) {
-			return nil, NewServiceError(http.StatusBadRequest, "分支名称不合法")
+			return nil, svcerr.NewServiceError(http.StatusBadRequest, "分支名称不合法")
 		}
 		updates["default_branch"] = b
 	}
@@ -565,20 +567,20 @@ func (s *ManagedRepoService) BatchUpdateRepos(ctx context.Context, req BatchUpda
 		updates["machine_type"] = strings.TrimSpace(*req.MachineType)
 	}
 	if len(updates) == 0 {
-		return nil, NewServiceError(http.StatusBadRequest, "No fields to update")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "No fields to update")
 	}
 
 	if err := s.managedRepo.BatchUpdateFields(ctx, req.RepoIDs, updates); err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("Batch update failed: %v", err), err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("Batch update failed: %v", err), err)
 	}
 
 	syncedIDs, err := s.managedRepo.ListSyncedIDsAmong(ctx, req.RepoIDs)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "Failed to query onboarded repositories", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query onboarded repositories", err)
 	}
 
 	var syncWarning string
-	var syncResults []BenchSyncResult
+	var syncResults []bench.BenchSyncResult
 	if len(syncedIDs) > 0 && s.benchClient != nil {
 		res, syncErr := s.benchClient.SyncManagedRepoIDsToBench(ctx, syncedIDs, callerToken)
 		syncResults = res
@@ -599,14 +601,14 @@ func (s *ManagedRepoService) BatchUpdateRepos(ctx context.Context, req BatchUpda
 // OnboardToBench 批量纳管代码仓至 CodeBench
 func (s *ManagedRepoService) OnboardToBench(ctx context.Context, repoIDs []uint, callerToken string) (*OnboardResult, error) {
 	if len(repoIDs) == 0 || len(repoIDs) > 200 {
-		return nil, NewServiceError(http.StatusBadRequest, "repo_ids 数量必须在 1 到 200 之间")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "repo_ids 数量必须在 1 到 200 之间")
 	}
 
 	if err := s.managedRepo.BatchUpdateFields(ctx, repoIDs, map[string]interface{}{"sync_to_bench": true}); err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("Failed to mark sync_to_bench: %v", err), err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("Failed to mark sync_to_bench: %v", err), err)
 	}
 
-	var res []BenchSyncResult
+	var res []bench.BenchSyncResult
 	var syncWarning string
 	if s.benchClient != nil {
 		var syncErr error
@@ -626,7 +628,7 @@ func (s *ManagedRepoService) OnboardToBench(ctx context.Context, repoIDs []uint,
 // OffboardFromBench 批量取消纳管并通知 CodeBench 软停用
 func (s *ManagedRepoService) OffboardFromBench(ctx context.Context, repoIDs []uint, reason string, callerToken string) (*OffboardResult, error) {
 	if len(repoIDs) == 0 || len(repoIDs) > 200 {
-		return nil, NewServiceError(http.StatusBadRequest, "repo_ids 数量必须在 1 到 200 之间")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "repo_ids 数量必须在 1 到 200 之间")
 	}
 
 	if err := s.managedRepo.BatchUpdateFields(ctx, repoIDs, map[string]interface{}{
@@ -635,7 +637,7 @@ func (s *ManagedRepoService) OffboardFromBench(ctx context.Context, repoIDs []ui
 		"bench_sync_error":  "",
 		"bench_synced_at":   nil,
 	}); err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("Failed to update sync_to_bench: %v", err), err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("Failed to update sync_to_bench: %v", err), err)
 	}
 
 	projectIDs := make([]string, 0, len(repoIDs))
@@ -647,7 +649,7 @@ func (s *ManagedRepoService) OffboardFromBench(ctx context.Context, repoIDs []ui
 		trimmedReason = "在被管代码仓大盘取消纳管"
 	}
 
-	var deactRes []BenchDeactivateResult
+	var deactRes []bench.BenchDeactivateResult
 	var syncWarning string
 	if s.benchClient != nil {
 		var deactErr error
@@ -669,23 +671,23 @@ func (s *ManagedRepoService) RetrySyncToBench(ctx context.Context, repoID uint, 
 	repo, err := s.managedRepo.FindByID(ctx, repoID)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, NewServiceError(http.StatusNotFound, "Managed repository not found")
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "Managed repository not found")
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "Failed to query managed repository", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query managed repository", err)
 	}
 	if !repo.SyncToBench {
-		return nil, NewServiceError(http.StatusBadRequest, "该仓库尚未开启同步纳管至 CodeBench")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "该仓库尚未开启同步纳管至 CodeBench")
 	}
 
-	var res []BenchSyncResult
+	var res []bench.BenchSyncResult
 	if s.benchClient != nil {
 		var syncErr error
 		res, syncErr = s.benchClient.SyncManagedRepoIDsToBench(ctx, []uint{repo.ID}, callerToken)
 		if syncErr != nil {
-			return nil, WrapServiceError(http.StatusBadGateway, fmt.Sprintf("同步 CodeBench 失败: %v", syncErr), syncErr)
+			return nil, svcerr.WrapServiceError(http.StatusBadGateway, fmt.Sprintf("同步 CodeBench 失败: %v", syncErr), syncErr)
 		}
 		if len(res) > 0 && res[0].Action != "created" && res[0].Action != "updated" {
-			return nil, NewServiceError(http.StatusBadGateway,
+			return nil, svcerr.NewServiceError(http.StatusBadGateway,
 				fmt.Sprintf("同步 CodeBench 冲突/失败 (%s): %s", res[0].Action, res[0].Error)).
 				WithDetails(map[string]interface{}{"sync_results": res})
 		}
@@ -693,7 +695,7 @@ func (s *ManagedRepoService) RetrySyncToBench(ctx context.Context, repoID uint, 
 
 	updated, err := s.managedRepo.FindByIDPreloaded(ctx, repo.ID)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "Failed to reload repository", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to reload repository", err)
 	}
 	return &RetrySyncResult{
 		Repo:        *updated,
@@ -712,7 +714,7 @@ func (s *ManagedRepoService) GetLinkageSummary(ctx context.Context, filter repos
 
 	managedRepos, err := s.managedRepo.ListForLinkage(ctx, filter)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "Failed to query managed repositories", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query managed repositories", err)
 	}
 
 	byProjectID := make(map[string]models.Repository)

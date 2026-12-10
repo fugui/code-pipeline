@@ -1,4 +1,4 @@
-package services
+package bench
 
 import (
 	"bytes"

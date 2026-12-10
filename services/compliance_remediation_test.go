@@ -20,6 +20,7 @@ import (
 	"code-pipeline/services/clients/codehub"
 	"code-pipeline/utils"
 
+	"code-pipeline/services/clients/bench"
 	"gorm.io/gorm"
 )
 
@@ -624,20 +625,20 @@ func TestComplianceRemediation_ErrorsAndPerRepoMutex(t *testing.T) {
 
 type successBenchClient struct{}
 
-func (s *successBenchClient) SyncManagedRepoIDsToBench(_ context.Context, _ []uint, _ string) ([]BenchSyncResult, error) {
+func (s *successBenchClient) SyncManagedRepoIDsToBench(_ context.Context, _ []uint, _ string) ([]bench.BenchSyncResult, error) {
 	return nil, nil
 }
-func (s *successBenchClient) SyncManagedReposToBench(_ context.Context, _ []models.ManagedRepository, _ string) ([]BenchSyncResult, error) {
+func (s *successBenchClient) SyncManagedReposToBench(_ context.Context, _ []models.ManagedRepository, _ string) ([]bench.BenchSyncResult, error) {
 	return nil, nil
 }
-func (s *successBenchClient) SyncManagedRepoWithArchToBench(_ context.Context, _ uint, _ *BenchArchBindingInput, _ uint) (*BenchSyncResult, error) {
-	return &BenchSyncResult{Action: "created", BenchRepoID: 888, BoundArchElementIDs: []uint{1}}, nil
+func (s *successBenchClient) SyncManagedRepoWithArchToBench(_ context.Context, _ uint, _ *bench.BenchArchBindingInput, _ uint) (*bench.BenchSyncResult, error) {
+	return &bench.BenchSyncResult{Action: "created", BenchRepoID: 888, BoundArchElementIDs: []uint{1}}, nil
 }
-func (s *successBenchClient) DeactivateManagedRepoProjectIDsInBench(_ context.Context, _ []string, _, _ string) ([]BenchDeactivateResult, error) {
+func (s *successBenchClient) DeactivateManagedRepoProjectIDsInBench(_ context.Context, _ []string, _, _ string) ([]bench.BenchDeactivateResult, error) {
 	return nil, nil
 }
-func (s *successBenchClient) SyncUserDepartmentsInBench(_ context.Context, _ []uint, _ int) (*BenchUserDeptSyncResponse, error) {
-	return &BenchUserDeptSyncResponse{Enabled: false}, nil
+func (s *successBenchClient) SyncUserDepartmentsInBench(_ context.Context, _ []uint, _ int) (*bench.BenchUserDeptSyncResponse, error) {
+	return &bench.BenchUserDeptSyncResponse{Enabled: false}, nil
 }
 
 func TestManagedApproval_InitBaselineOnCreateAndTwoStepProtectedBranch(t *testing.T) {

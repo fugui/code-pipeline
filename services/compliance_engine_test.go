@@ -16,6 +16,7 @@ import (
 	"code-pipeline/services/clients/codehub"
 	"code-pipeline/utils"
 
+	"code-pipeline/internal/testutil"
 	"gorm.io/datatypes"
 )
 
@@ -53,7 +54,7 @@ func TestDefaultComplianceRules(t *testing.T) {
 }
 
 func TestEnsureDefaultBaselineAndGetGlobalBaseline(t *testing.T) {
-	db := setupIsolatedTestDB(t, "pipeline_compliance")
+	db := testutil.SetupIsolatedTestDB(t, "pipeline_compliance")
 	store := repositories.NewStore(db)
 	svc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, nil, store.CodeRepos, store.Pipelines, store.Committers, &models.Config{})
 	ctx := context.Background()
@@ -93,7 +94,7 @@ func TestEnsureDefaultBaselineAndGetGlobalBaseline(t *testing.T) {
 }
 
 func TestAuditRepoComplianceWithMockServer(t *testing.T) {
-	db := setupIsolatedTestDB(t, "pipeline_compliance_mock")
+	db := testutil.SetupIsolatedTestDB(t, "pipeline_compliance_mock")
 	store := repositories.NewStore(db)
 
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -264,7 +265,7 @@ func TestAuditRepoComplianceWithMockServer(t *testing.T) {
 }
 
 func TestAuditRepoCompliance_FailClosedUnknownOnRemoteError(t *testing.T) {
-	db := setupIsolatedTestDB(t, "pipeline_comp_failclosed")
+	db := testutil.SetupIsolatedTestDB(t, "pipeline_comp_failclosed")
 	store := repositories.NewStore(db)
 
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -371,7 +372,7 @@ func TestAuditRepoCompliance_ProtectedBranchTruthTable(t *testing.T) {
 	for _, tc := range cases {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
-			db := setupIsolatedTestDB(t, "pipeline_comp_pb")
+			db := testutil.SetupIsolatedTestDB(t, "pipeline_comp_pb")
 			store := repositories.NewStore(db)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
@@ -413,7 +414,7 @@ func TestAuditRepoCompliance_ProtectedBranchTruthTable(t *testing.T) {
 }
 
 func TestAuditRepoCompliance_MergeGateDualCheckAndWebhookSync(t *testing.T) {
-	db := setupIsolatedTestDB(t, "pipeline_comp_mg_wh")
+	db := testutil.SetupIsolatedTestDB(t, "pipeline_comp_mg_wh")
 	store := repositories.NewStore(db)
 
 	evalGate := true
@@ -506,7 +507,7 @@ func TestAuditRepoCompliance_MergeGateDualCheckAndWebhookSync(t *testing.T) {
 }
 
 func TestAuditRepoCompliance_StorageUnitMBAndBytes(t *testing.T) {
-	db := setupIsolatedTestDB(t, "pipeline_comp_storage")
+	db := testutil.SetupIsolatedTestDB(t, "pipeline_comp_storage")
 	store := repositories.NewStore(db)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -559,7 +560,7 @@ func TestAuditRepoCompliance_StorageUnitMBAndBytes(t *testing.T) {
 }
 
 func TestResolveBaselineForRepo_GroupPrecedence(t *testing.T) {
-	db := setupIsolatedTestDB(t, "pipeline_comp_multi_base")
+	db := testutil.SetupIsolatedTestDB(t, "pipeline_comp_multi_base")
 	store := repositories.NewStore(db)
 	ctx := context.Background()
 
@@ -628,7 +629,7 @@ func TestResolveBaselineForRepo_GroupPrecedence(t *testing.T) {
 }
 
 func TestAuditRepoCompliance_ExemptionActiveAndExpired(t *testing.T) {
-	db := setupIsolatedTestDB(t, "pipeline_comp_exemption")
+	db := testutil.SetupIsolatedTestDB(t, "pipeline_comp_exemption")
 	store := repositories.NewStore(db)
 	ctx := context.Background()
 
@@ -703,7 +704,7 @@ func TestAuditRepoCompliance_ExemptionActiveAndExpired(t *testing.T) {
 }
 
 func TestAuditRepoCompliance_OnDemandCallsAnd429ShortCircuit(t *testing.T) {
-	db := setupIsolatedTestDB(t, "comp_ondemand_429")
+	db := testutil.SetupIsolatedTestDB(t, "comp_ondemand_429")
 	store := repositories.NewStore(db)
 	ctx := context.Background()
 
@@ -803,7 +804,7 @@ func TestAuditRepoCompliance_OnDemandCallsAnd429ShortCircuit(t *testing.T) {
 }
 
 func TestAuditRepoCompliance_DBPersistsWhenRemoteContextExpires(t *testing.T) {
-	db := setupIsolatedTestDB(t, "comp_db_independent_ctx")
+	db := testutil.SetupIsolatedTestDB(t, "comp_db_independent_ctx")
 	store := repositories.NewStore(db)
 	ctx := context.Background()
 
@@ -875,7 +876,7 @@ func TestAuditRepoCompliance_DBPersistsWhenRemoteContextExpires(t *testing.T) {
 }
 
 func TestAuditRepoCompliance_AbortsWithoutOverwritingOnContextCanceled(t *testing.T) {
-	db := setupIsolatedTestDB(t, "comp_abort_on_cancel")
+	db := testutil.SetupIsolatedTestDB(t, "comp_abort_on_cancel")
 	store := repositories.NewStore(db)
 	ctx := context.Background()
 
@@ -961,7 +962,7 @@ func (r *failingExemptionComplianceRepo) ReplaceRepoReport(ctx context.Context, 
 }
 
 func TestAuditRepoCompliance_ExemptionLookupFailureFailClosed(t *testing.T) {
-	db := setupIsolatedTestDB(t, "comp_exemption_failclosed")
+	db := testutil.SetupIsolatedTestDB(t, "comp_exemption_failclosed")
 	store := repositories.NewStore(db)
 	ctx := context.Background()
 
@@ -1022,7 +1023,7 @@ func TestAuditRepoCompliance_ExemptionLookupFailureFailClosed(t *testing.T) {
 }
 
 func TestAuditRepoCompliance_403ShortCircuitAndNegativeCache(t *testing.T) {
-	db := setupIsolatedTestDB(t, "comp_403_neg_cache")
+	db := testutil.SetupIsolatedTestDB(t, "comp_403_neg_cache")
 	store := repositories.NewStore(db)
 	ctx := context.Background()
 

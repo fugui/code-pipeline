@@ -19,6 +19,7 @@ import (
 	"code-pipeline/services/clients/codehub"
 	"code-pipeline/utils"
 
+	"code-pipeline/services/svcerr"
 	"gorm.io/datatypes"
 )
 
@@ -174,7 +175,7 @@ func (s *ComplianceRemediationService) acquireRepoLock(repoID uint) (func(), err
 	actual, _ := s.repoLocks.LoadOrStore(repoID, &sync.Mutex{})
 	mu := actual.(*sync.Mutex)
 	if !mu.TryLock() {
-		return nil, NewServiceError(http.StatusConflict, "该仓库正在执行合规修复或回滚操作，请稍后再试")
+		return nil, svcerr.NewServiceError(http.StatusConflict, "该仓库正在执行合规修复或回滚操作，请稍后再试")
 	}
 	return mu.Unlock, nil
 }
@@ -210,7 +211,7 @@ func (s *ComplianceRemediationService) defaultBranchForRepo(repo *models.Managed
 
 func (s *ComplianceRemediationService) captureSnapshot(ctx context.Context, client codehub.Client, identity string, repo *models.ManagedRepository) (*RemediationSnapshot, error) {
 	if client == nil {
-		return nil, NewServiceError(http.StatusServiceUnavailable, "CodeHub 客户端未配置")
+		return nil, svcerr.NewServiceError(http.StatusServiceUnavailable, "CodeHub 客户端未配置")
 	}
 	repoStrID := strconv.Itoa(int(repo.ID))
 	defaultBranch := repo.DefaultBranch
@@ -269,13 +270,13 @@ func (s *ComplianceRemediationService) captureSnapshot(ctx context.Context, clie
 	wg.Wait()
 
 	if rdErr != nil {
-		return nil, WrapServiceError(http.StatusBadGateway, s.formatCodeHubErrMsgForIdentity("采集远端仓库详情失败", identity, rdErr), rdErr)
+		return nil, svcerr.WrapServiceError(http.StatusBadGateway, s.formatCodeHubErrMsgForIdentity("采集远端仓库详情失败", identity, rdErr), rdErr)
 	}
 	if msErr != nil {
-		return nil, WrapServiceError(http.StatusBadGateway, s.formatCodeHubErrMsgForIdentity("采集远端 MR 设置失败", identity, msErr), msErr)
+		return nil, svcerr.WrapServiceError(http.StatusBadGateway, s.formatCodeHubErrMsgForIdentity("采集远端 MR 设置失败", identity, msErr), msErr)
 	}
 	if pbErr != nil {
-		return nil, WrapServiceError(http.StatusBadGateway, s.formatCodeHubErrMsgForIdentity("采集远端保护分支失败", identity, pbErr), pbErr)
+		return nil, svcerr.WrapServiceError(http.StatusBadGateway, s.formatCodeHubErrMsgForIdentity("采集远端保护分支失败", identity, pbErr), pbErr)
 	}
 	if vsErr != nil {
 		log.Printf("[Remediation] 采集仓库 %d mr_verify_services 告警: %v", repo.ID, vsErr)
@@ -395,11 +396,11 @@ func (s *ComplianceRemediationService) collectPreflightInfo(ctx context.Context,
 func (s *ComplianceRemediationService) loadBaselineRules(ctx context.Context, repo *models.ManagedRepository) (*models.ComplianceBaseline, []models.ComplianceRule, error) {
 	baseline, err := s.complianceSvc.ResolveBaselineForRepo(ctx, repo)
 	if err != nil {
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "获取合规基线失败", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "获取合规基线失败", err)
 	}
 	var rules []models.ComplianceRule
 	if uErr := json.Unmarshal(baseline.Rules, &rules); uErr != nil {
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "解析合规基线规则失败", uErr)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "解析合规基线规则失败", uErr)
 	}
 	return baseline, rules, nil
 }
@@ -409,12 +410,12 @@ func (s *ComplianceRemediationService) Plan(ctx context.Context, repoID, userID 
 	repo, err := s.managedRepo.FindByID(ctx, repoID)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, NewServiceError(http.StatusNotFound, "仓库不存在")
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "仓库不存在")
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "查询仓库失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询仓库失败", err)
 	}
 	if !s.complianceSvc.CanOperateRepoCompliance(userID, roles, repo) {
-		return nil, NewServiceError(http.StatusForbidden, "仅仓库负责人或平台管理员可执行合规修复预览")
+		return nil, svcerr.NewServiceError(http.StatusForbidden, "仅仓库负责人或平台管理员可执行合规修复预览")
 	}
 
 	client, identity := s.resolveIdentity(ctx, userID)
@@ -764,12 +765,12 @@ func (s *ComplianceRemediationService) Apply(
 	repo, err := s.managedRepo.FindByID(ctx, repoID)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, NewServiceError(http.StatusNotFound, "仓库不存在")
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "仓库不存在")
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "查询仓库失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询仓库失败", err)
 	}
 	if !s.complianceSvc.CanOperateRepoCompliance(operatorID, roles, repo) {
-		return nil, NewServiceError(http.StatusForbidden, "仅仓库负责人或平台管理员可执行一键合格修复")
+		return nil, svcerr.NewServiceError(http.StatusForbidden, "仅仓库负责人或平台管理员可执行一键合格修复")
 	}
 
 	return s.applyInternal(ctx, repo, operatorID, operatorName, req, models.RemediationActionApply)
@@ -799,7 +800,7 @@ func (s *ComplianceRemediationService) applyInternal(
 ) (*RemediationExecutionResponse, error) {
 	keys := normalizeDistinctKeys(req.CheckKeys)
 	if len(keys) == 0 {
-		return nil, NewServiceError(http.StatusBadRequest, "请至少勾选一项需要自动修复的规则")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "请至少勾选一项需要自动修复的规则")
 	}
 
 	baseline, rules, err := s.loadBaselineRules(ctx, repo)
@@ -816,18 +817,18 @@ func (s *ComplianceRemediationService) applyInternal(
 	hasBlocking := false
 	for _, key := range keys {
 		if _, ok := ruleMap[key]; !ok {
-			return nil, NewServiceError(http.StatusBadRequest, fmt.Sprintf("规则 %s 不在当前启用基线中", key))
+			return nil, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("规则 %s 不在当前启用基线中", key))
 		}
 		remType, riskLevel := ComplianceRuleMetadata(key)
 		if remType != models.RemediationTypeAuto {
-			return nil, NewServiceError(http.StatusBadRequest, fmt.Sprintf("规则 %s (%s) 不支持自动化下发，请按引导手工处理", key, remType))
+			return nil, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("规则 %s (%s) 不支持自动化下发，请按引导手工处理", key, remType))
 		}
 		if riskLevel == models.RiskLevelBlocking {
 			hasBlocking = true
 		}
 	}
 	if hasBlocking && !req.AcknowledgeBlocking {
-		return nil, NewServiceError(http.StatusBadRequest, "勾选列表包含强门禁阻断类规则，请显式确认 acknowledge_blocking=true")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "勾选列表包含强门禁阻断类规则，请显式确认 acknowledge_blocking=true")
 	}
 
 	unlock, lockErr := s.acquireRepoLock(repo.ID)
@@ -844,7 +845,7 @@ func (s *ComplianceRemediationService) applyInternal(
 	if strings.TrimSpace(req.PlanHash) != "" {
 		currentHash := ComputePlanHash(beforeSnap, baseline.ID)
 		if strings.TrimSpace(req.PlanHash) != currentHash {
-			return nil, NewServiceError(http.StatusConflict, "远端仓库配置在预览后发生变化，请重新生成修复计划后再执行")
+			return nil, svcerr.NewServiceError(http.StatusConflict, "远端仓库配置在预览后发生变化，请重新生成修复计划后再执行")
 		}
 	}
 
@@ -859,7 +860,7 @@ func (s *ComplianceRemediationService) applyInternal(
 		for _, key := range keys {
 			if _, risk := ComplianceRuleMetadata(key); risk == models.RiskLevelBlocking {
 				if it, exists := planByKey[key]; exists && !it.PreflightPassed {
-					return nil, NewServiceError(http.StatusBadRequest, fmt.Sprintf("规则 %s Pre-flight 预检未通过: %s", key, it.PreflightWarning))
+					return nil, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("规则 %s Pre-flight 预检未通过: %s", key, it.PreflightWarning))
 				}
 			}
 		}
@@ -867,11 +868,11 @@ func (s *ComplianceRemediationService) applyInternal(
 
 	beforeJSON, err := marshalSanitizedJSON(beforeSnap)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "序列化修复前快照失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "序列化修复前快照失败", err)
 	}
 	keysJSON, err := json.Marshal(keys)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "序列化修复规则列表失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "序列化修复规则列表失败", err)
 	}
 
 	remLog := &models.ComplianceRemediationLog{
@@ -888,7 +889,7 @@ func (s *ComplianceRemediationService) applyInternal(
 		CreatedAt:           time.Now(),
 	}
 	if createErr := s.complianceRepo.CreateRemediationLog(ctx, remLog); createErr != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "记录修复流水失败", createErr)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "记录修复流水失败", createErr)
 	}
 
 	itemResults := s.executeApplySteps(ctx, client, identity, repo, ruleMap, keys, beforeSnap)
@@ -920,7 +921,7 @@ func (s *ComplianceRemediationService) applyInternal(
 	finalStatus := summarizeItemResultsStatus(itemResults)
 	itemResultsJSON, mResErr := json.Marshal(itemResults)
 	if mResErr != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "序列化逐项修复结果失败", mResErr)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "序列化逐项修复结果失败", mResErr)
 	}
 	finishedAt := time.Now()
 	updates := map[string]interface{}{
@@ -1277,43 +1278,43 @@ func (s *ComplianceRemediationService) Rollback(
 	repo, err := s.managedRepo.FindByID(ctx, repoID)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, NewServiceError(http.StatusNotFound, "仓库不存在")
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "仓库不存在")
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "查询仓库失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询仓库失败", err)
 	}
 	if !s.complianceSvc.CanOperateRepoCompliance(operatorID, roles, repo) {
-		return nil, NewServiceError(http.StatusForbidden, "仅仓库负责人或平台管理员可执行合规配置回滚")
+		return nil, svcerr.NewServiceError(http.StatusForbidden, "仅仓库负责人或平台管理员可执行合规配置回滚")
 	}
 
 	origLog, err := s.complianceRepo.FindRemediationLogByID(ctx, logID)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, NewServiceError(http.StatusNotFound, "修复流水记录不存在")
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "修复流水记录不存在")
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "查询修复流水失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询修复流水失败", err)
 	}
 	if origLog.ManagedRepositoryID != repoID {
-		return nil, NewServiceError(http.StatusBadRequest, "修复流水不属于当前仓库")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "修复流水不属于当前仓库")
 	}
 	if origLog.Status == models.RemediationStatusRunning {
-		return nil, NewServiceError(http.StatusConflict, "该修复流水尚在执行中，请稍后再试")
+		return nil, svcerr.NewServiceError(http.StatusConflict, "该修复流水尚在执行中，请稍后再试")
 	}
 
 	var selectedKeys []string
 	if len(origLog.SelectedKeys) > 0 {
 		if uErr := json.Unmarshal(origLog.SelectedKeys, &selectedKeys); uErr != nil {
-			return nil, WrapServiceError(http.StatusInternalServerError, "解析原修复勾选规则失败", uErr)
+			return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "解析原修复勾选规则失败", uErr)
 		}
 	}
 	selectedKeys = normalizeDistinctKeys(selectedKeys)
 	if len(selectedKeys) == 0 {
-		return nil, NewServiceError(http.StatusBadRequest, "该流水未记录可回滚的字段集合")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "该流水未记录可回滚的字段集合")
 	}
 
 	var beforeSnap, afterSnap RemediationSnapshot
 	if len(origLog.BeforeSnapshot) > 0 {
 		if uErr := json.Unmarshal(origLog.BeforeSnapshot, &beforeSnap); uErr != nil {
-			return nil, WrapServiceError(http.StatusInternalServerError, "解析修改前快照失败", uErr)
+			return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "解析修改前快照失败", uErr)
 		}
 	}
 	if len(origLog.AfterSnapshot) > 0 {
@@ -1335,7 +1336,7 @@ func (s *ComplianceRemediationService) Rollback(
 	}
 	curJSON, err := marshalSanitizedJSON(currentBeforeRollback)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "序列化回滚前状态失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "序列化回滚前状态失败", err)
 	}
 
 	origIDCopy := origLog.ID
@@ -1354,7 +1355,7 @@ func (s *ComplianceRemediationService) Rollback(
 		CreatedAt:           time.Now(),
 	}
 	if createErr := s.complianceRepo.CreateRemediationLog(ctx, rbLog); createErr != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "创建回滚流水失败", createErr)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "创建回滚流水失败", createErr)
 	}
 
 	_, rules, err := s.loadBaselineRules(ctx, repo)
@@ -1393,7 +1394,7 @@ func (s *ComplianceRemediationService) Rollback(
 	finalStatus := summarizeItemResultsStatus(itemResults)
 	itemResultsJSON, mResErr := json.Marshal(itemResults)
 	if mResErr != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "序列化回滚逐项结果失败", mResErr)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "序列化回滚逐项结果失败", mResErr)
 	}
 	finishedAt := time.Now()
 	if updErr := s.complianceRepo.UpdateRemediationLogFields(ctx, rbLog.ID, map[string]interface{}{
@@ -1637,13 +1638,13 @@ func (s *ComplianceRemediationService) rollbackMergeGate(ctx context.Context, cl
 func (s *ComplianceRemediationService) ListLogs(ctx context.Context, repoID uint, limit int) ([]models.ComplianceRemediationLog, error) {
 	if _, err := s.managedRepo.FindByID(ctx, repoID); err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, NewServiceError(http.StatusNotFound, "仓库不存在")
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "仓库不存在")
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "查询仓库失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询仓库失败", err)
 	}
 	logs, err := s.complianceRepo.ListRemediationLogsByRepoID(ctx, repoID, limit)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "查询修复流水失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询修复流水失败", err)
 	}
 	return logs, nil
 }
@@ -1979,10 +1980,10 @@ func (s *ComplianceRemediationService) BatchPlan(
 ) (*BatchRemediationPlanResponse, error) {
 	repoIDs := normalizeDistinctRepoIDs(req.RepoIDs)
 	if len(repoIDs) == 0 {
-		return nil, NewServiceError(http.StatusBadRequest, "请至少选择一个代码仓")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "请至少选择一个代码仓")
 	}
 	if len(repoIDs) > 200 {
-		return nil, NewServiceError(http.StatusBadRequest, "单次批量预览最多支持 200 个代码仓")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "单次批量预览最多支持 200 个代码仓")
 	}
 
 	items := make([]BatchRemediationPlanRepoItem, len(repoIDs))
@@ -2062,10 +2063,10 @@ func (s *ComplianceRemediationService) BatchApply(
 ) (*BatchRemediationApplyResponse, error) {
 	repoIDs := normalizeDistinctRepoIDs(req.RepoIDs)
 	if len(repoIDs) == 0 {
-		return nil, NewServiceError(http.StatusBadRequest, "请至少选择一个代码仓")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "请至少选择一个代码仓")
 	}
 	if len(repoIDs) > 200 {
-		return nil, NewServiceError(http.StatusBadRequest, "单次批量修复最多支持 200 个代码仓")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "单次批量修复最多支持 200 个代码仓")
 	}
 
 	explicitKeys := normalizeDistinctKeys(req.CheckKeys)

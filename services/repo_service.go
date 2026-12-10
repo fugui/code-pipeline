@@ -14,6 +14,7 @@ import (
 	"code-pipeline/repositories"
 	"code-pipeline/services/clients/codehub"
 	"code-pipeline/services/clients/pipeline"
+	"code-pipeline/services/svcerr"
 	"code-pipeline/utils"
 )
 
@@ -88,7 +89,7 @@ func NewRepoService(
 func (s *RepoService) ListRepos(ctx context.Context, filter repositories.CodeRepoListFilter) ([]models.Repository, int64, error) {
 	repos, total, err := s.codeRepoRepo.ListPaginated(ctx, filter)
 	if err != nil {
-		return nil, 0, WrapServiceError(http.StatusInternalServerError, "Failed to fetch repositories", err)
+		return nil, 0, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to fetch repositories", err)
 	}
 
 	userMap := s.loadUserDisplayNameMap(ctx)
@@ -209,9 +210,9 @@ func (s *RepoService) GetRepoDetails(ctx context.Context, id uint) (*models.Repo
 	repo, err := s.codeRepoRepo.FindByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, NewServiceError(http.StatusNotFound, "Repository not found")
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "Repository not found")
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "Failed to fetch repository", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to fetch repository", err)
 	}
 	return repo, nil
 }
@@ -224,9 +225,9 @@ func (s *RepoService) TriggerRepo(ctx context.Context, repoID uint, branch strin
 	scheme, err := s.pipelineRepo.FindSchemeByRepoAndBranch(ctx, repoID, branch)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, NewServiceError(http.StatusNotFound, "No execution scheme configured for this branch")
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "No execution scheme configured for this branch")
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "Failed to query execution scheme", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query execution scheme", err)
 	}
 	log.Printf("[ThirdPartyTrigger] Triggering pipeline scheme %s (ID: %s) for repo %d branch %s...",
 		scheme.CodeCheckerTaskID, scheme.ExecutionSchemeID, repoID, branch)
@@ -265,18 +266,18 @@ func (s *RepoService) GetRepoBranches(ctx context.Context, repoID uint, headers 
 	repo, err := s.codeRepoRepo.FindByID(ctx, repoID)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, NewServiceError(http.StatusNotFound, "Repository not found")
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "Repository not found")
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "Failed to fetch repository", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to fetch repository", err)
 	}
 
 	formattedURL := utils.SSHToHTTPS(repo.URL)
 	authID, err := s.pipelineClient.CheckRepoAuthorized(ctx, formattedURL, headers)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("Failed to check repository authorization: %v", err), err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("Failed to check repository authorization: %v", err), err)
 	}
 	if authID == "" {
-		return nil, NewServiceError(http.StatusForbidden, fmt.Sprintf("Repository %s is not authorized", repo.Name))
+		return nil, svcerr.NewServiceError(http.StatusForbidden, fmt.Sprintf("Repository %s is not authorized", repo.Name))
 	}
 
 	urlForBranches := formattedURL
@@ -285,7 +286,7 @@ func (s *RepoService) GetRepoBranches(ctx context.Context, repoID uint, headers 
 	}
 	branches, err := s.pipelineClient.GetRepoBranchesRemote(ctx, urlForBranches, authID, headers)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("Failed to fetch branches from remote: %v", err), err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("Failed to fetch branches from remote: %v", err), err)
 	}
 	return branches, nil
 }
@@ -295,21 +296,21 @@ func (s *RepoService) CheckRepoWebhook(ctx context.Context, repoID uint, headers
 	repo, err := s.codeRepoRepo.FindByID(ctx, repoID)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return false, NewServiceError(http.StatusNotFound, "Repository not found")
+			return false, svcerr.NewServiceError(http.StatusNotFound, "Repository not found")
 		}
-		return false, WrapServiceError(http.StatusInternalServerError, "Failed to fetch repository", err)
+		return false, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to fetch repository", err)
 	}
 	if repo.ProjectID == "" {
-		return false, NewServiceError(http.StatusBadRequest, "Repository has no project ID configured")
+		return false, svcerr.NewServiceError(http.StatusBadRequest, "Repository has no project ID configured")
 	}
 
 	if s.codehubClient == nil {
-		return false, NewServiceError(http.StatusInternalServerError, "CodeHub client not configured")
+		return false, svcerr.NewServiceError(http.StatusInternalServerError, "CodeHub client not configured")
 	}
 
 	registered, err := s.codehubClient.CheckWebhookRegistered(ctx, repo.ProjectID, headers)
 	if err != nil {
-		return false, WrapServiceError(http.StatusBadGateway, fmt.Sprintf("Failed to check webhook status: %v", err), err)
+		return false, svcerr.WrapServiceError(http.StatusBadGateway, fmt.Sprintf("Failed to check webhook status: %v", err), err)
 	}
 
 	if updErr := s.codeRepoRepo.UpdateWebhookRegistered(ctx, repo.ID, registered); updErr != nil {
@@ -323,16 +324,16 @@ func (s *RepoService) RegisterRepoWebhook(ctx context.Context, repoID uint, head
 	repo, err := s.codeRepoRepo.FindByID(ctx, repoID)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, NewServiceError(http.StatusNotFound, "Repository not found")
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "Repository not found")
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "Failed to fetch repository", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to fetch repository", err)
 	}
 	if repo.ProjectID == "" {
-		return nil, NewServiceError(http.StatusBadRequest, "Repository has no project ID configured")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "Repository has no project ID configured")
 	}
 
 	if s.codehubClient == nil {
-		return nil, NewServiceError(http.StatusInternalServerError, "CodeHub client not configured")
+		return nil, svcerr.NewServiceError(http.StatusInternalServerError, "CodeHub client not configured")
 	}
 
 	alreadyRegistered, checkErr := s.codehubClient.CheckWebhookRegistered(ctx, repo.ProjectID, headers)
@@ -348,7 +349,7 @@ func (s *RepoService) RegisterRepoWebhook(ctx context.Context, repoID uint, head
 	}
 
 	if err := s.codehubClient.RegisterWebhook(ctx, repo.ProjectID, headers); err != nil {
-		return nil, WrapServiceError(http.StatusBadGateway, fmt.Sprintf("Failed to register webhook: %v", err), err)
+		return nil, svcerr.WrapServiceError(http.StatusBadGateway, fmt.Sprintf("Failed to register webhook: %v", err), err)
 	}
 
 	if updErr := s.codeRepoRepo.UpdateWebhookRegistered(ctx, repo.ID, true); updErr != nil {

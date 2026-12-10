@@ -5,12 +5,13 @@ import (
 	"testing"
 	"time"
 
+	"code-pipeline/internal/testutil"
 	"code-pipeline/models"
 	"code-pipeline/repositories"
 )
 
 func TestMergeGateCacheAndEngine(t *testing.T) {
-	db := setupIsolatedTestDB(t, "services_merge_gate")
+	db := testutil.SetupIsolatedTestDB(t, "services_merge_gate")
 	repo := repositories.NewGormCommitterRepository(db)
 	cache := NewCommitterCache()
 	engine := NewDefaultMergeGateEngine(cache)

@@ -15,6 +15,7 @@ import (
 	"code-pipeline/models"
 	"code-pipeline/repositories"
 	"code-pipeline/services/clients/codehub"
+	"code-pipeline/services/svcerr"
 )
 
 const defaultIgnoredWebhookLogInterval = 5 * time.Minute
@@ -95,7 +96,7 @@ func NewMRService(
 func (s *MRService) ListMrEvents(ctx context.Context, filter repositories.MrEventListFilter) ([]models.MrEvent, int64, error) {
 	events, total, err := s.mrExecRepo.ListMrEventsPaginated(ctx, filter)
 	if err != nil {
-		return nil, 0, WrapServiceError(http.StatusInternalServerError, "Failed to fetch events", err)
+		return nil, 0, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to fetch events", err)
 	}
 	return events, total, nil
 }
@@ -105,9 +106,9 @@ func (s *MRService) GetMrEventDetail(ctx context.Context, id uint) (*models.MrEv
 	event, err := s.mrExecRepo.FindMrEventByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, NewServiceError(http.StatusNotFound, "Event not found")
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "Event not found")
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "Failed to fetch event", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to fetch event", err)
 	}
 	return event, nil
 }
@@ -119,9 +120,9 @@ func (s *MRService) GetMrListFromGit(ctx context.Context, repoID *uint, headers 
 		repo, err := s.codeRepoRepo.FindActiveByID(ctx, *repoID)
 		if err != nil {
 			if errors.Is(err, repositories.ErrNotFound) {
-				return nil, NewServiceError(http.StatusNotFound, "Repository not found or inactive")
+				return nil, svcerr.NewServiceError(http.StatusNotFound, "Repository not found or inactive")
 			}
-			return nil, WrapServiceError(http.StatusInternalServerError, "Failed to fetch repository", err)
+			return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to fetch repository", err)
 		}
 		if repo.ProjectID == "" {
 			return []GitMr{}, nil
@@ -130,7 +131,7 @@ func (s *MRService) GetMrListFromGit(ctx context.Context, repoID *uint, headers 
 	} else {
 		repos, err := s.codeRepoRepo.ListActive(ctx)
 		if err != nil {
-			return nil, WrapServiceError(http.StatusInternalServerError, "Failed to fetch repositories", err)
+			return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to fetch repositories", err)
 		}
 		targetRepos = repos
 	}
@@ -196,7 +197,7 @@ func (s *MRService) HandleWebhook(ctx context.Context, rawBytes []byte, eventHea
 	var payload WebhookPayload
 	if err := json.Unmarshal(rawBytes, &payload); err != nil {
 		log.Printf("[Webhook] JSON parse error: %v. Raw body: %s", err, rawJSON)
-		return nil, NewServiceError(http.StatusBadRequest, "Invalid JSON format")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "Invalid JSON format")
 	}
 
 	isMR := payload.ObjectKind == "merge_request" || eventHeader == "Merge Request Hook" || eventHeader == "Merge Request"
@@ -290,7 +291,7 @@ func (s *MRService) HandleWebhook(ctx context.Context, rawBytes []byte, eventHea
 
 	if err := s.mrExecRepo.CreateMrEvent(ctx, &event); err != nil {
 		log.Printf("[Webhook] Database insert failed: %v", err)
-		return nil, WrapServiceError(http.StatusInternalServerError, "Failed to save webhook event", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to save webhook event", err)
 	}
 
 	log.Printf("[Webhook] Successfully recorded MR event: %s (#%d) action=%s by %s", repoName, event.MrNum, action, authorName)

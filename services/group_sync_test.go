@@ -10,12 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"code-pipeline/internal/testutil"
 	"code-pipeline/models"
+	"code-pipeline/services/clients/bench"
 	"code-pipeline/services/clients/codehub"
 )
 
 func TestSyncGroupRecursiveSkipHidden(t *testing.T) {
-	db := setupIsolatedTestDB(t, "pipeline_group_sync_hidden")
+	db := testutil.SetupIsolatedTestDB(t, "pipeline_group_sync_hidden")
 
 	t1 := time.Now()
 	hiddenGroup := models.ManagedGroup{
@@ -38,7 +40,7 @@ func TestSyncGroupRecursiveSkipHidden(t *testing.T) {
 }
 
 func TestSyncGroupRecursiveUpdatesSubgroupTime(t *testing.T) {
-	db := setupIsolatedTestDB(t, "pipeline_group_sync_sub")
+	db := testutil.SetupIsolatedTestDB(t, "pipeline_group_sync_sub")
 
 	parentID := uint(9001)
 	g1 := models.ManagedGroup{ID: 9001, Name: "infra", Path: "infra", FullPath: "infra", CreatedAt: time.Now()}
@@ -80,7 +82,7 @@ func TestSyncGroupRecursiveUpdatesSubgroupTime(t *testing.T) {
 }
 
 func TestGroupSyncIncrementalPush(t *testing.T) {
-	db := setupIsolatedTestDB(t, "pipeline_group_sync_inc")
+	db := testutil.SetupIsolatedTestDB(t, "pipeline_group_sync_inc")
 
 	grp := models.ManagedGroup{ID: 9501, Name: "inc", Path: "inc", FullPath: "org/inc"}
 	db.Create(&grp)
@@ -153,10 +155,10 @@ func TestGroupSyncIncrementalPush(t *testing.T) {
 	defer benchSrv.Close()
 
 	chClient := codehub.NewHTTPClient(models.CodeHubConfig{BaseURL: gitSrv.URL + "/api/v1"}, gitSrv.Client())
-	benchClient := NewBenchSyncClient(
+	benchClient := bench.NewBenchSyncClient(
 		models.BenchSyncConfig{BaseURL: benchSrv.URL, Timeout: 3 * time.Second},
 		models.AuthConfig{JWTSecret: "group-sync-inc-secret"},
-		NewGormBenchSyncStore(db),
+		bench.NewGormBenchSyncStore(db),
 		benchSrv.Client(),
 	)
 
@@ -174,7 +176,7 @@ func TestGroupSyncIncrementalPush(t *testing.T) {
 }
 
 func TestGroupSyncQueue_GracefulShutdown(t *testing.T) {
-	db := setupIsolatedTestDB(t, "pipeline_group_sync_shutdown")
+	db := testutil.SetupIsolatedTestDB(t, "pipeline_group_sync_shutdown")
 
 	grp := models.ManagedGroup{ID: 9701, Name: "shutdown-grp", Path: "shutdown-grp", FullPath: "org/shutdown-grp"}
 	if err := db.Create(&grp).Error; err != nil {

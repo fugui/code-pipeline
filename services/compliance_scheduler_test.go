@@ -18,6 +18,8 @@ import (
 	"code-pipeline/services/clients/codehub"
 	"code-pipeline/utils"
 
+	"code-pipeline/internal/testutil"
+	"code-pipeline/services/svcerr"
 	"gorm.io/datatypes"
 )
 
@@ -56,7 +58,7 @@ func waitForJobStatus(t *testing.T, sched *ComplianceScheduler, jobID uint, time
 }
 
 func TestComplianceScheduler_PreventDuplicateEnqueue(t *testing.T) {
-	db := setupIsolatedTestDB(t, "comp_sched_dup")
+	db := testutil.SetupIsolatedTestDB(t, "comp_sched_dup")
 	store := repositories.NewStore(db)
 	cfg := &models.Config{}
 	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, nil, store.CodeRepos, store.Pipelines, store.Committers, cfg)
@@ -90,7 +92,7 @@ func TestComplianceScheduler_PreventDuplicateEnqueue(t *testing.T) {
 }
 
 func TestComplianceScheduler_BoundedConcurrency(t *testing.T) {
-	db := setupIsolatedTestDB(t, "comp_sched_conc")
+	db := testutil.SetupIsolatedTestDB(t, "comp_sched_conc")
 	store := repositories.NewStore(db)
 
 	var inFlight int32
@@ -162,7 +164,7 @@ func TestComplianceScheduler_BoundedConcurrency(t *testing.T) {
 }
 
 func TestComplianceScheduler_RetryWithBackoffOn429And5xx(t *testing.T) {
-	db := setupIsolatedTestDB(t, "comp_sched_retry")
+	db := testutil.SetupIsolatedTestDB(t, "comp_sched_retry")
 	store := repositories.NewStore(db)
 
 	var detailCalls int32
@@ -251,7 +253,7 @@ func TestComplianceScheduler_RetryWithBackoffOn429And5xx(t *testing.T) {
 }
 
 func TestComplianceScheduler_ScheduledCycleOrderAndCleanup(t *testing.T) {
-	db := setupIsolatedTestDB(t, "comp_sched_cycle")
+	db := testutil.SetupIsolatedTestDB(t, "comp_sched_cycle")
 	store := repositories.NewStore(db)
 
 	var orderMu sync.Mutex
@@ -321,7 +323,7 @@ func TestComplianceScheduler_ScheduledCycleOrderAndCleanup(t *testing.T) {
 }
 
 func TestComplianceScheduler_GracefulStopOnContextCancel(t *testing.T) {
-	db := setupIsolatedTestDB(t, "comp_sched_stop")
+	db := testutil.SetupIsolatedTestDB(t, "comp_sched_stop")
 	store := repositories.NewStore(db)
 
 	startedCh := make(chan struct{}, 1)
@@ -396,7 +398,7 @@ func TestComplianceScheduler_GracefulStopOnContextCancel(t *testing.T) {
 }
 
 func TestComplianceScheduler_CriticalDriftAlert(t *testing.T) {
-	db := setupIsolatedTestDB(t, "pipeline_comp_drift")
+	db := testutil.SetupIsolatedTestDB(t, "pipeline_comp_drift")
 	store := repositories.NewStore(db)
 	ctx := context.Background()
 
@@ -552,7 +554,7 @@ func TestComplianceScheduler_EffectiveRepoTimeoutWithRateLimit(t *testing.T) {
 }
 
 func TestComplianceScheduler_StartRecoversInterruptedJobs(t *testing.T) {
-	db := setupIsolatedTestDB(t, "comp_sched_recover")
+	db := testutil.SetupIsolatedTestDB(t, "comp_sched_recover")
 	store := repositories.NewStore(db)
 	ctx := context.Background()
 
@@ -641,7 +643,7 @@ func TestComplianceScheduler_StartRecoversInterruptedJobs(t *testing.T) {
 }
 
 func TestComplianceScheduler_CancelRunningAuditJobAndReEnqueue(t *testing.T) {
-	db := setupIsolatedTestDB(t, "comp_sched_manual_cancel")
+	db := testutil.SetupIsolatedTestDB(t, "comp_sched_manual_cancel")
 	store := repositories.NewStore(db)
 	ctx := context.Background()
 
@@ -730,8 +732,8 @@ func TestComplianceScheduler_CancelRunningAuditJobAndReEnqueue(t *testing.T) {
 		t.Fatalf("seed completed job failed: %v", err)
 	}
 	_, err = sched.CancelAuditJob(ctx, completedJob.ID, "")
-	if se, ok := AsServiceError(err); !ok || se.StatusCode != http.StatusConflict {
-		t.Fatalf("expected 409 ServiceError for completed job, got %v", err)
+	if se, ok := svcerr.AsServiceError(err); !ok || se.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 svcerr.ServiceError for completed job, got %v", err)
 	}
 
 	// 允许再次触发新任务（等待旧任务协程彻底退出后验证最终状态和错误原因也保持一致）
@@ -754,7 +756,7 @@ func TestComplianceScheduler_CancelRunningAuditJobAndReEnqueue(t *testing.T) {
 }
 
 func TestComplianceScheduler_ScheduledCycleSharesRepoDetailCache(t *testing.T) {
-	db := setupIsolatedTestDB(t, "comp_sched_detail_cache")
+	db := testutil.SetupIsolatedTestDB(t, "comp_sched_detail_cache")
 	store := repositories.NewStore(db)
 
 	var detailCalls int32
@@ -806,7 +808,7 @@ func TestComplianceScheduler_ScheduledCycleSharesRepoDetailCache(t *testing.T) {
 }
 
 func TestComplianceScheduler_429CooldownRecoveryWithoutTimeout(t *testing.T) {
-	db := setupIsolatedTestDB(t, "comp_sched_429_cooldown")
+	db := testutil.SetupIsolatedTestDB(t, "comp_sched_429_cooldown")
 	store := repositories.NewStore(db)
 
 	var detailCalls int32
@@ -886,7 +888,7 @@ func (r *flakyExemptionComplianceRepo) ListActiveExemptionsByRepoID(ctx context.
 }
 
 func TestComplianceScheduler_RetriesOnExemptionLookupError(t *testing.T) {
-	db := setupIsolatedTestDB(t, "comp_sched_exemption_retry")
+	db := testutil.SetupIsolatedTestDB(t, "comp_sched_exemption_retry")
 	store := repositories.NewStore(db)
 	ctx := context.Background()
 
@@ -941,7 +943,7 @@ func TestComplianceScheduler_RetriesOnExemptionLookupError(t *testing.T) {
 }
 
 func TestComplianceScheduler_QueueWaitDoesNotTriggerRepoTimeout(t *testing.T) {
-	db := setupIsolatedTestDB(t, "comp_sched_queue_no_timeout")
+	db := testutil.SetupIsolatedTestDB(t, "comp_sched_queue_no_timeout")
 	store := repositories.NewStore(db)
 	ctx := context.Background()
 
@@ -1000,7 +1002,7 @@ func TestComplianceScheduler_QueueWaitDoesNotTriggerRepoTimeout(t *testing.T) {
 }
 
 func TestComplianceScheduler_SlowRemoteTriggersExecBudgetTimeout(t *testing.T) {
-	db := setupIsolatedTestDB(t, "comp_sched_slow_exec_timeout")
+	db := testutil.SetupIsolatedTestDB(t, "comp_sched_slow_exec_timeout")
 	store := repositories.NewStore(db)
 	ctx := context.Background()
 
@@ -1074,7 +1076,7 @@ func (r *spyProgressUpdateComplianceRepo) UpdateAuditJobFields(ctx context.Conte
 }
 
 func TestComplianceScheduler_BatchedProgressFlushReducesDBWrites(t *testing.T) {
-	db := setupIsolatedTestDB(t, "comp_sched_batched_progress")
+	db := testutil.SetupIsolatedTestDB(t, "comp_sched_batched_progress")
 	store := repositories.NewStore(db)
 	ctx := context.Background()
 
@@ -1134,7 +1136,7 @@ func TestComplianceScheduler_BatchedProgressFlushReducesDBWrites(t *testing.T) {
 }
 
 func TestComplianceScheduler_AuthDeniedCircuitBreakerWhenAllReposFail(t *testing.T) {
-	db := setupIsolatedTestDB(t, "comp_sched_403_breaker")
+	db := testutil.SetupIsolatedTestDB(t, "comp_sched_403_breaker")
 	store := repositories.NewStore(db)
 	ctx := context.Background()
 
@@ -1199,7 +1201,7 @@ func TestComplianceScheduler_AuthDeniedCircuitBreakerWhenAllReposFail(t *testing
 }
 
 func TestComplianceScheduler_AuthDeniedWarningContinuesWhenHealthyReposExist(t *testing.T) {
-	db := setupIsolatedTestDB(t, "comp_sched_403_warn_continue")
+	db := testutil.SetupIsolatedTestDB(t, "comp_sched_403_warn_continue")
 	store := repositories.NewStore(db)
 	ctx := context.Background()
 

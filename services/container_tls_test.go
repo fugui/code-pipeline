@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"code-pipeline/models"
+	"code-pipeline/services/clients/bench"
+	"code-pipeline/services/clients/star"
 )
 
 func TestNewContainer_DefaultClientSkipTLSVerify(t *testing.T) {
@@ -31,6 +33,7 @@ func TestNewContainer_DefaultClientSkipTLSVerify(t *testing.T) {
 	if resp == nil || resp.Code != 0 {
 		t.Fatalf("unexpected StarQueryResponse: %#v", resp)
 	}
+	var _ *star.StarQueryResponse = resp
 }
 
 func TestNewBenchSyncClient_NilClientSkipTLSVerify(t *testing.T) {
@@ -40,7 +43,7 @@ func TestNewBenchSyncClient_NilClientSkipTLSVerify(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := NewBenchSyncClient(
+	client := bench.NewBenchSyncClient(
 		models.BenchSyncConfig{
 			BaseURL:    srv.URL,
 			Timeout:    5 * time.Second,

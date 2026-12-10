@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"code-pipeline/models"
+	"code-pipeline/services/clients/bench"
 	"code-pipeline/services/clients/codehub"
 	"code-pipeline/utils"
 	"gorm.io/gorm"
@@ -28,7 +29,7 @@ type SyncTask struct {
 type GroupSyncQueue struct {
 	db            *gorm.DB
 	codehubClient codehub.Client
-	benchClient   BenchSyncClient
+	benchClient   bench.BenchSyncClient
 	branchAuditor BranchAuditor
 	stepDelay     time.Duration
 	queue         chan SyncTask
@@ -42,7 +43,7 @@ type GroupSyncQueue struct {
 func NewGroupSyncQueue(
 	db *gorm.DB,
 	codehubClient codehub.Client,
-	benchClient BenchSyncClient,
+	benchClient bench.BenchSyncClient,
 	branchAuditor BranchAuditor,
 	stepDelay time.Duration,
 ) *GroupSyncQueue {

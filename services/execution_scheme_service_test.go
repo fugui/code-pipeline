@@ -6,9 +6,11 @@ import (
 	"net/http"
 	"testing"
 
+	"code-pipeline/internal/testutil"
 	"code-pipeline/models"
 	"code-pipeline/repositories"
 	"code-pipeline/services/clients/pipeline"
+	"code-pipeline/services/svcerr"
 	"code-pipeline/utils"
 )
 
@@ -61,7 +63,7 @@ func (m *schemeTestPipelineClient) SyncRunExecutionSchemeRemote(ctx context.Cont
 }
 
 func TestExecutionSchemeService_UpdateScheme_DailyBuildTimeClearsDirtyIDAndSurfacesSSO(t *testing.T) {
-	db := setupIsolatedTestDB(t, "svc_scheme_plan_opt")
+	db := testutil.SetupIsolatedTestDB(t, "svc_scheme_plan_opt")
 	store := repositories.NewStore(db)
 	ctx := context.Background()
 
@@ -176,14 +178,14 @@ func TestExecutionSchemeService_UpdateScheme_DailyBuildTimeClearsDirtyIDAndSurfa
 		if !errors.Is(err, utils.ErrSSOExpired) {
 			t.Fatalf("expected ErrSSOExpired to surface, got %v", err)
 		}
-		if se, ok := AsServiceError(err); !ok || se.StatusCode != http.StatusUnauthorized {
-			t.Fatalf("expected 401 ServiceError wrapping ErrSSOExpired, got %v", err)
+		if se, ok := svcerr.AsServiceError(err); !ok || se.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("expected 401 svcerr.ServiceError wrapping ErrSSOExpired, got %v", err)
 		}
 	})
 }
 
 func TestExecutionSchemeService_ContextWithoutCancelAndRunAuditHeaders(t *testing.T) {
-	db := setupIsolatedTestDB(t, "svc_scheme_ctx_audit")
+	db := testutil.SetupIsolatedTestDB(t, "svc_scheme_ctx_audit")
 	store := repositories.NewStore(db)
 
 	p := models.Pipeline{PipelineID: "pipe-biz-2", Name: "P2", OwnerID: "real-owner-id", Status: "active"}

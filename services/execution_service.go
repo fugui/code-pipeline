@@ -16,6 +16,7 @@ import (
 	"code-pipeline/models"
 	"code-pipeline/repositories"
 
+	"code-pipeline/services/svcerr"
 	"gorm.io/datatypes"
 )
 
@@ -258,7 +259,7 @@ func (s *ExecutionService) GetDashboardStats(ctx context.Context) (*DashboardSta
 
 	execData, err := s.mrExecRepo.GetExecutionDashboardData(ctx)
 	if err != nil {
-		return nil, WrapServiceError(500, "Failed to query dashboard stats", err)
+		return nil, svcerr.WrapServiceError(500, "Failed to query dashboard stats", err)
 	}
 
 	var totalGateChecks, gatePassedCount int64

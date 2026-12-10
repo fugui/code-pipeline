@@ -81,3 +81,13 @@ type Repository struct {
 func (Repository) TableName() string {
 	return "repositories"
 }
+
+// DeptOptionItem 表示系统下拉部门选项
+type DeptOptionItem struct {
+	ID       uint   `json:"id"`
+	Name     string `json:"name"`
+	ParentID *uint  `json:"parent_id,omitempty"`
+	Level    int    `json:"level"`
+	IDPath   string `json:"id_path,omitempty"`
+	DeptPath string `json:"dept_path,omitempty"`
+}

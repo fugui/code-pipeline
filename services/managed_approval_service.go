@@ -16,6 +16,8 @@ import (
 	"code-pipeline/repositories"
 	"code-pipeline/services/clients/codehub"
 
+	"code-pipeline/services/clients/bench"
+	"code-pipeline/services/svcerr"
 	"gorm.io/datatypes"
 )
 
@@ -72,7 +74,7 @@ type ManagedApprovalService struct {
 	groupRepo     repositories.ManagedGroupRepository
 	managedRepo   repositories.ManagedRepoRepository
 	codehubClient codehub.Client
-	benchClient   BenchSyncClient
+	benchClient   bench.BenchSyncClient
 	baselineInit  BaselineInitializer
 }
 
@@ -89,7 +91,7 @@ func NewManagedApprovalService(
 	groupRepo repositories.ManagedGroupRepository,
 	managedRepo repositories.ManagedRepoRepository,
 	codehubClient codehub.Client,
-	benchClient BenchSyncClient,
+	benchClient bench.BenchSyncClient,
 ) *ManagedApprovalService {
 	return &ManagedApprovalService{
 		approvalRepo:  approvalRepo,
@@ -184,7 +186,7 @@ func resolveArchAncestors(startID uint, nodeMap map[uint]models.Subsystem) (prod
 func (s *ManagedApprovalService) ListArchTreeForApproval(ctx context.Context) ([]ArchTreeNodeVO, error) {
 	nodeMap, nodes, err := s.loadArchNodeMap(ctx)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "查询架构元素树失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询架构元素树失败", err)
 	}
 
 	pendingOccupied := make(map[uint]uint)
@@ -264,20 +266,20 @@ func (s *ManagedApprovalService) ListArchTreeForApproval(ctx context.Context) ([
 // ListApprovals 查询审批单列表（支持 mine / pending_my_review / all 视图及按单操作权标记）
 func (s *ManagedApprovalService) ListApprovals(ctx context.Context, currentUserID uint, status, appType, view string) ([]models.ManagedRepoApproval, error) {
 	if currentUserID == 0 {
-		return nil, NewServiceError(http.StatusUnauthorized, "Unauthorized")
+		return nil, svcerr.NewServiceError(http.StatusUnauthorized, "Unauthorized")
 	}
 
 	user, err := s.userRepo.FindUserByID(ctx, currentUserID)
 	if err != nil {
-		return nil, NewServiceError(http.StatusUnauthorized, "User not found")
+		return nil, svcerr.NewServiceError(http.StatusUnauthorized, "User not found")
 	}
 	activeRules, err := s.reviewerRepo.ListActiveByUserID(ctx, currentUserID)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "查询用户审核权限失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询用户审核权限失败", err)
 	}
 	nodeMap, _, err := s.loadArchNodeMap(ctx)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "加载架构树字典失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "加载架构树字典失败", err)
 	}
 
 	isSuperAdmin := user.IsSuperAdmin()
@@ -301,7 +303,7 @@ func (s *ManagedApprovalService) ListApprovals(ctx context.Context, currentUserI
 
 	approvals, err := s.approvalRepo.List(ctx, filter)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "Failed to fetch approval requests", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to fetch approval requests", err)
 	}
 
 	out := make([]models.ManagedRepoApproval, 0, len(approvals))
@@ -345,12 +347,12 @@ func (s *ManagedApprovalService) ListApprovals(ctx context.Context, currentUserI
 // CreateApproval 提交审批单（强制 sync_to_bench=true 且强制绑定架构元素）
 func (s *ManagedApprovalService) CreateApproval(ctx context.Context, applicantID uint, req CreateApprovalInput) (*models.ManagedRepoApproval, error) {
 	if applicantID == 0 {
-		return nil, NewServiceError(http.StatusUnauthorized, "Unauthorized")
+		return nil, svcerr.NewServiceError(http.StatusUnauthorized, "Unauthorized")
 	}
 
 	appType := strings.TrimSpace(req.Type)
 	if appType != "repo_create" && appType != "protected_branch" {
-		return nil, NewServiceError(http.StatusBadRequest, fmt.Sprintf("不支持的审批单类型: %s", req.Type))
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("不支持的审批单类型: %s", req.Type))
 	}
 
 	var multiRepoJSON datatypes.JSON
@@ -362,18 +364,18 @@ func (s *ManagedApprovalService) CreateApproval(ctx context.Context, applicantID
 
 	if appType == "protected_branch" {
 		if req.RepoID == nil || *req.RepoID == 0 {
-			return nil, NewServiceError(http.StatusBadRequest, "保护分支申请必须指定目标代码仓")
+			return nil, svcerr.NewServiceError(http.StatusBadRequest, "保护分支申请必须指定目标代码仓")
 		}
 		repo, err := s.managedRepo.FindByID(ctx, *req.RepoID)
 		if err != nil {
 			if errors.Is(err, repositories.ErrNotFound) {
-				return nil, NewServiceError(http.StatusNotFound, "目标代码仓不存在")
+				return nil, svcerr.NewServiceError(http.StatusNotFound, "目标代码仓不存在")
 			}
-			return nil, WrapServiceError(http.StatusInternalServerError, "查询目标代码仓失败", err)
+			return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询目标代码仓失败", err)
 		}
 		targetBranch := strings.TrimSpace(req.TargetBranch)
 		if !IsValidManagedBranchName(targetBranch) {
-			return nil, NewServiceError(http.StatusBadRequest, fmt.Sprintf("目标分支名称 '%s' 不合法", req.TargetBranch))
+			return nil, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("目标分支名称 '%s' 不合法", req.TargetBranch))
 		}
 		baseBranch := strings.TrimSpace(req.BaseBranch)
 		if baseBranch == "" {
@@ -407,7 +409,7 @@ func (s *ManagedApprovalService) CreateApproval(ctx context.Context, applicantID
 			UpdatedAt:      time.Now(),
 		}
 		if err := s.approvalRepo.Create(ctx, approval); err != nil {
-			return nil, WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("Failed to create approval request: %v", err), err)
+			return nil, svcerr.WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("Failed to create approval request: %v", err), err)
 		}
 		if reloaded, err := s.approvalRepo.FindByIDPreloaded(ctx, approval.ID, true); err == nil && reloaded != nil {
 			reloaded.CanWithdraw = true
@@ -419,30 +421,30 @@ func (s *ManagedApprovalService) CreateApproval(ctx context.Context, applicantID
 
 	// repo_create 强制校验
 	if req.ManagedGroupID == 0 {
-		return nil, NewServiceError(http.StatusBadRequest, "必须选择归属代码组")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "必须选择归属代码组")
 	}
 	group, err := s.groupRepo.FindByID(ctx, req.ManagedGroupID)
 	if err != nil {
-		return nil, NewServiceError(http.StatusBadRequest, "所选归属代码组不存在")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "所选归属代码组不存在")
 	}
 	if group.IsHidden {
-		return nil, NewServiceError(http.StatusBadRequest, "所选归属代码组已被隐藏，禁止在其下新建代码仓")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "所选归属代码组已被隐藏，禁止在其下新建代码仓")
 	}
 
 	repoName := strings.TrimSpace(req.RepoName)
 	if !managedRepoNameRegex.MatchString(repoName) || strings.Contains(repoName, "..") {
-		return nil, NewServiceError(http.StatusBadRequest, "仓库名称格式非法（仅允许字母、数字、点、下划线和连字符，且不能包含 '..'）")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "仓库名称格式非法（仅允许字母、数字、点、下划线和连字符，且不能包含 '..'）")
 	}
 
 	if req.SyncToBench != nil && !*req.SyncToBench {
-		return nil, NewServiceError(http.StatusBadRequest, "新建代码仓必须强制纳管至 CodeBench 并绑定架构元素")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "新建代码仓必须强制纳管至 CodeBench 并绑定架构元素")
 	}
 
 	if req.DepartmentID == nil || *req.DepartmentID == 0 {
-		return nil, NewServiceError(http.StatusBadRequest, "必须选择所属部门")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "必须选择所属部门")
 	}
 	if _, err := s.userRepo.FindDepartmentByID(ctx, *req.DepartmentID); err != nil {
-		return nil, NewServiceError(http.StatusBadRequest, fmt.Sprintf("部门 ID %d 不存在", *req.DepartmentID))
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("部门 ID %d 不存在", *req.DepartmentID))
 	}
 
 	ownerID := applicantID
@@ -450,7 +452,7 @@ func (s *ManagedApprovalService) CreateApproval(ctx context.Context, applicantID
 		ownerID = *req.OwnerID
 	}
 	if _, err := s.userRepo.FindUserByID(ctx, ownerID); err != nil {
-		return nil, NewServiceError(http.StatusBadRequest, fmt.Sprintf("责任人用户 ID %d 不存在", ownerID))
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("责任人用户 ID %d 不存在", ownerID))
 	}
 
 	defaultBranch := strings.TrimSpace(req.DefaultBranch)
@@ -461,33 +463,33 @@ func (s *ManagedApprovalService) CreateApproval(ctx context.Context, applicantID
 		defaultBranch = "master"
 	}
 	if !IsValidManagedBranchName(defaultBranch) {
-		return nil, NewServiceError(http.StatusBadRequest, fmt.Sprintf("默认主分支名称 '%s' 不合法", defaultBranch))
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("默认主分支名称 '%s' 不合法", defaultBranch))
 	}
 
 	existsRepo, err := s.managedRepo.ExistsByGroupAndName(ctx, req.ManagedGroupID, repoName)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "校验仓库重名失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "校验仓库重名失败", err)
 	}
 	if existsRepo {
-		return nil, NewServiceError(http.StatusConflict, fmt.Sprintf("代码组 %s 下已存在同名代码仓 %q", group.FullPath, repoName))
+		return nil, svcerr.NewServiceError(http.StatusConflict, fmt.Sprintf("代码组 %s 下已存在同名代码仓 %q", group.FullPath, repoName))
 	}
 
 	activeApps, err := s.approvalRepo.ListActiveByType(ctx, "repo_create")
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "校验在途审批单失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "校验在途审批单失败", err)
 	}
 	for _, act := range activeApps {
 		if act.ManagedGroupID == req.ManagedGroupID && strings.EqualFold(strings.TrimSpace(act.RepoName), repoName) {
-			return nil, NewServiceError(http.StatusConflict, fmt.Sprintf("代码组 %s 下已存在同名在途建仓申请单 (#%d)", group.FullPath, act.ID))
+			return nil, svcerr.NewServiceError(http.StatusConflict, fmt.Sprintf("代码组 %s 下已存在同名在途建仓申请单 (#%d)", group.FullPath, act.ID))
 		}
 	}
 
 	nodeMap, _, err := s.loadArchNodeMap(ctx)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "加载架构元素字典失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "加载架构元素字典失败", err)
 	}
 	if len(nodeMap) == 0 {
-		return nil, NewServiceError(http.StatusBadRequest, "系统尚未初始化架构元素树，无法提交建仓申请")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "系统尚未初始化架构元素树，无法提交建仓申请")
 	}
 
 	archBindMode, archBindingsJSON, resolvedSubsystemID, err := validateAndBuildRepoArchBinding(
@@ -527,7 +529,7 @@ func (s *ManagedApprovalService) CreateApproval(ctx context.Context, applicantID
 	}
 
 	if err := s.approvalRepo.Create(ctx, approval); err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("Failed to create approval request: %v", err), err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("Failed to create approval request: %v", err), err)
 	}
 
 	if reloaded, err := s.approvalRepo.FindByIDPreloaded(ctx, approval.ID, true); err == nil && reloaded != nil {
@@ -550,10 +552,10 @@ func validateAndBuildRepoArchBinding(
 		mode = "existing"
 	}
 	if mode == "create" {
-		return "", nil, 0, NewServiceError(http.StatusBadRequest, "不允许在建仓申请时同步新建架构元素，请先在「架构元素管理」中创建节点后再申请建仓")
+		return "", nil, 0, svcerr.NewServiceError(http.StatusBadRequest, "不允许在建仓申请时同步新建架构元素，请先在「架构元素管理」中创建节点后再申请建仓")
 	}
 	if mode != "existing" {
-		return "", nil, 0, NewServiceError(http.StatusBadRequest, "仅支持绑定已有架构元素（arch_bind_mode=existing）")
+		return "", nil, 0, svcerr.NewServiceError(http.StatusBadRequest, "仅支持绑定已有架构元素（arch_bind_mode=existing）")
 	}
 
 	occupiedByPending := make(map[uint]uint)
@@ -572,10 +574,10 @@ func validateAndBuildRepoArchBinding(
 	}
 
 	if len(rawBindings) == 0 {
-		return "", nil, 0, NewServiceError(http.StatusBadRequest, "请至少选择一个未绑定的架构功能组或功能模块")
+		return "", nil, 0, svcerr.NewServiceError(http.StatusBadRequest, "请至少选择一个未绑定的架构功能组或功能模块")
 	}
 	if len(rawBindings) > 20 {
-		return "", nil, 0, NewServiceError(http.StatusBadRequest, "单次建仓最多绑定 20 个架构元素")
+		return "", nil, 0, svcerr.NewServiceError(http.StatusBadRequest, "单次建仓最多绑定 20 个架构元素")
 	}
 
 	seen := make(map[uint]bool, len(rawBindings))
@@ -585,7 +587,7 @@ func validateAndBuildRepoArchBinding(
 
 	for _, item := range rawBindings {
 		if item.ElementID == 0 {
-			return "", nil, 0, NewServiceError(http.StatusBadRequest, "架构元素 ID 不能为空")
+			return "", nil, 0, svcerr.NewServiceError(http.StatusBadRequest, "架构元素 ID 不能为空")
 		}
 		if seen[item.ElementID] {
 			continue
@@ -594,31 +596,31 @@ func validateAndBuildRepoArchBinding(
 
 		node, ok := nodeMap[item.ElementID]
 		if !ok {
-			return "", nil, 0, NewServiceError(http.StatusBadRequest, fmt.Sprintf("架构元素 ID %d 不存在", item.ElementID))
+			return "", nil, 0, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("架构元素 ID %d 不存在", item.ElementID))
 		}
 		if node.Type != "group" && node.Type != "module" {
-			return "", nil, 0, NewServiceError(http.StatusBadRequest, fmt.Sprintf("架构元素 %s [%s] 类型为 %s，仅允许绑定功能组或功能模块", archNodeLabel(node), node.Identifier, node.Type))
+			return "", nil, 0, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("架构元素 %s [%s] 类型为 %s，仅允许绑定功能组或功能模块", archNodeLabel(node), node.Identifier, node.Type))
 		}
 		if node.RepoID != nil && *node.RepoID != 0 {
-			return "", nil, 0, NewServiceError(http.StatusBadRequest, fmt.Sprintf("架构元素 %s [%s] 已绑定其他代码仓", archNodeLabel(node), node.Identifier))
+			return "", nil, 0, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("架构元素 %s [%s] 已绑定其他代码仓", archNodeLabel(node), node.Identifier))
 		}
 		if occAppID, occ := occupiedByPending[item.ElementID]; occ {
-			return "", nil, 0, NewServiceError(http.StatusConflict, fmt.Sprintf("架构元素 %s [%s] 已被在途审批单 #%d 占用", archNodeLabel(node), node.Identifier, occAppID))
+			return "", nil, 0, svcerr.NewServiceError(http.StatusConflict, fmt.Sprintf("架构元素 %s [%s] 已被在途审批单 #%d 占用", archNodeLabel(node), node.Identifier, occAppID))
 		}
 
 		_, subID := resolveArchAncestors(node.ID, nodeMap)
 		if subID == 0 {
-			return "", nil, 0, NewServiceError(http.StatusBadRequest, fmt.Sprintf("架构元素 %s [%s] 无法解析所属子系统", archNodeLabel(node), node.Identifier))
+			return "", nil, 0, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("架构元素 %s [%s] 无法解析所属子系统", archNodeLabel(node), node.Identifier))
 		}
 		if commonSubsystemID == 0 {
 			commonSubsystemID = subID
 		} else if commonSubsystemID != subID {
-			return "", nil, 0, NewServiceError(http.StatusBadRequest, "单仓绑定的多个架构元素必须归属同一个子系统")
+			return "", nil, 0, svcerr.NewServiceError(http.StatusBadRequest, "单仓绑定的多个架构元素必须归属同一个子系统")
 		}
 
 		subdir, err := cleanApprovalRelPath(item.Subdirectory)
 		if err != nil {
-			return "", nil, 0, NewServiceError(http.StatusBadRequest, err.Error())
+			return "", nil, 0, svcerr.NewServiceError(http.StatusBadRequest, err.Error())
 		}
 
 		selectedNodes[node.ID] = node
@@ -640,7 +642,7 @@ func validateAndBuildRepoArchBinding(
 		for curr != nil && *curr > 0 && !visited[*curr] {
 			visited[*curr] = true
 			if ancestor, ok := selectedNodes[*curr]; ok {
-				return "", nil, 0, NewServiceError(
+				return "", nil, 0, svcerr.NewServiceError(
 					http.StatusBadRequest,
 					fmt.Sprintf("架构元素 %s [%s] 与其父级功能组 %s [%s] 不能同时绑定到同一代码仓",
 						archNodeLabel(node), node.Identifier, archNodeLabel(ancestor), ancestor.Identifier),
@@ -656,7 +658,7 @@ func validateAndBuildRepoArchBinding(
 
 	rawJSON, err := json.Marshal(normalized)
 	if err != nil {
-		return "", nil, 0, WrapServiceError(http.StatusInternalServerError, "序列化架构绑定信息失败", err)
+		return "", nil, 0, svcerr.WrapServiceError(http.StatusInternalServerError, "序列化架构绑定信息失败", err)
 	}
 	return mode, datatypes.JSON(rawJSON), commonSubsystemID, nil
 }
@@ -664,20 +666,20 @@ func validateAndBuildRepoArchBinding(
 // Withdraw 申请人撤回待审批单据，释放架构节点与仓名占位
 func (s *ManagedApprovalService) Withdraw(ctx context.Context, id uint, currentUserID uint) (*models.ManagedRepoApproval, *models.ManagedRepoApproval, error) {
 	if currentUserID == 0 {
-		return nil, nil, NewServiceError(http.StatusUnauthorized, "Unauthorized")
+		return nil, nil, svcerr.NewServiceError(http.StatusUnauthorized, "Unauthorized")
 	}
 	approval, err := s.approvalRepo.FindByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, nil, NewServiceError(http.StatusNotFound, "Approval request not found")
+			return nil, nil, svcerr.NewServiceError(http.StatusNotFound, "Approval request not found")
 		}
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "Failed to query approval request", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query approval request", err)
 	}
 	if approval.ApplicantID != currentUserID {
-		return nil, nil, NewServiceError(http.StatusForbidden, "仅申请人本人可撤回该审批单")
+		return nil, nil, svcerr.NewServiceError(http.StatusForbidden, "仅申请人本人可撤回该审批单")
 	}
 	if approval.Status != "pending" {
-		return nil, nil, NewServiceError(http.StatusBadRequest, fmt.Sprintf("审批单当前状态为 %s，仅待审批单据支持撤回", approval.Status))
+		return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("审批单当前状态为 %s，仅待审批单据支持撤回", approval.Status))
 	}
 	before := *approval
 
@@ -685,10 +687,10 @@ func (s *ManagedApprovalService) Withdraw(ctx context.Context, id uint, currentU
 		"updated_at": time.Now(),
 	})
 	if err != nil {
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "撤回审批单失败", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "撤回审批单失败", err)
 	}
 	if affected == 0 {
-		return nil, nil, NewServiceError(http.StatusConflict, "审批单状态已变更，请刷新后重试")
+		return nil, nil, svcerr.NewServiceError(http.StatusConflict, "审批单状态已变更，请刷新后重试")
 	}
 
 	if reloaded, reloadErr := s.approvalRepo.FindByIDPreloaded(ctx, id, true); reloadErr == nil && reloaded != nil {
@@ -698,7 +700,7 @@ func (s *ManagedApprovalService) Withdraw(ctx context.Context, id uint, currentU
 	return &before, approval, nil
 }
 
-func buildBenchArchBindingFromApproval(approval *models.ManagedRepoApproval) (*BenchArchBindingInput, error) {
+func buildBenchArchBindingFromApproval(approval *models.ManagedRepoApproval) (*bench.BenchArchBindingInput, error) {
 	switch approval.ArchBindMode {
 	case "":
 		return nil, nil
@@ -707,14 +709,14 @@ func buildBenchArchBindingFromApproval(approval *models.ManagedRepoApproval) (*B
 		if err := json.Unmarshal(approval.ArchBindings, &items); err != nil || len(items) == 0 {
 			return nil, fmt.Errorf("审批单缺少有效的已有架构绑定配置")
 		}
-		bindings := make([]BenchExistingArchBind, 0, len(items))
+		bindings := make([]bench.BenchExistingArchBind, 0, len(items))
 		for _, item := range items {
-			bindings = append(bindings, BenchExistingArchBind{
+			bindings = append(bindings, bench.BenchExistingArchBind{
 				ElementID:    item.ElementID,
 				Subdirectory: item.Subdirectory,
 			})
 		}
-		return &BenchArchBindingInput{
+		return &bench.BenchArchBindingInput{
 			Mode:     "existing",
 			Bindings: bindings,
 		}, nil
@@ -726,35 +728,35 @@ func buildBenchArchBindingFromApproval(approval *models.ManagedRepoApproval) (*B
 // Approve 独立审核人（或 super_admin 兜底）核准审批单并原子执行远端建仓、CodeBench 同步与架构元素绑定
 func (s *ManagedApprovalService) Approve(ctx context.Context, id uint, approverID uint, comment string, headers map[string]string, _ string) (*models.ManagedRepoApproval, *models.ManagedRepoApproval, error) {
 	if approverID == 0 {
-		return nil, nil, NewServiceError(http.StatusUnauthorized, "Unauthorized")
+		return nil, nil, svcerr.NewServiceError(http.StatusUnauthorized, "Unauthorized")
 	}
 	approver, err := s.userRepo.FindUserByID(ctx, approverID)
 	if err != nil {
-		return nil, nil, NewServiceError(http.StatusUnauthorized, "Approver user not found")
+		return nil, nil, svcerr.NewServiceError(http.StatusUnauthorized, "Approver user not found")
 	}
 
 	approval, err := s.approvalRepo.FindByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, nil, NewServiceError(http.StatusNotFound, "Approval request not found")
+			return nil, nil, svcerr.NewServiceError(http.StatusNotFound, "Approval request not found")
 		}
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "Failed to query approval request", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query approval request", err)
 	}
 	if approval.Status != "pending" {
-		return nil, nil, NewServiceError(http.StatusBadRequest, fmt.Sprintf("Approval request is already %s", approval.Status))
+		return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("Approval request is already %s", approval.Status))
 	}
 
 	activeRules, err := s.reviewerRepo.ListActiveByUserID(ctx, approverID)
 	if err != nil {
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "查询审核人员配置失败", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询审核人员配置失败", err)
 	}
 	nodeMap, _, err := s.loadArchNodeMap(ctx)
 	if err != nil {
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "加载架构元素字典失败", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "加载架构元素字典失败", err)
 	}
 
 	if allowed, reason := CanUserReviewApproval(approver, activeRules, approval, nodeMap); !allowed {
-		return nil, nil, NewServiceError(http.StatusForbidden, reason)
+		return nil, nil, svcerr.NewServiceError(http.StatusForbidden, reason)
 	}
 
 	before := *approval
@@ -763,10 +765,10 @@ func (s *ManagedApprovalService) Approve(ctx context.Context, id uint, approverI
 		"updated_at": time.Now(),
 	})
 	if err != nil {
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "锁定审批单状态失败", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "锁定审批单状态失败", err)
 	}
 	if affected == 0 {
-		return nil, nil, NewServiceError(http.StatusConflict, "审批单正在处理或已被其他审核人处理")
+		return nil, nil, svcerr.NewServiceError(http.StatusConflict, "审批单正在处理或已被其他审核人处理")
 	}
 
 	rollbackToPending := func() {
@@ -780,22 +782,22 @@ func (s *ManagedApprovalService) Approve(ctx context.Context, id uint, approverI
 	if approval.Type == "repo_create" {
 		if approval.ManagedGroupID == 0 || approval.RepoName == "" {
 			rollbackToPending()
-			return nil, nil, NewServiceError(http.StatusBadRequest, "Invalid repository creation details in approval")
+			return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, "Invalid repository creation details in approval")
 		}
 		group, groupErr := s.groupRepo.FindByID(ctx, approval.ManagedGroupID)
 		if groupErr != nil || group.IsHidden {
 			rollbackToPending()
-			return nil, nil, NewServiceError(http.StatusBadRequest, "Target managed group not found or hidden")
+			return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, "Target managed group not found or hidden")
 		}
 
 		existsRepo, dupErr := s.managedRepo.ExistsByGroupAndName(ctx, approval.ManagedGroupID, approval.RepoName)
 		if dupErr != nil {
 			rollbackToPending()
-			return nil, nil, WrapServiceError(http.StatusInternalServerError, "校验仓库重名失败", dupErr)
+			return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "校验仓库重名失败", dupErr)
 		}
 		if existsRepo {
 			rollbackToPending()
-			return nil, nil, NewServiceError(http.StatusConflict, fmt.Sprintf("代码组 %s 下已存在同名代码仓 %q", group.FullPath, approval.RepoName))
+			return nil, nil, svcerr.NewServiceError(http.StatusConflict, fmt.Sprintf("代码组 %s 下已存在同名代码仓 %q", group.FullPath, approval.RepoName))
 		}
 
 		if approval.ArchBindMode != "" {
@@ -803,13 +805,13 @@ func (s *ManagedApprovalService) Approve(ctx context.Context, id uint, approverI
 			if len(approval.ArchBindings) > 0 {
 				if uErr := json.Unmarshal(approval.ArchBindings, &curBindings); uErr != nil {
 					rollbackToPending()
-					return nil, nil, NewServiceError(http.StatusBadRequest, "架构绑定明细数据损坏")
+					return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, "架构绑定明细数据损坏")
 				}
 			}
 			activeApps, actErr := s.approvalRepo.ListActiveByType(ctx, "repo_create")
 			if actErr != nil {
 				rollbackToPending()
-				return nil, nil, WrapServiceError(http.StatusInternalServerError, "复检在途架构占位失败", actErr)
+				return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "复检在途架构占位失败", actErr)
 			}
 			if _, _, _, valErr := validateAndBuildRepoArchBinding(
 				approval.ArchBindMode, curBindings, nodeMap, activeApps, approval.ID,
@@ -822,7 +824,7 @@ func (s *ManagedApprovalService) Approve(ctx context.Context, id uint, approverI
 		remoteID, sshURL, httpURL, createErr := s.codehubClient.CreateRemoteRepo(ctx, approval.RepoName, group.FullPath, group.ID, approval.Tags, approval.Description)
 		if createErr != nil {
 			rollbackToPending()
-			return nil, nil, WrapServiceError(http.StatusBadGateway, fmt.Sprintf("Failed to create remote repository: %v", createErr), createErr)
+			return nil, nil, svcerr.WrapServiceError(http.StatusBadGateway, fmt.Sprintf("Failed to create remote repository: %v", createErr), createErr)
 		}
 
 		projectIDStr := strconv.Itoa(int(remoteID))
@@ -873,7 +875,7 @@ func (s *ManagedApprovalService) Approve(ctx context.Context, id uint, approverI
 		}
 
 		if saveRepoErr := s.managedRepo.Create(ctx, &newRepo); saveRepoErr != nil {
-			return nil, nil, WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("Failed to save approved repo to database: %v", saveRepoErr), saveRepoErr)
+			return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("Failed to save approved repo to database: %v", saveRepoErr), saveRepoErr)
 		}
 
 		approval.RepoID = &newRepo.ID
@@ -977,7 +979,7 @@ func (s *ManagedApprovalService) Approve(ctx context.Context, id uint, approverI
 	approval.UpdatedAt = time.Now()
 
 	if err := s.approvalRepo.Save(ctx, approval); err != nil {
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "Failed to update approval status", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to update approval status", err)
 	}
 
 	if reloaded, reloadErr := s.approvalRepo.FindByIDPreloaded(ctx, approval.ID, true); reloadErr == nil && reloaded != nil {
@@ -990,39 +992,39 @@ func (s *ManagedApprovalService) Approve(ctx context.Context, id uint, approverI
 // RetryProvision 对处于 partial_failed 的已通过建仓审批单跳过远程建仓，幂等重跑 CodeBench 同步与架构元素绑定
 func (s *ManagedApprovalService) RetryProvision(ctx context.Context, id uint, operatorID uint) (*models.ManagedRepoApproval, *models.ManagedRepoApproval, error) {
 	if operatorID == 0 {
-		return nil, nil, NewServiceError(http.StatusUnauthorized, "Unauthorized")
+		return nil, nil, svcerr.NewServiceError(http.StatusUnauthorized, "Unauthorized")
 	}
 	user, err := s.userRepo.FindUserByID(ctx, operatorID)
 	if err != nil {
-		return nil, nil, NewServiceError(http.StatusUnauthorized, "Operator user not found")
+		return nil, nil, svcerr.NewServiceError(http.StatusUnauthorized, "Operator user not found")
 	}
 
 	approval, err := s.approvalRepo.FindByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, nil, NewServiceError(http.StatusNotFound, "Approval request not found")
+			return nil, nil, svcerr.NewServiceError(http.StatusNotFound, "Approval request not found")
 		}
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "Failed to query approval request", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query approval request", err)
 	}
 	if approval.Type != "repo_create" || approval.Status != "approved" {
-		return nil, nil, NewServiceError(http.StatusBadRequest, "仅已核准的新建代码仓审批单支持重试同步与绑定")
+		return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, "仅已核准的新建代码仓审批单支持重试同步与绑定")
 	}
 	if approval.ProvisionStatus != "partial_failed" {
-		return nil, nil, NewServiceError(http.StatusBadRequest, "该审批单当前无需重试同步与绑定")
+		return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, "该审批单当前无需重试同步与绑定")
 	}
 	if approval.RepoID == nil || *approval.RepoID == 0 {
-		return nil, nil, NewServiceError(http.StatusBadRequest, "审批单缺少已建代码仓 ID，无法重试")
+		return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, "审批单缺少已建代码仓 ID，无法重试")
 	}
 
 	isAllowed := user.IsSuperAdmin() || user.HasRole("pipeline_admin")
 	if !isAllowed {
 		activeRules, rErr := s.reviewerRepo.ListActiveByUserID(ctx, operatorID)
 		if rErr != nil {
-			return nil, nil, WrapServiceError(http.StatusInternalServerError, "查询审核权限失败", rErr)
+			return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询审核权限失败", rErr)
 		}
 		nodeMap, _, nErr := s.loadArchNodeMap(ctx)
 		if nErr != nil {
-			return nil, nil, WrapServiceError(http.StatusInternalServerError, "加载架构节点失败", nErr)
+			return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "加载架构节点失败", nErr)
 		}
 		tempApp := *approval
 		tempApp.Status = "pending"
@@ -1030,17 +1032,17 @@ func (s *ManagedApprovalService) RetryProvision(ctx context.Context, id uint, op
 		isAllowed = CanUserReview(user, activeRules, &tempApp, nodeMap)
 	}
 	if !isAllowed {
-		return nil, nil, NewServiceError(http.StatusForbidden, "仅管理员或对应作用域审核人可执行补偿重试")
+		return nil, nil, svcerr.NewServiceError(http.StatusForbidden, "仅管理员或对应作用域审核人可执行补偿重试")
 	}
 
 	before := *approval
 
 	benchBinding, buildErr := buildBenchArchBindingFromApproval(approval)
 	if buildErr != nil {
-		return nil, nil, NewServiceError(http.StatusBadRequest, buildErr.Error())
+		return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, buildErr.Error())
 	}
 	if s.benchClient == nil {
-		return nil, nil, NewServiceError(http.StatusServiceUnavailable, "CodeBench 同步客户端未初始化")
+		return nil, nil, svcerr.NewServiceError(http.StatusServiceUnavailable, "CodeBench 同步客户端未初始化")
 	}
 
 	syncRes, syncErr := s.benchClient.SyncManagedRepoWithArchToBench(ctx, *approval.RepoID, benchBinding, operatorID)
@@ -1052,7 +1054,7 @@ func (s *ManagedApprovalService) RetryProvision(ctx context.Context, id uint, op
 		}); updErr != nil {
 			log.Printf("[RetryProvision] Warning: failed updating provision_error for approval %d: %v", approval.ID, updErr)
 		}
-		return nil, nil, WrapServiceError(http.StatusBadGateway, fmt.Sprintf("重试同步与架构绑定失败: %v", syncErr), syncErr)
+		return nil, nil, svcerr.WrapServiceError(http.StatusBadGateway, fmt.Sprintf("重试同步与架构绑定失败: %v", syncErr), syncErr)
 	}
 
 	approval.ProvisionStatus = "completed"
@@ -1069,7 +1071,7 @@ func (s *ManagedApprovalService) RetryProvision(ctx context.Context, id uint, op
 	approval.UpdatedAt = time.Now()
 
 	if err := s.approvalRepo.Save(ctx, approval); err != nil {
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "保存重试结果失败", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "保存重试结果失败", err)
 	}
 
 	if reloaded, reloadErr := s.approvalRepo.FindByIDPreloaded(ctx, approval.ID, true); reloadErr == nil && reloaded != nil {
@@ -1081,39 +1083,39 @@ func (s *ManagedApprovalService) RetryProvision(ctx context.Context, id uint, op
 // Reject 独立审核人（或 super_admin 兜底）驳回审批单并返回变更前后快照
 func (s *ManagedApprovalService) Reject(ctx context.Context, id uint, approverID uint, comment string) (*models.ManagedRepoApproval, *models.ManagedRepoApproval, error) {
 	if approverID == 0 {
-		return nil, nil, NewServiceError(http.StatusUnauthorized, "Unauthorized")
+		return nil, nil, svcerr.NewServiceError(http.StatusUnauthorized, "Unauthorized")
 	}
 	trimmedComment := strings.TrimSpace(comment)
 	if trimmedComment == "" {
-		return nil, nil, NewServiceError(http.StatusBadRequest, "驳回时必须填写驳回理由说明")
+		return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, "驳回时必须填写驳回理由说明")
 	}
 
 	approver, err := s.userRepo.FindUserByID(ctx, approverID)
 	if err != nil {
-		return nil, nil, NewServiceError(http.StatusUnauthorized, "Approver user not found")
+		return nil, nil, svcerr.NewServiceError(http.StatusUnauthorized, "Approver user not found")
 	}
 
 	approval, err := s.approvalRepo.FindByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, nil, NewServiceError(http.StatusNotFound, "Approval request not found")
+			return nil, nil, svcerr.NewServiceError(http.StatusNotFound, "Approval request not found")
 		}
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "Failed to query approval request", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query approval request", err)
 	}
 	if approval.Status != "pending" {
-		return nil, nil, NewServiceError(http.StatusBadRequest, fmt.Sprintf("Approval request is already %s", approval.Status))
+		return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("Approval request is already %s", approval.Status))
 	}
 
 	activeRules, err := s.reviewerRepo.ListActiveByUserID(ctx, approverID)
 	if err != nil {
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "查询审核人员配置失败", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询审核人员配置失败", err)
 	}
 	nodeMap, _, err := s.loadArchNodeMap(ctx)
 	if err != nil {
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "加载架构元素字典失败", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "加载架构元素字典失败", err)
 	}
 	if allowed, reason := CanUserReviewApproval(approver, activeRules, approval, nodeMap); !allowed {
-		return nil, nil, NewServiceError(http.StatusForbidden, reason)
+		return nil, nil, svcerr.NewServiceError(http.StatusForbidden, reason)
 	}
 
 	before := *approval
@@ -1124,10 +1126,10 @@ func (s *ManagedApprovalService) Reject(ctx context.Context, id uint, approverID
 		"updated_at":       time.Now(),
 	})
 	if err != nil {
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "Failed to reject approval request", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to reject approval request", err)
 	}
 	if affected == 0 {
-		return nil, nil, NewServiceError(http.StatusConflict, "审批单状态已变更，请刷新后重试")
+		return nil, nil, svcerr.NewServiceError(http.StatusConflict, "审批单状态已变更，请刷新后重试")
 	}
 
 	if reloaded, reloadErr := s.approvalRepo.FindByIDPreloaded(ctx, approval.ID, true); reloadErr == nil && reloaded != nil {

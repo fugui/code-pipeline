@@ -10,6 +10,7 @@ import (
 
 	"code-pipeline/models"
 	"code-pipeline/repositories"
+	"code-pipeline/services/svcerr"
 )
 
 // ApprovalReviewerInput 定义审核人员配置新增/编辑入参
@@ -63,7 +64,7 @@ func normalizeApprovalType(raw string) (string, error) {
 	case "all", "repo_create", "protected_branch":
 		return v, nil
 	default:
-		return "", NewServiceError(http.StatusBadRequest, fmt.Sprintf("不支持的审批类型: %s", raw))
+		return "", svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("不支持的审批类型: %s", raw))
 	}
 }
 
@@ -76,7 +77,7 @@ func normalizeReviewerScopeType(raw string) (string, error) {
 	case "global", "product", "subsystem", "managed_group":
 		return v, nil
 	default:
-		return "", NewServiceError(http.StatusBadRequest, fmt.Sprintf("不支持的审核作用域类型: %s", raw))
+		return "", svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("不支持的审核作用域类型: %s", raw))
 	}
 }
 
@@ -85,20 +86,20 @@ func (s *ApprovalReviewerService) validateScopeTarget(ctx context.Context, scope
 		return 0, nil
 	}
 	if scopeID == 0 {
-		return 0, NewServiceError(http.StatusBadRequest, "非全局作用域必须指定关联范围 ID")
+		return 0, svcerr.NewServiceError(http.StatusBadRequest, "非全局作用域必须指定关联范围 ID")
 	}
 	switch scopeType {
 	case "product":
 		if _, err := s.userRepo.FindSubsystemByIDAndType(ctx, scopeID, "product"); err != nil {
-			return 0, NewServiceError(http.StatusBadRequest, fmt.Sprintf("产品 ID %d 不存在", scopeID))
+			return 0, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("产品 ID %d 不存在", scopeID))
 		}
 	case "subsystem":
 		if _, err := s.userRepo.FindSubsystemByIDAndType(ctx, scopeID, "subsystem"); err != nil {
-			return 0, NewServiceError(http.StatusBadRequest, fmt.Sprintf("子系统 ID %d 不存在", scopeID))
+			return 0, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("子系统 ID %d 不存在", scopeID))
 		}
 	case "managed_group":
 		if _, err := s.groupRepo.FindByID(ctx, scopeID); err != nil {
-			return 0, NewServiceError(http.StatusBadRequest, fmt.Sprintf("被管代码组 ID %d 不存在", scopeID))
+			return 0, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("被管代码组 ID %d 不存在", scopeID))
 		}
 	}
 	return scopeID, nil
@@ -175,7 +176,7 @@ func populateReviewerScopeNames(items []models.ApprovalReviewer, nodeMap map[uin
 func (s *ApprovalReviewerService) ListReviewers(ctx context.Context, filter repositories.ApprovalReviewerFilter) ([]models.ApprovalReviewer, error) {
 	items, err := s.reviewerRepo.List(ctx, filter)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "查询审核人员列表失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询审核人员列表失败", err)
 	}
 	nodeMap, groupMap := s.loadScopeDictionaries(ctx)
 	populateReviewerScopeNames(items, nodeMap, groupMap)
@@ -185,14 +186,14 @@ func (s *ApprovalReviewerService) ListReviewers(ctx context.Context, filter repo
 // CreateReviewer 新增审核人员配置
 func (s *ApprovalReviewerService) CreateReviewer(ctx context.Context, req ApprovalReviewerInput, operatorID uint) (*models.ApprovalReviewer, error) {
 	if req.UserID == 0 {
-		return nil, NewServiceError(http.StatusBadRequest, "必须选择审核人员")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "必须选择审核人员")
 	}
 	user, err := s.userRepo.FindUserByID(ctx, req.UserID)
 	if err != nil {
-		return nil, NewServiceError(http.StatusBadRequest, "所选用户不存在")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "所选用户不存在")
 	}
 	if !user.IsActive {
-		return nil, NewServiceError(http.StatusBadRequest, "不能将已停用账号配置为审核人员")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "不能将已停用账号配置为审核人员")
 	}
 
 	appType, err := normalizeApprovalType(req.ApprovalType)
@@ -210,10 +211,10 @@ func (s *ApprovalReviewerService) CreateReviewer(ctx context.Context, req Approv
 
 	dup, err := s.reviewerRepo.ExistsDuplicate(ctx, 0, req.UserID, appType, scopeType, scopeID)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "校验审核人员唯一性失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "校验审核人员唯一性失败", err)
 	}
 	if dup {
-		return nil, NewServiceError(http.StatusConflict, "该用户已配置过相同审批类型与作用域的审核权限")
+		return nil, svcerr.NewServiceError(http.StatusConflict, "该用户已配置过相同审批类型与作用域的审核权限")
 	}
 
 	isActive := true
@@ -238,7 +239,7 @@ func (s *ApprovalReviewerService) CreateReviewer(ctx context.Context, req Approv
 		UpdatedAt:    time.Now(),
 	}
 	if err := s.reviewerRepo.Create(ctx, item); err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "保存审核人员配置失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "保存审核人员配置失败", err)
 	}
 
 	reloaded, err := s.reviewerRepo.FindByID(ctx, item.ID)
@@ -256,9 +257,9 @@ func (s *ApprovalReviewerService) UpdateReviewer(ctx context.Context, id uint, r
 	existing, err := s.reviewerRepo.FindByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, nil, NewServiceError(http.StatusNotFound, "审核人员配置不存在")
+			return nil, nil, svcerr.NewServiceError(http.StatusNotFound, "审核人员配置不存在")
 		}
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "查询审核人员配置失败", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询审核人员配置失败", err)
 	}
 	before := *existing
 
@@ -292,10 +293,10 @@ func (s *ApprovalReviewerService) UpdateReviewer(ctx context.Context, id uint, r
 
 	dup, err := s.reviewerRepo.ExistsDuplicate(ctx, existing.ID, existing.UserID, targetAppType, targetScopeType, targetScopeID)
 	if err != nil {
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "校验审核人员唯一性失败", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "校验审核人员唯一性失败", err)
 	}
 	if dup {
-		return nil, nil, NewServiceError(http.StatusConflict, "已存在相同审批类型与作用域的审核人员配置")
+		return nil, nil, svcerr.NewServiceError(http.StatusConflict, "已存在相同审批类型与作用域的审核人员配置")
 	}
 
 	existing.ApprovalType = targetAppType
@@ -310,7 +311,7 @@ func (s *ApprovalReviewerService) UpdateReviewer(ctx context.Context, id uint, r
 	existing.UpdatedAt = time.Now()
 
 	if err := s.reviewerRepo.Save(ctx, existing); err != nil {
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "更新审核人员配置失败", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "更新审核人员配置失败", err)
 	}
 
 	reloaded, err := s.reviewerRepo.FindByID(ctx, existing.ID)
@@ -328,16 +329,16 @@ func (s *ApprovalReviewerService) DeleteReviewer(ctx context.Context, id uint) (
 	existing, err := s.reviewerRepo.FindByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, NewServiceError(http.StatusNotFound, "审核人员配置不存在")
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "审核人员配置不存在")
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "查询审核人员配置失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询审核人员配置失败", err)
 	}
 	nodeMap, groupMap := s.loadScopeDictionaries(ctx)
 	single := []models.ApprovalReviewer{*existing}
 	populateReviewerScopeNames(single, nodeMap, groupMap)
 
 	if err := s.reviewerRepo.Delete(ctx, id); err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "删除审核人员配置失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "删除审核人员配置失败", err)
 	}
 	return &single[0], nil
 }
@@ -422,16 +423,16 @@ func CanUserReview(user *models.User, activeRules []models.ApprovalReviewer, app
 // GetCapabilities 返回当前用户的审批能力、待办数量及个人审核规则
 func (s *ApprovalReviewerService) GetCapabilities(ctx context.Context, currentUserID uint) (*ApprovalCapabilitiesResult, error) {
 	if currentUserID == 0 {
-		return nil, NewServiceError(http.StatusUnauthorized, "Unauthorized")
+		return nil, svcerr.NewServiceError(http.StatusUnauthorized, "Unauthorized")
 	}
 	user, err := s.userRepo.FindUserByID(ctx, currentUserID)
 	if err != nil {
-		return nil, NewServiceError(http.StatusUnauthorized, "User not found")
+		return nil, svcerr.NewServiceError(http.StatusUnauthorized, "User not found")
 	}
 
 	rules, err := s.reviewerRepo.ListActiveByUserID(ctx, currentUserID)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "查询个人审核权限失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询个人审核权限失败", err)
 	}
 	nodeMap, groupMap := s.loadScopeDictionaries(ctx)
 	populateReviewerScopeNames(rules, nodeMap, groupMap)
@@ -444,7 +445,7 @@ func (s *ApprovalReviewerService) GetCapabilities(ctx context.Context, currentUs
 	if isReviewer {
 		pendingList, listErr := s.approvalRepo.List(ctx, repositories.ApprovalListFilter{Status: "pending"})
 		if listErr != nil {
-			return nil, WrapServiceError(http.StatusInternalServerError, "统计待我审批数量失败", listErr)
+			return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "统计待我审批数量失败", listErr)
 		}
 		for i := range pendingList {
 			if CanUserReview(user, rules, &pendingList[i], nodeMap) {

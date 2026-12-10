@@ -7,8 +7,11 @@ import (
 
 	"code-pipeline/models"
 	"code-pipeline/repositories"
+	"code-pipeline/services/clients/bench"
 	"code-pipeline/services/clients/codehub"
 	"code-pipeline/services/clients/pipeline"
+	"code-pipeline/services/clients/star"
+	"code-pipeline/services/clients/token"
 	"code-pipeline/utils"
 
 	"gorm.io/gorm"
@@ -19,8 +22,8 @@ type ContainerOptions struct {
 	HTTPClient         *http.Client
 	PipelineClient     pipeline.Client
 	CodeHubClient      codehub.Client
-	StarClient         StarClient
-	BenchSyncClient    BenchSyncClient
+	StarClient         star.StarClient
+	BenchSyncClient    bench.BenchSyncClient
 	BranchAuditor      BranchAuditor
 	GroupSyncQueue     *GroupSyncQueue
 	GroupSyncStepDelay *time.Duration
@@ -31,11 +34,11 @@ type ContainerOptions struct {
 type Container struct {
 	Store           *repositories.Store
 	Cfg             *models.Config
-	TokenManager    *TokenManager
+	TokenManager    *token.TokenManager
 	PipelineClient  pipeline.Client
 	CodeHubClient   codehub.Client
-	StarClient      StarClient
-	BenchSyncClient BenchSyncClient
+	StarClient      star.StarClient
+	BenchSyncClient bench.BenchSyncClient
 	BranchAuditor   BranchAuditor
 	GroupSyncQueue  *GroupSyncQueue
 	CommitterCache  *CommitterCache
@@ -86,7 +89,7 @@ func NewContainer(db *gorm.DB, cfg *models.Config, opts *ContainerOptions) *Cont
 	}
 
 	store := repositories.NewStore(db)
-	tokenMgr := NewTokenManager(cfg.PipelineSystem.APIG, apigHTTPClient)
+	tokenMgr := token.NewTokenManager(cfg.PipelineSystem.APIG, apigHTTPClient)
 
 	codehubLimiter := utils.NewRateLimiter(utils.RateLimiterOptions{
 		PerMinute: cfg.CodeHub.RateLimitPerMinute,
@@ -98,7 +101,7 @@ func NewContainer(db *gorm.DB, cfg *models.Config, opts *ContainerOptions) *Cont
 	if pipelineClient == nil {
 		var pStore pipeline.Store
 		if db != nil {
-			pStore = NewGormPipelineStore(db)
+			pStore = pipeline.NewGormPipelineStore(db)
 		}
 		pc := pipeline.NewHTTPClient(cfg.PipelineSystem, tokenMgr, pStore, pipelineHTTPClient)
 		pc.SetAPIGHTTPClient(apigHTTPClient)
@@ -114,16 +117,16 @@ func NewContainer(db *gorm.DB, cfg *models.Config, opts *ContainerOptions) *Cont
 
 	starClient := o.StarClient
 	if starClient == nil {
-		starClient = NewStarClient(cfg.StarSmartSheet, httpClient)
+		starClient = star.NewStarClient(cfg.StarSmartSheet, httpClient)
 	}
 
 	benchClient := o.BenchSyncClient
 	if benchClient == nil {
-		var bStore BenchSyncStore
+		var bStore bench.BenchSyncStore
 		if db != nil {
-			bStore = NewGormBenchSyncStore(db)
+			bStore = bench.NewGormBenchSyncStore(db)
 		}
-		benchClient = NewBenchSyncClient(cfg.BenchSync, cfg.Auth, bStore, httpClient)
+		benchClient = bench.NewBenchSyncClient(cfg.BenchSync, cfg.Auth, bStore, httpClient)
 	}
 
 	branchAuditor := o.BranchAuditor
@@ -156,7 +159,7 @@ func NewContainer(db *gorm.DB, cfg *models.Config, opts *ContainerOptions) *Cont
 	remediationSvc.SetOAuthTokenManager(oauthMgr)
 
 	// bench 克隆走 30 分钟仓级 CI token（仅 OAuth 启用时注入；换发失败时 code-bench 回落既有凭证）
-	if httpBench, ok := benchClient.(*HTTPBenchSyncClient); ok && oauthMgr.Enabled() {
+	if httpBench, ok := benchClient.(*bench.HTTPBenchSyncClient); ok && oauthMgr.Enabled() {
 		httpBench.SetCloneTokenIssuer(func(ctx context.Context, userID uint, projectID string) (string, error) {
 			token, _, err := oauthMgr.CreateCIToken(ctx, userID, projectID)
 			return token, err

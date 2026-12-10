@@ -13,6 +13,7 @@ import (
 	"code-pipeline/models"
 	"code-pipeline/repositories"
 	"code-pipeline/services/clients/pipeline"
+	"code-pipeline/services/svcerr"
 	"code-pipeline/utils"
 )
 
@@ -31,9 +32,9 @@ func isRemoteTimeoutError(err error) bool {
 
 func wrapRemoteSyncError(msg string, err error) error {
 	if isRemoteTimeoutError(err) {
-		return WrapServiceError(http.StatusGatewayTimeout, msg, err)
+		return svcerr.WrapServiceError(http.StatusGatewayTimeout, msg, err)
 	}
-	return WrapServiceError(http.StatusBadGateway, msg, err)
+	return svcerr.WrapServiceError(http.StatusBadGateway, msg, err)
 }
 
 // DiffItemChange 单条属性差异明细
@@ -157,11 +158,11 @@ func NewPipelineSyncService(
 // FetchRemotePipelineInfo 拉取远程流水线元数据
 func (s *PipelineSyncService) FetchRemotePipelineInfo(ctx context.Context, pipelineID string, headers map[string]string) (*models.Pipeline, error) {
 	if pipelineID == "" {
-		return nil, NewServiceError(http.StatusBadRequest, "pipeline_id is required")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "pipeline_id is required")
 	}
 	info, err := s.pipelineClient.FetchRemotePipelineInfo(ctx, pipelineID, headers)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusBadGateway, err.Error(), err)
+		return nil, svcerr.WrapServiceError(http.StatusBadGateway, err.Error(), err)
 	}
 	return info, nil
 }
@@ -169,31 +170,31 @@ func (s *PipelineSyncService) FetchRemotePipelineInfo(ctx context.Context, pipel
 // SyncExecutionSchemes 从三方系统全量覆盖同步指定流水线的执行方案
 func (s *PipelineSyncService) SyncExecutionSchemes(ctx context.Context, pipelineBusinessID string, headers map[string]string) (*SyncExecutionSchemesResult, error) {
 	if pipelineBusinessID == "" {
-		return nil, NewServiceError(http.StatusBadRequest, "pipeline_id is required")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "pipeline_id is required")
 	}
 
 	p, err := s.pipelineRepo.FindPipelineByBusinessID(ctx, pipelineBusinessID)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, NewServiceError(http.StatusNotFound, "Pipeline not found")
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "Pipeline not found")
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "Failed to query pipeline", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query pipeline", err)
 	}
 
 	mrBindings, err := s.pipelineClient.FetchRemoteMRBindings(ctx, p.PipelineID, headers)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusBadGateway, fmt.Sprintf("Failed to fetch MR bindings: %v", err), err)
+		return nil, svcerr.WrapServiceError(http.StatusBadGateway, fmt.Sprintf("Failed to fetch MR bindings: %v", err), err)
 	}
 	log.Printf("[SyncExecutionSchemes] Fetched %d MR bindings from remote", len(mrBindings))
 
 	remoteSchemesData, err := s.pipelineClient.FetchRemoteExecutionSchemes(ctx, p.PipelineID, headers)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusBadGateway, err.Error(), err)
+		return nil, svcerr.WrapServiceError(http.StatusBadGateway, err.Error(), err)
 	}
 
 	plans, err := s.pipelineClient.FetchRemoteExecutionPlans(ctx, p.PipelineID, headers)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusBadGateway, fmt.Sprintf("Failed to fetch execution plans: %v", err), err)
+		return nil, svcerr.WrapServiceError(http.StatusBadGateway, fmt.Sprintf("Failed to fetch execution plans: %v", err), err)
 	}
 	log.Printf("[SyncExecutionSchemes] Fetched %d execution plans from remote", len(plans))
 
@@ -211,11 +212,11 @@ func (s *PipelineSyncService) SyncExecutionSchemes(ctx context.Context, pipeline
 
 	applyFn := func(pr repositories.PipelineRepository) error {
 		if delErr := pr.DeleteSchemesByPipelineID(ctx, p.ID); delErr != nil {
-			return WrapServiceError(http.StatusInternalServerError, "Failed to clear old execution schemes", delErr)
+			return svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to clear old execution schemes", delErr)
 		}
 		for i := range finalSchemes {
 			if crErr := pr.CreateSchemeOmitAssoc(ctx, &finalSchemes[i]); crErr != nil {
-				return WrapServiceError(http.StatusInternalServerError, "Failed to save synced execution schemes", crErr)
+				return svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to save synced execution schemes", crErr)
 			}
 		}
 		return nil
@@ -244,15 +245,15 @@ func (s *PipelineSyncService) SyncExecutionSchemes(ctx context.Context, pipeline
 // CalculateDiff 计算本地数据库与三方控制台执行方案全维度差异（Add/Update/Delete/Unchanged）
 func (s *PipelineSyncService) CalculateDiff(ctx context.Context, pipelineIDOrCode string, headers map[string]string) (*CalculateDiffResponse, error) {
 	if pipelineIDOrCode == "" {
-		return nil, NewServiceError(http.StatusBadRequest, "pipeline_id query parameter is required")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "pipeline_id query parameter is required")
 	}
 
 	p, err := s.pipelineRepo.FindPipelineByBusinessOrLocalID(ctx, pipelineIDOrCode)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, NewServiceError(http.StatusNotFound, "Pipeline not found")
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "Pipeline not found")
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "Failed to query pipeline", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query pipeline", err)
 	}
 
 	localSchemes, err := s.pipelineRepo.ListSchemesByPipelineID(ctx, p.ID, true)
@@ -262,15 +263,15 @@ func (s *PipelineSyncService) CalculateDiff(ctx context.Context, pipelineIDOrCod
 
 	mrBindings, err := s.pipelineClient.FetchRemoteMRBindings(ctx, p.PipelineID, headers)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusBadGateway, fmt.Sprintf("Failed to fetch remote MR bindings: %v", err), err)
+		return nil, svcerr.WrapServiceError(http.StatusBadGateway, fmt.Sprintf("Failed to fetch remote MR bindings: %v", err), err)
 	}
 	remoteSchemesData, err := s.pipelineClient.FetchRemoteExecutionSchemes(ctx, p.PipelineID, headers)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusBadGateway, fmt.Sprintf("Failed to fetch remote schemes: %v", err), err)
+		return nil, svcerr.WrapServiceError(http.StatusBadGateway, fmt.Sprintf("Failed to fetch remote schemes: %v", err), err)
 	}
 	plans, err := s.pipelineClient.FetchRemoteExecutionPlans(ctx, p.PipelineID, headers)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusBadGateway, fmt.Sprintf("Failed to fetch remote plans: %v", err), err)
+		return nil, svcerr.WrapServiceError(http.StatusBadGateway, fmt.Sprintf("Failed to fetch remote plans: %v", err), err)
 	}
 
 	repoMap := s.loadRepoURLMap(ctx)
@@ -491,20 +492,20 @@ func (s *PipelineSyncService) ConfirmSync(ctx context.Context, req ConfirmSyncRe
 	applyFn := func(pr repositories.PipelineRepository) error {
 		if len(req.DeleteLocalIDs) > 0 {
 			if err := pr.DeleteSchemesByIDsAndPipeline(ctx, req.DeleteLocalIDs, req.PipelineID); err != nil {
-				return WrapServiceError(http.StatusInternalServerError, "删除废弃方案失败", err)
+				return svcerr.WrapServiceError(http.StatusInternalServerError, "删除废弃方案失败", err)
 			}
 		}
 		for i := range req.AddSchemes {
 			req.AddSchemes[i].LocalPipelineID = req.PipelineID
 			req.AddSchemes[i].ID = 0
 			if err := pr.CreateSchemeOmitAssoc(ctx, &req.AddSchemes[i]); err != nil {
-				return WrapServiceError(http.StatusInternalServerError, "新增执行方案失败", err)
+				return svcerr.WrapServiceError(http.StatusInternalServerError, "新增执行方案失败", err)
 			}
 		}
 		for i := range req.UpdateSchemes {
 			req.UpdateSchemes[i].LocalPipelineID = req.PipelineID
 			if err := pr.SaveSchemeOmitAssoc(ctx, &req.UpdateSchemes[i]); err != nil {
-				return WrapServiceError(http.StatusInternalServerError, "更新执行方案失败", err)
+				return svcerr.WrapServiceError(http.StatusInternalServerError, "更新执行方案失败", err)
 			}
 		}
 		return nil
@@ -523,9 +524,9 @@ func (s *PipelineSyncService) SyncSingleItem(ctx context.Context, req SyncSingle
 	p, err := s.pipelineRepo.FindPipelineByID(ctx, req.PipelineID)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return "", NewServiceError(http.StatusNotFound, "流水线记录不存在")
+			return "", svcerr.NewServiceError(http.StatusNotFound, "流水线记录不存在")
 		}
-		return "", WrapServiceError(http.StatusInternalServerError, "查询流水线失败", err)
+		return "", svcerr.WrapServiceError(http.StatusInternalServerError, "查询流水线失败", err)
 	}
 
 	if req.Direction == "pull_to_local" {
@@ -534,14 +535,14 @@ func (s *PipelineSyncService) SyncSingleItem(ctx context.Context, req SyncSingle
 	if req.Direction == "push_to_remote" {
 		return s.syncSinglePushToRemote(ctx, p, req, headers)
 	}
-	return "", NewServiceError(http.StatusBadRequest, "无效的同步方向参数")
+	return "", svcerr.NewServiceError(http.StatusBadRequest, "无效的同步方向参数")
 }
 
 func (s *PipelineSyncService) syncSinglePullToLocal(ctx context.Context, req SyncSingleItemRequest) (string, error) {
 	if req.Action == "delete" {
 		if req.LocalID != 0 {
 			if err := s.pipelineRepo.DeleteSchemesByIDsAndPipeline(ctx, []uint{req.LocalID}, req.PipelineID); err != nil {
-				return "", WrapServiceError(http.StatusInternalServerError, "清理本地记录失败", err)
+				return "", svcerr.WrapServiceError(http.StatusInternalServerError, "清理本地记录失败", err)
 			}
 		}
 		return "已成功下架清理本地方案记录", nil
@@ -551,7 +552,7 @@ func (s *PipelineSyncService) syncSinglePullToLocal(ctx context.Context, req Syn
 		req.SchemeData.LocalPipelineID = req.PipelineID
 		req.SchemeData.ID = 0
 		if err := s.pipelineRepo.CreateSchemeOmitAssoc(ctx, &req.SchemeData); err != nil {
-			return "", WrapServiceError(http.StatusInternalServerError, "导入新增方案至本地失败", err)
+			return "", svcerr.WrapServiceError(http.StatusInternalServerError, "导入新增方案至本地失败", err)
 		}
 		s.syncRepoCheckerTaskCache(ctx, req.SchemeData.RepositoryID, req.SchemeData.CodeCheckerTaskID, req.SchemeData.CodeCheckerTaskName)
 		return "已成功导入方案至本地数据库", nil
@@ -560,9 +561,9 @@ func (s *PipelineSyncService) syncSinglePullToLocal(ctx context.Context, req Syn
 	existing, err := s.pipelineRepo.FindSchemeByIDAndPipelineID(ctx, req.LocalID, req.PipelineID)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return "", NewServiceError(http.StatusNotFound, "本地方案记录不存在")
+			return "", svcerr.NewServiceError(http.StatusNotFound, "本地方案记录不存在")
 		}
-		return "", WrapServiceError(http.StatusInternalServerError, "查询本地方案失败", err)
+		return "", svcerr.WrapServiceError(http.StatusInternalServerError, "查询本地方案失败", err)
 	}
 
 	switch req.Category {
@@ -607,7 +608,7 @@ func (s *PipelineSyncService) syncSinglePullToLocal(ctx context.Context, req Syn
 	}
 
 	if err := s.pipelineRepo.SaveSchemeOmitAssoc(ctx, existing); err != nil {
-		return "", WrapServiceError(http.StatusInternalServerError, "更新本地数据库失败", err)
+		return "", svcerr.WrapServiceError(http.StatusInternalServerError, "更新本地数据库失败", err)
 	}
 	s.syncRepoCheckerTaskCache(ctx, existing.RepositoryID, existing.CodeCheckerTaskID, existing.CodeCheckerTaskName)
 	return "已成功更新同步至本地数据库", nil

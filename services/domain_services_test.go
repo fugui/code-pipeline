@@ -6,9 +6,13 @@ import (
 	"net/http"
 	"testing"
 
+	"code-pipeline/internal/testutil"
 	"code-pipeline/models"
 	"code-pipeline/repositories"
+	"code-pipeline/services/clients/bench"
 	"code-pipeline/services/clients/codehub"
+	"code-pipeline/services/clients/star"
+	"code-pipeline/services/svcerr"
 )
 
 type mockCodeHubClient struct {
@@ -45,25 +49,25 @@ type failingBenchClient struct {
 	calls int
 }
 
-func (f *failingBenchClient) SyncManagedRepoIDsToBench(_ context.Context, _ []uint, _ string) ([]BenchSyncResult, error) {
+func (f *failingBenchClient) SyncManagedRepoIDsToBench(_ context.Context, _ []uint, _ string) ([]bench.BenchSyncResult, error) {
 	f.calls++
 	return nil, errors.New("bench downstream timeout")
 }
 
-func (f *failingBenchClient) SyncManagedReposToBench(_ context.Context, _ []models.ManagedRepository, _ string) ([]BenchSyncResult, error) {
+func (f *failingBenchClient) SyncManagedReposToBench(_ context.Context, _ []models.ManagedRepository, _ string) ([]bench.BenchSyncResult, error) {
 	return nil, errors.New("bench downstream timeout")
 }
 
-func (f *failingBenchClient) SyncManagedRepoWithArchToBench(_ context.Context, _ uint, _ *BenchArchBindingInput, _ uint) (*BenchSyncResult, error) {
+func (f *failingBenchClient) SyncManagedRepoWithArchToBench(_ context.Context, _ uint, _ *bench.BenchArchBindingInput, _ uint) (*bench.BenchSyncResult, error) {
 	f.calls++
 	return nil, errors.New("bench downstream timeout")
 }
 
-func (f *failingBenchClient) DeactivateManagedRepoProjectIDsInBench(_ context.Context, _ []string, _ string, _ string) ([]BenchDeactivateResult, error) {
+func (f *failingBenchClient) DeactivateManagedRepoProjectIDsInBench(_ context.Context, _ []string, _ string, _ string) ([]bench.BenchDeactivateResult, error) {
 	return nil, nil
 }
 
-func (f *failingBenchClient) SyncUserDepartmentsInBench(_ context.Context, userIDs []uint, _ int) (*BenchUserDeptSyncResponse, error) {
+func (f *failingBenchClient) SyncUserDepartmentsInBench(_ context.Context, userIDs []uint, _ int) (*bench.BenchUserDeptSyncResponse, error) {
 	f.calls++
 	return nil, errors.New("bench downstream timeout")
 }
@@ -104,7 +108,7 @@ func TestExecutionSchemeService_RollbackOnDBFailureAndLanguageSubset(t *testing.
 		Branchs:      "master",
 		Languages:    "GO",
 	}, nil)
-	if se, ok := AsServiceError(err); !ok || se.StatusCode != http.StatusBadRequest {
+	if se, ok := svcerr.AsServiceError(err); !ok || se.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected 400 when neither pipeline_id nor group_id provided, got %v", err)
 	}
 
@@ -116,7 +120,7 @@ func TestExecutionSchemeService_RollbackOnDBFailureAndLanguageSubset(t *testing.
 		Branchs:      "master",
 		Languages:    "GO",
 	}, nil)
-	if se, ok := AsServiceError(err); !ok || se.StatusCode != http.StatusInternalServerError {
+	if se, ok := svcerr.AsServiceError(err); !ok || se.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("expected 500 on local DB create failure, got %v", err)
 	}
 	if len(pClient.deletedSchemes) != 1 || pClient.deletedSchemes[0].ExecutionSchemeID != "ext-rb-1" {
@@ -125,7 +129,7 @@ func TestExecutionSchemeService_RollbackOnDBFailureAndLanguageSubset(t *testing.
 }
 
 func TestManagedApprovalService_BenchSyncFailureIsolationAndProtectedBranch(t *testing.T) {
-	db := setupIsolatedTestDB(t, "services_approval_isolation")
+	db := testutil.SetupIsolatedTestDB(t, "services_approval_isolation")
 	store := repositories.NewStore(db)
 
 	dept := models.Department{Name: "基础研发部"}
@@ -207,7 +211,7 @@ func TestManagedApprovalService_BenchSyncFailureIsolationAndProtectedBranch(t *t
 }
 
 func TestCommitterService_CacheRefreshLifecycle(t *testing.T) {
-	db := setupIsolatedTestDB(t, "services_committer_cache")
+	db := testutil.SetupIsolatedTestDB(t, "services_committer_cache")
 	store := repositories.NewStore(db)
 	cache := NewCommitterCache()
 	svc := NewCommitterService(store.Committers, store.Users, store.ManagedRepos, nil, nil, cache)
@@ -248,7 +252,7 @@ func TestCommitterService_CacheRefreshLifecycle(t *testing.T) {
 }
 
 func TestManagedApprovalService_WebhookFailureDoesNotHardcodeTrue(t *testing.T) {
-	db := setupIsolatedTestDB(t, "services_approval_webhook_fail")
+	db := testutil.SetupIsolatedTestDB(t, "services_approval_webhook_fail")
 	store := repositories.NewStore(db)
 
 	dept := models.Department{Name: "基础研发部"}
@@ -297,33 +301,33 @@ func TestManagedApprovalService_WebhookFailureDoesNotHardcodeTrue(t *testing.T) 
 }
 
 type mockStarClient struct {
-	items []StarCommitterData
+	items []star.StarCommitterData
 }
 
-func (m *mockStarClient) QueryCommitterList(_ context.Context, _, _ int, _ map[string]string) (*StarQueryResponse, error) {
-	return &StarQueryResponse{}, nil
+func (m *mockStarClient) QueryCommitterList(_ context.Context, _, _ int, _ map[string]string) (*star.StarQueryResponse, error) {
+	return &star.StarQueryResponse{}, nil
 }
 
-func (m *mockStarClient) FetchAllCommitters(_ context.Context, _ map[string]string) ([]StarCommitterData, error) {
+func (m *mockStarClient) FetchAllCommitters(_ context.Context, _ map[string]string) ([]star.StarCommitterData, error) {
 	return m.items, nil
 }
 
 type mockDeptSyncBenchClient struct {
-	BenchSyncClient
+	bench.BenchSyncClient
 	gotUserIDs    []uint
 	gotStaleHours int
-	resp          *BenchUserDeptSyncResponse
+	resp          *bench.BenchUserDeptSyncResponse
 	err           error
 }
 
-func (m *mockDeptSyncBenchClient) SyncUserDepartmentsInBench(_ context.Context, userIDs []uint, staleAfterHours int) (*BenchUserDeptSyncResponse, error) {
+func (m *mockDeptSyncBenchClient) SyncUserDepartmentsInBench(_ context.Context, userIDs []uint, staleAfterHours int) (*bench.BenchUserDeptSyncResponse, error) {
 	m.gotUserIDs = append([]uint(nil), userIDs...)
 	m.gotStaleHours = staleAfterHours
 	return m.resp, m.err
 }
 
 func TestCommitterService_SyncFromStarWithDepartmentSync(t *testing.T) {
-	db := setupIsolatedTestDB(t, "services_committer_star_dept")
+	db := testutil.SetupIsolatedTestDB(t, "services_committer_star_dept")
 	store := repositories.NewStore(db)
 	ctx := context.Background()
 
@@ -349,7 +353,7 @@ func TestCommitterService_SyncFromStarWithDepartmentSync(t *testing.T) {
 	}
 
 	star := &mockStarClient{
-		items: []StarCommitterData{
+		items: []star.StarCommitterData{
 			{ID: 1, Name: "Alice", Account: "a00010001", Role: "Committer", Type: "软件开发", Status: "normal"},
 			{ID: 2, Name: "Bob", Account: "b00020002", Role: "Committer", Type: "测试开发", Status: "normal"},
 			// 同一用户再次出现以验证去重
@@ -359,7 +363,7 @@ func TestCommitterService_SyncFromStarWithDepartmentSync(t *testing.T) {
 
 	// 1. 正常联动 code-bench 部门同步
 	bench := &mockDeptSyncBenchClient{
-		resp: &BenchUserDeptSyncResponse{
+		resp: &bench.BenchUserDeptSyncResponse{
 			Enabled: true,
 			Total:   2,
 			Synced:  1,
@@ -379,7 +383,7 @@ func TestCommitterService_SyncFromStarWithDepartmentSync(t *testing.T) {
 		t.Fatalf("expected 2 deduplicated userIDs with staleHours=24, got ids=%v stale=%d", bench.gotUserIDs, bench.gotStaleHours)
 	}
 	if !res.DeptSyncEnabled || res.DeptSynced != 1 || res.DeptSkipped != 1 || res.DeptFailed != 0 {
-		t.Fatalf("unexpected dept sync summary on SyncResult: %+v", res)
+		t.Fatalf("unexpected dept sync summary on star.SyncResult: %+v", res)
 	}
 
 	// 2. code-bench 调用失败时主同步不失败，并记录 DeptFailed

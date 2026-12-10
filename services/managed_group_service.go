@@ -12,6 +12,7 @@ import (
 	"code-pipeline/models"
 	"code-pipeline/repositories"
 	"code-pipeline/services/clients/codehub"
+	"code-pipeline/services/svcerr"
 )
 
 // CreateManagedGroupInput 创建顶层被管根组入参
@@ -68,17 +69,17 @@ func NewManagedGroupService(
 // CreateGroup 引入被管顶层根组（远程换取真实 GroupID）
 func (s *ManagedGroupService) CreateGroup(ctx context.Context, req CreateManagedGroupInput) (*models.ManagedGroup, error) {
 	if req.ParentID != nil && *req.ParentID > 0 {
-		return nil, NewServiceError(http.StatusBadRequest, "仅允许在系统内引入顶层根组。子组必须先在托管平台上创建，再通过父组同步按钮递归拉取同步。")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "仅允许在系统内引入顶层根组。子组必须先在托管平台上创建，再通过父组同步按钮递归拉取同步。")
 	}
 
 	fullPath := req.Path
 	remoteID, err := s.codehubClient.GetRemoteGroupDetails(ctx, fullPath)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusBadRequest, fmt.Sprintf("该组路径在托管平台上不存在，无法引入: %v", err), err)
+		return nil, svcerr.WrapServiceError(http.StatusBadRequest, fmt.Sprintf("该组路径在托管平台上不存在，无法引入: %v", err), err)
 	}
 
 	if existing, findErr := s.groupRepo.FindByID(ctx, remoteID); findErr == nil && existing != nil {
-		return nil, NewServiceError(http.StatusConflict, "该群组已存在于本地数据库中")
+		return nil, svcerr.NewServiceError(http.StatusConflict, "该群组已存在于本地数据库中")
 	}
 
 	group := &models.ManagedGroup{
@@ -90,7 +91,7 @@ func (s *ManagedGroupService) CreateGroup(ctx context.Context, req CreateManaged
 		CreatedAt: time.Now(),
 	}
 	if err := s.groupRepo.Create(ctx, group); err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("Failed to create group in db: %v", err), err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("Failed to create group in db: %v", err), err)
 	}
 	return group, nil
 }
@@ -99,7 +100,7 @@ func (s *ManagedGroupService) CreateGroup(ctx context.Context, req CreateManaged
 func (s *ManagedGroupService) ListGroups(ctx context.Context) ([]models.ManagedGroup, error) {
 	groups, err := s.groupRepo.ListAllOrdered(ctx)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "Failed to fetch groups", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to fetch groups", err)
 	}
 	return groups, nil
 }
@@ -109,15 +110,15 @@ func (s *ManagedGroupService) SyncGroup(ctx context.Context, groupID uint, userI
 	group, err := s.groupRepo.FindByID(ctx, groupID)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, NewServiceError(http.StatusNotFound, "Managed group not found")
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "Managed group not found")
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "Failed to query managed group", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query managed group", err)
 	}
 	if s.syncQueue == nil {
-		return nil, NewServiceError(http.StatusServiceUnavailable, "当前同步队列未就绪，请稍后再试")
+		return nil, svcerr.NewServiceError(http.StatusServiceUnavailable, "当前同步队列未就绪，请稍后再试")
 	}
 	if err := s.syncQueue.Enqueue(groupID, userID); err != nil {
-		return nil, WrapServiceError(http.StatusServiceUnavailable, fmt.Sprintf("当前同步队列繁忙，请稍后再试: %v", err), err)
+		return nil, svcerr.WrapServiceError(http.StatusServiceUnavailable, fmt.Sprintf("当前同步队列繁忙，请稍后再试: %v", err), err)
 	}
 	return group, nil
 }
@@ -127,9 +128,9 @@ func (s *ManagedGroupService) ToggleGroupHide(ctx context.Context, groupID uint)
 	group, err := s.groupRepo.FindByID(ctx, groupID)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, false, NewServiceError(http.StatusNotFound, "Group not found")
+			return nil, false, svcerr.NewServiceError(http.StatusNotFound, "Group not found")
 		}
-		return nil, false, WrapServiceError(http.StatusInternalServerError, "Failed to query group", err)
+		return nil, false, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query group", err)
 	}
 
 	newHidden := !group.IsHidden
@@ -139,7 +140,7 @@ func (s *ManagedGroupService) ToggleGroupHide(ctx context.Context, groupID uint)
 			updates["synced_at"] = nil
 		}
 		if updErr := gr.UpdateFields(ctx, group.ID, updates); updErr != nil {
-			return WrapServiceError(http.StatusInternalServerError, "Failed to update group hide status", updErr)
+			return svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to update group hide status", updErr)
 		}
 		if !newHidden {
 			return nil
@@ -147,30 +148,30 @@ func (s *ManagedGroupService) ToggleGroupHide(ctx context.Context, groupID uint)
 
 		subGroupIDs, subErr := gr.ListDescendantIDsByFullPath(ctx, group.FullPath)
 		if subErr != nil {
-			return WrapServiceError(http.StatusInternalServerError, "Failed to query sub groups", subErr)
+			return svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query sub groups", subErr)
 		}
 		allGroupIDs := append([]uint{group.ID}, subGroupIDs...)
 		repoIDs, repoErr := mr.ListIDsByGroupIDs(ctx, allGroupIDs)
 		if repoErr != nil {
-			return WrapServiceError(http.StatusInternalServerError, "Failed to query repositories", repoErr)
+			return svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query repositories", repoErr)
 		}
 		if len(repoIDs) > 0 {
 			if err := mr.DeleteBranchMonitorsByRepoIDs(ctx, repoIDs); err != nil {
-				return WrapServiceError(http.StatusInternalServerError, "Failed to delete branch monitors", err)
+				return svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to delete branch monitors", err)
 			}
 			if err := gr.DeleteRepoACLsBySourceIDs(ctx, repoIDs); err != nil {
-				return WrapServiceError(http.StatusInternalServerError, "Failed to delete repository ACLs", err)
+				return svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to delete repository ACLs", err)
 			}
 			if err := mr.DeleteByIDs(ctx, repoIDs); err != nil {
-				return WrapServiceError(http.StatusInternalServerError, "Failed to delete repositories", err)
+				return svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to delete repositories", err)
 			}
 		}
 		if len(subGroupIDs) > 0 {
 			if err := gr.DeleteGroupACLsBySourceIDs(ctx, subGroupIDs); err != nil {
-				return WrapServiceError(http.StatusInternalServerError, "Failed to delete group ACLs", err)
+				return svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to delete group ACLs", err)
 			}
 			if err := gr.DeleteByIDs(ctx, subGroupIDs); err != nil {
-				return WrapServiceError(http.StatusInternalServerError, "Failed to delete sub groups", err)
+				return svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to delete sub groups", err)
 			}
 		}
 		return nil
@@ -198,43 +199,43 @@ func (s *ManagedGroupService) DeleteGroup(ctx context.Context, groupID uint) (*m
 	group, err := s.groupRepo.FindByID(ctx, groupID)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, NewServiceError(http.StatusNotFound, "Group not found")
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "Group not found")
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "Failed to query group", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query group", err)
 	}
 
 	applyFn := func(gr repositories.ManagedGroupRepository, mr repositories.ManagedRepoRepository, cr repositories.ComplianceRepository) error {
 		subGroupIDs, subErr := gr.ListDescendantIDsByFullPath(ctx, group.FullPath)
 		if subErr != nil {
-			return WrapServiceError(http.StatusInternalServerError, "Failed to query sub groups", subErr)
+			return svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query sub groups", subErr)
 		}
 		allGroupIDs := append([]uint{group.ID}, subGroupIDs...)
 		repoIDs, repoErr := mr.ListIDsByGroupIDs(ctx, allGroupIDs)
 		if repoErr != nil {
-			return WrapServiceError(http.StatusInternalServerError, "Failed to query repositories", repoErr)
+			return svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query repositories", repoErr)
 		}
 		if len(repoIDs) > 0 {
 			if err := mr.DeleteBranchMonitorsByRepoIDs(ctx, repoIDs); err != nil {
-				return WrapServiceError(http.StatusInternalServerError, "Failed to delete branch monitors", err)
+				return svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to delete branch monitors", err)
 			}
 			if err := mr.DeleteProtectedBranchRulesByRepoIDs(ctx, repoIDs); err != nil {
-				return WrapServiceError(http.StatusInternalServerError, "Failed to delete protected branch rules", err)
+				return svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to delete protected branch rules", err)
 			}
 			if err := cr.DeleteReportsByRepoIDs(ctx, repoIDs); err != nil {
-				return WrapServiceError(http.StatusInternalServerError, "Failed to delete repo compliance reports", err)
+				return svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to delete repo compliance reports", err)
 			}
 			if err := gr.DeleteRepoACLsBySourceIDs(ctx, repoIDs); err != nil {
-				return WrapServiceError(http.StatusInternalServerError, "Failed to delete repository ACLs", err)
+				return svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to delete repository ACLs", err)
 			}
 			if err := mr.DeleteByIDs(ctx, repoIDs); err != nil {
-				return WrapServiceError(http.StatusInternalServerError, "Failed to delete repositories", err)
+				return svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to delete repositories", err)
 			}
 		}
 		if err := gr.DeleteGroupACLsBySourceIDs(ctx, allGroupIDs); err != nil {
-			return WrapServiceError(http.StatusInternalServerError, "Failed to delete group ACLs", err)
+			return svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to delete group ACLs", err)
 		}
 		if err := gr.DeleteByIDs(ctx, allGroupIDs); err != nil {
-			return WrapServiceError(http.StatusInternalServerError, "Failed to delete groups", err)
+			return svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to delete groups", err)
 		}
 		return nil
 	}
@@ -274,7 +275,7 @@ func (s *ManagedGroupService) ConfigureACL(ctx context.Context, req ConfigureMan
 		if updErr := s.groupRepo.UpdateMemberAccessSyncStatus(ctx, access.ID, "failed", err.Error()); updErr != nil {
 			log.Printf("[ConfigureManagedACL] Warning: failed marking ACL %d failed: %v", access.ID, updErr)
 		}
-		return access, WrapServiceError(http.StatusBadGateway,
+		return access, svcerr.WrapServiceError(http.StatusBadGateway,
 			fmt.Sprintf("Failed to sync authorization to Git platform: %v", err), err).
 			WithDetails(map[string]interface{}{"sync_status": "failed"})
 	}

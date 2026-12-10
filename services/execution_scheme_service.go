@@ -12,6 +12,7 @@ import (
 	"code-pipeline/models"
 	"code-pipeline/repositories"
 	"code-pipeline/services/clients/pipeline"
+	"code-pipeline/services/svcerr"
 	"code-pipeline/utils"
 )
 
@@ -80,7 +81,7 @@ func (s *ExecutionSchemeService) updateSchemeFieldsIsolated(ctx context.Context,
 func (s *ExecutionSchemeService) ListSchemes(ctx context.Context, pipelineID *uint, repoID *uint) ([]models.ExecutionScheme, error) {
 	schemes, err := s.pipelineRepo.ListSchemes(ctx, pipelineID, repoID)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "Failed to fetch execution schemes", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to fetch execution schemes", err)
 	}
 	template := ""
 	taskTemplate := ""
@@ -102,31 +103,31 @@ func (s *ExecutionSchemeService) ListSchemes(ctx context.Context, pipelineID *ui
 // CreateScheme 创建执行方案（pipeline_id > group_id > 400），远端创建并本地失败时同步回滚
 func (s *ExecutionSchemeService) CreateScheme(ctx context.Context, req ExecutionSchemeInput, headers map[string]string) (*models.ExecutionScheme, error) {
 	if req.RepositoryID == nil {
-		return nil, NewServiceError(http.StatusBadRequest, "repository_id is required")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "repository_id is required")
 	}
 
 	var targetPipeline *models.Pipeline
 	if req.PipelineID != nil && *req.PipelineID > 0 {
 		p, err := s.pipelineRepo.FindPipelineByIDWithGroup(ctx, *req.PipelineID)
 		if err != nil {
-			return nil, NewServiceError(http.StatusBadRequest, "指定关联的物理流水线不存在")
+			return nil, svcerr.NewServiceError(http.StatusBadRequest, "指定关联的物理流水线不存在")
 		}
 		targetPipeline = p
 	} else if req.GroupID != nil && *req.GroupID > 0 {
 		selected, count, err := s.pipelineRepo.SelectLeastLoadedPipelineInGroup(ctx, *req.GroupID)
 		if err != nil {
-			return nil, WrapServiceError(http.StatusBadRequest, fmt.Sprintf("流水线组调度失败: %v", err), err)
+			return nil, svcerr.WrapServiceError(http.StatusBadRequest, fmt.Sprintf("流水线组调度失败: %v", err), err)
 		}
 		log.Printf("[PipelineGroup] Selected pipeline %s (ID: %d) in group ID %d (current schemes: %d)",
 			selected.Name, selected.ID, *req.GroupID, count)
 		targetPipeline = selected
 	} else {
-		return nil, NewServiceError(http.StatusBadRequest, "创建执行方案必须指定流水线组 (group_id) 或具体物理流水线 (pipeline_id)")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "创建执行方案必须指定流水线组 (group_id) 或具体物理流水线 (pipeline_id)")
 	}
 
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
-		return nil, NewServiceError(http.StatusBadRequest, "执行方案名称 (name) 不能为空")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "执行方案名称 (name) 不能为空")
 	}
 
 	langs := strings.Split(req.Languages, ",")
@@ -137,7 +138,7 @@ func (s *ExecutionSchemeService) CreateScheme(ctx context.Context, req Execution
 		}
 	}
 	if len(nonEmptyLangs) == 0 {
-		return nil, NewServiceError(http.StatusBadRequest, "请至少选择一种编程语言")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "请至少选择一种编程语言")
 	}
 
 	if s.langService != nil {
@@ -184,7 +185,7 @@ func (s *ExecutionSchemeService) CreateScheme(ctx context.Context, req Execution
 	extID, err := s.pipelineClient.SyncCreateExecutionSchemeRemote(remoteCtx, targetPipeline.PipelineID, &scheme, headers)
 	if err != nil {
 		log.Printf("[Pipeline] Remote sync failed for CreateExecutionScheme: %v", err)
-		return nil, WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("同步到三方流水线系统失败: %v", err), err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("同步到三方流水线系统失败: %v", err), err)
 	}
 	scheme.ExecutionSchemeID = extID
 
@@ -199,7 +200,7 @@ func (s *ExecutionSchemeService) CreateScheme(ctx context.Context, req Execution
 		if rbErr != nil {
 			log.Printf("[Pipeline] Warning: remote rollback failed for scheme %s: %v", scheme.Name, rbErr)
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "Failed to create execution scheme in local DB", createErr)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to create execution scheme in local DB", createErr)
 	}
 
 	reloadCtx, reloadCancel := context.WithTimeout(context.WithoutCancel(ctx), defaultPipelineSyncDBTimeout)
@@ -219,9 +220,9 @@ func (s *ExecutionSchemeService) UpdateScheme(ctx context.Context, id uint, req 
 	schemePtr, err := s.pipelineRepo.FindSchemeByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, nil, NewServiceError(http.StatusNotFound, "Execution scheme not found")
+			return nil, nil, svcerr.NewServiceError(http.StatusNotFound, "Execution scheme not found")
 		}
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "Failed to query execution scheme", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query execution scheme", err)
 	}
 	scheme := *schemePtr
 	oldBeforeScheme := scheme
@@ -240,7 +241,7 @@ func (s *ExecutionSchemeService) UpdateScheme(ctx context.Context, id uint, req 
 	languagesChanged := req.Languages != "" && CanonicalLanguages(req.Languages) != CanonicalLanguages(oldLanguages)
 
 	if strings.TrimSpace(req.Languages) == "" && strings.TrimSpace(oldLanguages) != "" {
-		return nil, nil, NewServiceError(http.StatusBadRequest, "至少需要选择一种编程语言，不能清空语言")
+		return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, "至少需要选择一种编程语言，不能清空语言")
 	}
 
 	effectiveLanguages := oldLanguages
@@ -248,7 +249,7 @@ func (s *ExecutionSchemeService) UpdateScheme(ctx context.Context, id uint, req 
 		effectiveLanguages = req.Languages
 	}
 	if removed := ValidateLanguageSubset(oldLanguages, effectiveLanguages); len(removed) > 0 {
-		return nil, nil, NewServiceError(http.StatusBadRequest,
+		return nil, nil, svcerr.NewServiceError(http.StatusBadRequest,
 			fmt.Sprintf("已选中的编程语言不支持移除，请保留以下语言: %s", strings.Join(removed, ", ")))
 	}
 
@@ -321,7 +322,7 @@ func (s *ExecutionSchemeService) UpdateScheme(ctx context.Context, id uint, req 
 		usedTaskID, syncErr := s.pipelineClient.SyncUpdateCheckerTaskRemote(remoteCtx, pendingScheme.CodeCheckerTaskID, targetCheckerName, repoURL, pendingScheme.Branch, effectiveLanguages, headers)
 		if syncErr != nil {
 			log.Printf("[UpdateExecutionScheme] Failed to sync remote CheckerTask for scheme %d: %v", scheme.ID, syncErr)
-			return nil, nil, WrapServiceError(http.StatusBadGateway, fmt.Sprintf("同步三方代码检查任务失败，本次修改已取消: %v", syncErr), syncErr)
+			return nil, nil, svcerr.WrapServiceError(http.StatusBadGateway, fmt.Sprintf("同步三方代码检查任务失败，本次修改已取消: %v", syncErr), syncErr)
 		}
 		if usedTaskID != "" && usedTaskID != pendingScheme.CodeCheckerTaskID {
 			pendingScheme.CodeCheckerTaskID = usedTaskID
@@ -333,13 +334,13 @@ func (s *ExecutionSchemeService) UpdateScheme(ctx context.Context, id uint, req 
 
 		if syncErr := s.pipelineClient.SyncUpdateExecutionSchemeRemote(remoteCtx, &pendingScheme, repoURL, headers); syncErr != nil {
 			log.Printf("[UpdateExecutionScheme] Failed to sync remote ExecutionScheme for scheme %d: %v", scheme.ID, syncErr)
-			return nil, nil, WrapServiceError(http.StatusBadGateway, fmt.Sprintf("同步三方执行方案失败，本次修改已取消: %v", syncErr), syncErr)
+			return nil, nil, svcerr.WrapServiceError(http.StatusBadGateway, fmt.Sprintf("同步三方执行方案失败，本次修改已取消: %v", syncErr), syncErr)
 		}
 		languagesPreSynced = true
 	}
 
 	if err := s.updateSchemeFieldsIsolated(ctx, scheme.ID, updates); err != nil {
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "Failed to update execution scheme in local DB", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to update execution scheme in local DB", err)
 	}
 
 	reloadCtx, reloadCancel := context.WithTimeout(context.WithoutCancel(ctx), defaultPipelineSyncDBTimeout)
@@ -353,7 +354,7 @@ func (s *ExecutionSchemeService) UpdateScheme(ctx context.Context, id uint, req 
 	if !languagesPreSynced && (nameChanged || customAttrsChanged) && repoURL != "" {
 		if syncErr := s.pipelineClient.SyncUpdateExecutionSchemeRemote(remoteCtx, &scheme, repoURL, headers); syncErr != nil {
 			if errors.Is(syncErr, utils.ErrSSOExpired) {
-				return nil, nil, WrapServiceError(http.StatusUnauthorized, "SSO session expired", syncErr)
+				return nil, nil, svcerr.WrapServiceError(http.StatusUnauthorized, "SSO session expired", syncErr)
 			}
 			log.Printf("[UpdateExecutionScheme] Warning: failed to sync remote ExecutionScheme for scheme %d: %v", scheme.ID, syncErr)
 		}
@@ -368,7 +369,7 @@ func (s *ExecutionSchemeService) UpdateScheme(ctx context.Context, id uint, req 
 		schemeToDelete.MRBindingID = oldMRBindingID
 		if delErr := s.pipelineClient.SyncDeleteMRBindingRemote(remoteCtx, &schemeToDelete, headers); delErr != nil {
 			if errors.Is(delErr, utils.ErrSSOExpired) {
-				return nil, nil, WrapServiceError(http.StatusUnauthorized, "SSO session expired", delErr)
+				return nil, nil, svcerr.WrapServiceError(http.StatusUnauthorized, "SSO session expired", delErr)
 			}
 			log.Printf("[UpdateExecutionScheme] Warning: failed to delete remote MR binding for scheme %d: %v", scheme.ID, delErr)
 		} else {
@@ -378,7 +379,7 @@ func (s *ExecutionSchemeService) UpdateScheme(ctx context.Context, id uint, req 
 	} else if scheme.MRTrigger && (branchChanged || mrTriggerToggledOn || scheme.MRBindingID == "") && repoURL != "" {
 		if updErr := s.pipelineClient.SyncUpdateMRBindingRemote(remoteCtx, &scheme, repoURL, headers); updErr != nil {
 			if errors.Is(updErr, utils.ErrSSOExpired) {
-				return nil, nil, WrapServiceError(http.StatusUnauthorized, "SSO session expired", updErr)
+				return nil, nil, svcerr.WrapServiceError(http.StatusUnauthorized, "SSO session expired", updErr)
 			}
 			log.Printf("[UpdateExecutionScheme] Warning: failed to sync remote MR binding for scheme %d: %v", scheme.ID, updErr)
 		}
@@ -396,7 +397,7 @@ func (s *ExecutionSchemeService) UpdateScheme(ctx context.Context, id uint, req 
 	if dailyBuildToggledOff && oldExecutionPlanID != "" {
 		if delErr := s.pipelineClient.SyncDeleteExecutionPlanRemote(remoteCtx, oldExecutionPlanID, headers); delErr != nil {
 			if errors.Is(delErr, utils.ErrSSOExpired) {
-				return nil, nil, WrapServiceError(http.StatusUnauthorized, "SSO session expired", delErr)
+				return nil, nil, svcerr.WrapServiceError(http.StatusUnauthorized, "SSO session expired", delErr)
 			}
 			log.Printf("[UpdateExecutionScheme] Warning: failed to delete remote execution plan for scheme %d: %v", scheme.ID, delErr)
 		} else {
@@ -413,7 +414,7 @@ func (s *ExecutionSchemeService) UpdateScheme(ctx context.Context, id uint, req 
 		planID, planErr := s.pipelineClient.CreateExecutionPlanStep(remoteCtx, pipelineBusinessID, &scheme, scheme.ExecutionSchemeID, headers)
 		if planErr != nil {
 			if errors.Is(planErr, utils.ErrSSOExpired) {
-				return nil, nil, WrapServiceError(http.StatusUnauthorized, "SSO session expired", planErr)
+				return nil, nil, svcerr.WrapServiceError(http.StatusUnauthorized, "SSO session expired", planErr)
 			}
 			log.Printf("[UpdateExecutionScheme] Warning: failed to create remote execution plan for scheme %d: %v", scheme.ID, planErr)
 		} else {
@@ -429,7 +430,7 @@ func (s *ExecutionSchemeService) UpdateScheme(ctx context.Context, id uint, req 
 	} else if dailyBuildTimeChanged && oldExecutionPlanID != "" && pipelineBusinessID != "" {
 		if delErr := s.pipelineClient.SyncDeleteExecutionPlanRemote(remoteCtx, oldExecutionPlanID, headers); delErr != nil {
 			if errors.Is(delErr, utils.ErrSSOExpired) {
-				return nil, nil, WrapServiceError(http.StatusUnauthorized, "SSO session expired", delErr)
+				return nil, nil, svcerr.WrapServiceError(http.StatusUnauthorized, "SSO session expired", delErr)
 			}
 			log.Printf("[UpdateExecutionScheme] Warning: failed to delete old remote execution plan for scheme %d: %v", scheme.ID, delErr)
 		} else {
@@ -446,7 +447,7 @@ func (s *ExecutionSchemeService) UpdateScheme(ctx context.Context, id uint, req 
 			planID, planErr := s.pipelineClient.CreateExecutionPlanStep(remoteCtx, pipelineBusinessID, &scheme, scheme.ExecutionSchemeID, headers)
 			if planErr != nil {
 				if errors.Is(planErr, utils.ErrSSOExpired) {
-					return nil, nil, WrapServiceError(http.StatusUnauthorized, "SSO session expired", planErr)
+					return nil, nil, svcerr.WrapServiceError(http.StatusUnauthorized, "SSO session expired", planErr)
 				}
 				log.Printf("[UpdateExecutionScheme] Warning: failed to recreate remote execution plan for scheme %d: %v", scheme.ID, planErr)
 			} else {
@@ -474,19 +475,19 @@ func (s *ExecutionSchemeService) DeleteScheme(ctx context.Context, id uint, head
 	scheme, err := s.pipelineRepo.FindSchemeByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, NewServiceError(http.StatusNotFound, "Execution scheme not found")
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "Execution scheme not found")
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "Failed to query execution scheme", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query execution scheme", err)
 	}
 
 	if scheme.ExecutionSchemeID != "" || scheme.MRBindingID != "" || scheme.ExecutionPlanID != "" || scheme.CodeCheckerTaskID != "" {
 		if delErr := s.pipelineClient.SyncDeleteExecutionSchemeRemote(ctx, *scheme, headers); delErr != nil {
-			return nil, WrapServiceError(http.StatusBadGateway, fmt.Sprintf("在三方系统中下架方案失败: %v", delErr), delErr)
+			return nil, svcerr.WrapServiceError(http.StatusBadGateway, fmt.Sprintf("在三方系统中下架方案失败: %v", delErr), delErr)
 		}
 	}
 
 	if err := s.pipelineRepo.DeleteScheme(ctx, scheme.ID); err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "Failed to delete execution scheme locally", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to delete execution scheme locally", err)
 	}
 	return scheme, nil
 }
@@ -496,17 +497,17 @@ func (s *ExecutionSchemeService) RunScheme(ctx context.Context, id uint, headers
 	scheme, err := s.pipelineRepo.FindSchemeByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, "", NewServiceError(http.StatusNotFound, "Execution scheme not found")
+			return nil, "", svcerr.NewServiceError(http.StatusNotFound, "Execution scheme not found")
 		}
-		return nil, "", WrapServiceError(http.StatusInternalServerError, "Failed to query execution scheme", err)
+		return nil, "", svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query execution scheme", err)
 	}
 	if scheme.ExecutionSchemeID == "" {
-		return nil, "", NewServiceError(http.StatusBadRequest, "Execution scheme has no remote binding ID")
+		return nil, "", svcerr.NewServiceError(http.StatusBadRequest, "Execution scheme has no remote binding ID")
 	}
 
 	p, err := s.pipelineRepo.FindPipelineByID(ctx, scheme.LocalPipelineID)
 	if err != nil {
-		return nil, "", NewServiceError(http.StatusBadRequest, "Associated pipeline not found")
+		return nil, "", svcerr.NewServiceError(http.StatusBadRequest, "Associated pipeline not found")
 	}
 
 	employeeID := s.pipelineClient.ResolveOperatorIdentifier(ctx)
@@ -524,7 +525,7 @@ func (s *ExecutionSchemeService) RunScheme(ctx context.Context, id uint, headers
 	jobID, err := s.pipelineClient.SyncRunExecutionSchemeRemote(ctx, *scheme, callHeaders)
 	if err != nil {
 		log.Printf("[Pipeline] Remote run failed for scheme %s: %v", scheme.ExecutionSchemeID, err)
-		return nil, "", WrapServiceError(http.StatusBadGateway, fmt.Sprintf("启动流水线失败: %v", err), err)
+		return nil, "", svcerr.WrapServiceError(http.StatusBadGateway, fmt.Sprintf("启动流水线失败: %v", err), err)
 	}
 	return scheme, jobID, nil
 }

@@ -18,6 +18,7 @@ import (
 	"code-pipeline/services/clients/codehub"
 	"code-pipeline/utils"
 
+	"code-pipeline/services/svcerr"
 	"gorm.io/datatypes"
 )
 
@@ -396,7 +397,7 @@ func (s *ComplianceService) ListBaselines(ctx context.Context) ([]models.Complia
 	s.EnsureDefaultBaseline(ctx)
 	items, err := s.complianceRepo.ListBaselines(ctx)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "查询合规基线列表失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询合规基线列表失败", err)
 	}
 	for i := range items {
 		s.syncBaselineDefaultRules(ctx, &items[i])
@@ -409,9 +410,9 @@ func (s *ComplianceService) GetBaselineByID(ctx context.Context, id uint) (*mode
 	baseline, err := s.complianceRepo.FindBaselineByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, NewServiceError(http.StatusNotFound, "合规基线不存在")
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "合规基线不存在")
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "查询合规基线失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询合规基线失败", err)
 	}
 	s.syncBaselineDefaultRules(ctx, baseline)
 	return baseline, nil
@@ -421,7 +422,7 @@ func (s *ComplianceService) GetBaselineByID(ctx context.Context, id uint) (*mode
 func (s *ComplianceService) UpdateGlobalBaseline(ctx context.Context, input ComplianceBaselineUpdateInput) (*models.ComplianceBaseline, *models.ComplianceBaseline, error) {
 	baseline, err := s.GetGlobalBaseline(ctx)
 	if err != nil {
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "获取全局合规基线失败", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "获取全局合规基线失败", err)
 	}
 	before := *baseline
 
@@ -437,18 +438,18 @@ func (s *ComplianceService) UpdateGlobalBaseline(ctx context.Context, input Comp
 	if len(input.Rules) > 0 {
 		rulesJSON, marshalErr := json.Marshal(input.Rules)
 		if marshalErr != nil {
-			return nil, nil, WrapServiceError(http.StatusInternalServerError, "序列化规则失败", marshalErr)
+			return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "序列化规则失败", marshalErr)
 		}
 		updates["rules"] = datatypes.JSON(rulesJSON)
 	}
 
 	if err := s.complianceRepo.UpdateBaselineFields(ctx, baseline.ID, updates); err != nil {
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "更新合规基线失败", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "更新合规基线失败", err)
 	}
 
 	updated, err := s.complianceRepo.FindBaselineByID(ctx, baseline.ID)
 	if err != nil {
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "重新加载合规基线失败", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "重新加载合规基线失败", err)
 	}
 	return &before, updated, nil
 }
@@ -461,7 +462,7 @@ func (s *ComplianceService) CreateBaseline(ctx context.Context, input Compliance
 	}
 	rulesJSON, err := json.Marshal(rules)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "序列化规则失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "序列化规则失败", err)
 	}
 
 	groupIDs := input.GroupIDs
@@ -470,7 +471,7 @@ func (s *ComplianceService) CreateBaseline(ctx context.Context, input Compliance
 	}
 	groupIDsJSON, err := json.Marshal(groupIDs)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "序列化 GroupIDs 失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "序列化 GroupIDs 失败", err)
 	}
 
 	if input.IsDefault {
@@ -491,7 +492,7 @@ func (s *ComplianceService) CreateBaseline(ctx context.Context, input Compliance
 		UpdatedAt:   now,
 	}
 	if err := s.complianceRepo.CreateBaseline(ctx, &baseline); err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "创建合规基线失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "创建合规基线失败", err)
 	}
 	return &baseline, nil
 }
@@ -501,9 +502,9 @@ func (s *ComplianceService) UpdateBaseline(ctx context.Context, id uint, input C
 	existing, err := s.complianceRepo.FindBaselineByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, nil, NewServiceError(http.StatusNotFound, "合规基线不存在")
+			return nil, nil, svcerr.NewServiceError(http.StatusNotFound, "合规基线不存在")
 		}
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "查询合规基线失败", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询合规基线失败", err)
 	}
 	before := *existing
 
@@ -527,24 +528,24 @@ func (s *ComplianceService) UpdateBaseline(ctx context.Context, id uint, input C
 	if len(input.Rules) > 0 {
 		rulesJSON, marshalErr := json.Marshal(input.Rules)
 		if marshalErr != nil {
-			return nil, nil, WrapServiceError(http.StatusInternalServerError, "序列化规则失败", marshalErr)
+			return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "序列化规则失败", marshalErr)
 		}
 		updates["rules"] = rulesJSON
 	}
 	if input.GroupIDs != nil {
 		groupIDsJSON, marshalErr := json.Marshal(input.GroupIDs)
 		if marshalErr != nil {
-			return nil, nil, WrapServiceError(http.StatusInternalServerError, "序列化 GroupIDs 失败", marshalErr)
+			return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "序列化 GroupIDs 失败", marshalErr)
 		}
 		updates["group_ids"] = groupIDsJSON
 	}
 
 	if err := s.complianceRepo.UpdateBaselineFields(ctx, id, updates); err != nil {
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "更新合规基线失败", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "更新合规基线失败", err)
 	}
 	updated, err := s.complianceRepo.FindBaselineByID(ctx, id)
 	if err != nil {
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "重新加载合规基线失败", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "重新加载合规基线失败", err)
 	}
 	return &before, updated, nil
 }
@@ -554,15 +555,15 @@ func (s *ComplianceService) DeleteBaseline(ctx context.Context, id uint) (*model
 	baseline, err := s.complianceRepo.FindBaselineByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, NewServiceError(http.StatusNotFound, "合规基线不存在")
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "合规基线不存在")
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "查询合规基线失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询合规基线失败", err)
 	}
 	if baseline.IsDefault {
-		return nil, NewServiceError(http.StatusBadRequest, "不允许删除默认合规基线模板")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "不允许删除默认合规基线模板")
 	}
 	if err := s.complianceRepo.DeleteBaseline(ctx, id); err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "删除合规基线失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "删除合规基线失败", err)
 	}
 	return baseline, nil
 }
@@ -1399,13 +1400,13 @@ func isKnownComplianceCheckKey(checkKey string) bool {
 func (s *ComplianceService) ListRepoExemptions(ctx context.Context, repoID uint) ([]models.ComplianceExemption, error) {
 	if _, err := s.managedRepo.FindByID(ctx, repoID); err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, NewServiceError(http.StatusNotFound, "仓库不存在")
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "仓库不存在")
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "查询仓库失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询仓库失败", err)
 	}
 	items, err := s.complianceRepo.ListExemptionsByRepoID(ctx, repoID)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "查询合规豁免失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询合规豁免失败", err)
 	}
 	return items, nil
 }
@@ -1415,20 +1416,20 @@ func (s *ComplianceService) CreateRepoExemption(ctx context.Context, repoID uint
 	repo, err := s.managedRepo.FindByID(ctx, repoID)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, NewServiceError(http.StatusNotFound, "仓库不存在")
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "仓库不存在")
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "查询仓库失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询仓库失败", err)
 	}
 	checkKey := strings.TrimSpace(input.CheckKey)
 	if !isKnownComplianceCheckKey(checkKey) {
-		return nil, NewServiceError(http.StatusBadRequest, "无效的合规检查项 check_key")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "无效的合规检查项 check_key")
 	}
 	reason := strings.TrimSpace(input.Reason)
 	if reason == "" {
-		return nil, NewServiceError(http.StatusBadRequest, "豁免原因不能为空")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "豁免原因不能为空")
 	}
 	if !input.ExpiresAt.After(time.Now().UTC()) {
-		return nil, NewServiceError(http.StatusBadRequest, "豁免失效时间必须晚于当前时间")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "豁免失效时间必须晚于当前时间")
 	}
 
 	approverID := input.ApproverID
@@ -1446,7 +1447,7 @@ func (s *ComplianceService) CreateRepoExemption(ctx context.Context, repoID uint
 		ExpiresAt:           input.ExpiresAt.UTC(),
 	}
 	if err := s.complianceRepo.CreateExemption(ctx, entry); err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "创建合规豁免失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "创建合规豁免失败", err)
 	}
 	return entry, nil
 }
@@ -1456,12 +1457,12 @@ func (s *ComplianceService) RevokeRepoExemption(ctx context.Context, repoID, exe
 	entry, err := s.complianceRepo.FindExemptionByID(ctx, exemptionID)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, NewServiceError(http.StatusNotFound, "合规豁免记录不存在")
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "合规豁免记录不存在")
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "查询合规豁免失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询合规豁免失败", err)
 	}
 	if entry.ManagedRepositoryID != repoID {
-		return nil, NewServiceError(http.StatusNotFound, "该豁免记录不属于当前仓库")
+		return nil, svcerr.NewServiceError(http.StatusNotFound, "该豁免记录不属于当前仓库")
 	}
 	if entry.Status == models.ExemptionStatusRevoked {
 		return entry, nil
@@ -1470,7 +1471,7 @@ func (s *ComplianceService) RevokeRepoExemption(ctx context.Context, repoID, exe
 		"status":     models.ExemptionStatusRevoked,
 		"updated_at": time.Now().UTC(),
 	}); err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "撤销合规豁免失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "撤销合规豁免失败", err)
 	}
 	updated, err := s.complianceRepo.FindExemptionByID(ctx, entry.ID)
 	if err != nil {
@@ -1484,21 +1485,21 @@ func (s *ComplianceService) AuditSingleRepoByIDAuthorized(ctx context.Context, r
 	repo, err := s.managedRepo.FindByID(ctx, repoID)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, nil, NewServiceError(http.StatusNotFound, "仓库不存在")
+			return nil, nil, svcerr.NewServiceError(http.StatusNotFound, "仓库不存在")
 		}
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "查询仓库失败", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询仓库失败", err)
 	}
 	if !s.CanOperateRepoCompliance(userID, roles, repo) {
-		return nil, nil, NewServiceError(http.StatusForbidden, "仅仓库负责人或平台管理员可执行单仓合规巡检")
+		return nil, nil, svcerr.NewServiceError(http.StatusForbidden, "仅仓库负责人或平台管理员可执行单仓合规巡检")
 	}
 
 	baseline, err := s.ResolveBaselineForRepo(ctx, repo)
 	if err != nil {
-		return nil, nil, WrapServiceError(http.StatusBadRequest, err.Error(), err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusBadRequest, err.Error(), err)
 	}
 	report, err := s.AuditRepoCompliance(ctx, repo, baseline)
 	if err != nil {
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, err.Error(), err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, err.Error(), err)
 	}
 	return repo, report, nil
 }
@@ -1507,7 +1508,7 @@ func (s *ComplianceService) AuditSingleRepoByIDAuthorized(ctx context.Context, r
 func (s *ComplianceService) ListLatestReports(ctx context.Context, filter repositories.ComplianceReportListFilter) ([]models.RepoComplianceReport, int64, error) {
 	items, total, err := s.complianceRepo.ListLatestReports(ctx, filter)
 	if err != nil {
-		return nil, 0, WrapServiceError(http.StatusInternalServerError, "查询合规台账失败", err)
+		return nil, 0, svcerr.WrapServiceError(http.StatusInternalServerError, "查询合规台账失败", err)
 	}
 	return items, total, nil
 }
@@ -1516,13 +1517,13 @@ func (s *ComplianceService) ListLatestReports(ctx context.Context, filter reposi
 func (s *ComplianceService) GetRepoComplianceHistory(ctx context.Context, repoID uint, days int) ([]models.RepoComplianceReport, error) {
 	if _, err := s.managedRepo.FindByID(ctx, repoID); err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, NewServiceError(http.StatusNotFound, "仓库不存在")
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "仓库不存在")
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "查询仓库失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询仓库失败", err)
 	}
 	history, err := s.complianceRepo.ListHistoryByRepoID(ctx, repoID, days)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "查询合规历史趋势失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询合规历史趋势失败", err)
 	}
 	return history, nil
 }
@@ -1532,19 +1533,19 @@ func (s *ComplianceService) AuditSingleRepoByID(ctx context.Context, repoID uint
 	repo, err := s.managedRepo.FindByID(ctx, repoID)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, nil, NewServiceError(http.StatusNotFound, "仓库不存在")
+			return nil, nil, svcerr.NewServiceError(http.StatusNotFound, "仓库不存在")
 		}
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "查询仓库失败", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询仓库失败", err)
 	}
 
 	baseline, err := s.ResolveBaselineForRepo(ctx, repo)
 	if err != nil {
-		return nil, nil, WrapServiceError(http.StatusBadRequest, err.Error(), err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusBadRequest, err.Error(), err)
 	}
 
 	report, err := s.AuditRepoCompliance(ctx, repo, baseline)
 	if err != nil {
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, err.Error(), err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, err.Error(), err)
 	}
 	return repo, report, nil
 }
@@ -1592,9 +1593,9 @@ func (s *ComplianceService) GetRepoComplianceReport(ctx context.Context, repoID 
 	report, err := s.complianceRepo.FindLatestReportByRepoID(ctx, repoID)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, NewServiceError(http.StatusNotFound, "该仓库尚无合规报告，请先执行巡检")
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "该仓库尚无合规报告，请先执行巡检")
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "查询合规报告失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询合规报告失败", err)
 	}
 	return report, nil
 }
@@ -1603,27 +1604,27 @@ func (s *ComplianceService) GetRepoComplianceReport(ctx context.Context, repoID 
 func (s *ComplianceService) GetManagedDashboardStats(ctx context.Context) (*ManagedDashboardStatsResult, error) {
 	repoCounts, err := s.managedRepo.CountDashboardRepoStats(ctx)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "查询仓库统计失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询仓库统计失败", err)
 	}
 	pendingApprovals, err := s.approvalRepo.CountPending(ctx)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "查询待审批数量失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询待审批数量失败", err)
 	}
 	compCounts, err := s.complianceRepo.GetComplianceDashboardStats(ctx)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "查询合规统计失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询合规统计失败", err)
 	}
 	staleTop5, err := s.managedRepo.ListStaleTop5(ctx)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "查询僵死分支排行失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询僵死分支排行失败", err)
 	}
 	complianceBottom5, err := s.complianceRepo.ListComplianceBottom5(ctx)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "查询低分合规排行失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询低分合规排行失败", err)
 	}
 	totalGroups, err := s.groupRepo.CountVisibleGroups(ctx)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "查询被管组统计失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询被管组统计失败", err)
 	}
 
 	complianceRate := float64(0)

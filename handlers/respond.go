@@ -3,7 +3,7 @@ package handlers
 import (
 	"net/http"
 
-	"code-pipeline/services"
+	"code-pipeline/services/svcerr"
 
 	"github.com/gin-gonic/gin"
 )
@@ -13,7 +13,7 @@ func respondServiceError(c *gin.Context, err error) {
 	if HandleSSOExpired(c, err) {
 		return
 	}
-	if se, ok := services.AsServiceError(err); ok {
+	if se, ok := svcerr.AsServiceError(err); ok {
 		status := se.StatusCode
 		if status <= 0 {
 			status = http.StatusInternalServerError

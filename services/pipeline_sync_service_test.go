@@ -10,6 +10,7 @@ import (
 	"code-pipeline/models"
 	"code-pipeline/repositories"
 	"code-pipeline/services/clients/pipeline"
+	"code-pipeline/services/svcerr"
 	"code-pipeline/utils"
 )
 
@@ -350,7 +351,7 @@ func (r *ctxCheckingPipelineRepo) UpdateSchemeFields(ctx context.Context, id uin
 }
 
 func TestPipelineSyncService_PushToRemoteTimeoutAndDBPersistIsolation(t *testing.T) {
-	t.Run("remote timeout maps to 504 ServiceError", func(t *testing.T) {
+	t.Run("remote timeout maps to 504 svcerr.ServiceError", func(t *testing.T) {
 		pRepo := &mockPipelineRepoForSync{
 			pipeline: &models.Pipeline{ID: 1, PipelineID: "pipe-1", Name: "P1"},
 			localSchemes: []models.ExecutionScheme{
@@ -370,9 +371,9 @@ func TestPipelineSyncService_PushToRemoteTimeoutAndDBPersistIsolation(t *testing
 			LocalID:        10,
 			RemoteSchemeID: "ext-1",
 		}, nil)
-		se, ok := AsServiceError(err)
+		se, ok := svcerr.AsServiceError(err)
 		if !ok || se.StatusCode != http.StatusGatewayTimeout {
-			t.Fatalf("expected 504 ServiceError on remote timeout, got err=%v", err)
+			t.Fatalf("expected 504 svcerr.ServiceError on remote timeout, got err=%v", err)
 		}
 	})
 

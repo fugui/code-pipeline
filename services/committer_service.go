@@ -13,6 +13,9 @@ import (
 	"code-pipeline/models"
 	"code-pipeline/repositories"
 
+	"code-pipeline/services/clients/bench"
+	"code-pipeline/services/clients/star"
+	"code-pipeline/services/svcerr"
 	"gorm.io/datatypes"
 )
 
@@ -43,8 +46,8 @@ type UpdateCommitterInput struct {
 
 // CommitterFilterOptionsResult Committer 筛选项响应
 type CommitterFilterOptionsResult struct {
-	PositionTypes []string         `json:"position_types"`
-	Departments   []DeptOptionItem `json:"departments"`
+	PositionTypes []string                `json:"position_types"`
+	Departments   []models.DeptOptionItem `json:"departments"`
 }
 
 // GateLogItem 富化后的门禁拦截日志项
@@ -63,8 +66,8 @@ type CommitterService struct {
 	committerRepo repositories.CommitterRepository
 	userRepo      repositories.UserDeptRepository
 	managedRepo   repositories.ManagedRepoRepository
-	starClient    StarClient
-	benchClient   BenchSyncClient
+	starClient    star.StarClient
+	benchClient   bench.BenchSyncClient
 	cache         *CommitterCache
 }
 
@@ -73,8 +76,8 @@ func NewCommitterService(
 	committerRepo repositories.CommitterRepository,
 	userRepo repositories.UserDeptRepository,
 	managedRepo repositories.ManagedRepoRepository,
-	starClient StarClient,
-	benchClient BenchSyncClient,
+	starClient star.StarClient,
+	benchClient bench.BenchSyncClient,
 	cache *CommitterCache,
 ) *CommitterService {
 	return &CommitterService{
@@ -99,7 +102,7 @@ func (s *CommitterService) RefreshCache(ctx context.Context) error {
 func (s *CommitterService) ListCommitters(ctx context.Context, filter repositories.CommitterListFilter) ([]models.ManagedCommitter, int64, error) {
 	items, total, err := s.committerRepo.ListPaginated(ctx, filter)
 	if err != nil {
-		return nil, 0, WrapServiceError(http.StatusInternalServerError, "查询 Committer 列表失败", err)
+		return nil, 0, svcerr.WrapServiceError(http.StatusInternalServerError, "查询 Committer 列表失败", err)
 	}
 	return items, total, nil
 }
@@ -114,9 +117,9 @@ func (s *CommitterService) GetFilterOptions(ctx context.Context) (*CommitterFilt
 	if err != nil {
 		log.Printf("[CommitterService] Warning: failed to query departments: %v", err)
 	}
-	deptOpts := make([]DeptOptionItem, 0, len(depts))
+	deptOpts := make([]models.DeptOptionItem, 0, len(depts))
 	for _, d := range depts {
-		deptOpts = append(deptOpts, DeptOptionItem{
+		deptOpts = append(deptOpts, models.DeptOptionItem{
 			ID:       d.ID,
 			Name:     d.Name,
 			ParentID: d.ParentID,
@@ -136,9 +139,9 @@ func (s *CommitterService) GetCommitter(ctx context.Context, id uint) (*models.M
 	committer, err := s.committerRepo.FindByIDPreloaded(ctx, id)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, NewServiceError(http.StatusNotFound, "Committer 不存在")
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "Committer 不存在")
 		}
-		return nil, WrapServiceError(http.StatusInternalServerError, "查询 Committer 失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询 Committer 失败", err)
 	}
 	return committer, nil
 }
@@ -147,11 +150,11 @@ func (s *CommitterService) GetCommitter(ctx context.Context, id uint) (*models.M
 func (s *CommitterService) CreateCommitter(ctx context.Context, req CreateCommitterInput, operatorID uint) (*models.ManagedCommitter, error) {
 	account := strings.TrimSpace(req.Account)
 	if account == "" {
-		return nil, NewServiceError(http.StatusBadRequest, "account 不能为空")
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "account 不能为空")
 	}
 
 	if existing, err := s.committerRepo.FindByAccount(ctx, account); err == nil && existing != nil {
-		return nil, NewServiceError(http.StatusConflict, "该 account 的 Committer 已存在")
+		return nil, svcerr.NewServiceError(http.StatusConflict, "该 account 的 Committer 已存在")
 	}
 
 	now := time.Now()
@@ -173,7 +176,7 @@ func (s *CommitterService) CreateCommitter(ctx context.Context, req CreateCommit
 	})
 
 	if err := s.committerRepo.Create(ctx, committer); err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "创建 Committer 失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "创建 Committer 失败", err)
 	}
 	if err := s.RefreshCache(ctx); err != nil {
 		log.Printf("[CommitterService] Warning: failed to refresh committer cache after create: %v", err)
@@ -186,9 +189,9 @@ func (s *CommitterService) UpdateCommitter(ctx context.Context, id uint, req Upd
 	committer, err := s.committerRepo.FindByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, nil, NewServiceError(http.StatusNotFound, "Committer 不存在")
+			return nil, nil, svcerr.NewServiceError(http.StatusNotFound, "Committer 不存在")
 		}
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "查询 Committer 失败", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询 Committer 失败", err)
 	}
 	before := *committer
 
@@ -203,7 +206,7 @@ func (s *CommitterService) UpdateCommitter(ctx context.Context, id uint, req Upd
 	}
 
 	if err := s.committerRepo.Save(ctx, committer); err != nil {
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "更新 Committer 失败", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "更新 Committer 失败", err)
 	}
 	return &before, committer, nil
 }
@@ -212,15 +215,15 @@ func (s *CommitterService) UpdateCommitter(ctx context.Context, id uint, req Upd
 func (s *CommitterService) DeleteCommitter(ctx context.Context, id uint) (*models.ManagedCommitter, error) {
 	existing, findErr := s.committerRepo.FindByID(ctx, id)
 	if findErr != nil && !errors.Is(findErr, repositories.ErrNotFound) {
-		return nil, WrapServiceError(http.StatusInternalServerError, "查询 Committer 失败", findErr)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询 Committer 失败", findErr)
 	}
 
 	rowsAffected, err := s.committerRepo.Delete(ctx, id)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, "删除 Committer 失败", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "删除 Committer 失败", err)
 	}
 	if rowsAffected == 0 {
-		return nil, NewServiceError(http.StatusNotFound, "Committer 不存在")
+		return nil, svcerr.NewServiceError(http.StatusNotFound, "Committer 不存在")
 	}
 
 	if err := s.RefreshCache(ctx); err != nil {
@@ -234,12 +237,12 @@ func (s *CommitterService) DismissCommitter(ctx context.Context, id uint, operat
 	committer, err := s.committerRepo.FindByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, nil, NewServiceError(http.StatusNotFound, "Committer 不存在")
+			return nil, nil, svcerr.NewServiceError(http.StatusNotFound, "Committer 不存在")
 		}
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "查询 Committer 失败", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询 Committer 失败", err)
 	}
 	if committer.Status == "deactive" {
-		return nil, nil, NewServiceError(http.StatusBadRequest, "该 Committer 已处于免职状态")
+		return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, "该 Committer 已处于免职状态")
 	}
 	before := *committer
 
@@ -255,7 +258,7 @@ func (s *CommitterService) DismissCommitter(ctx context.Context, id uint, operat
 	})
 
 	if err := s.committerRepo.Save(ctx, committer); err != nil {
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "免职操作失败", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "免职操作失败", err)
 	}
 	if err := s.RefreshCache(ctx); err != nil {
 		log.Printf("[CommitterService] Warning: failed to refresh committer cache after dismiss: %v", err)
@@ -268,12 +271,12 @@ func (s *CommitterService) ReactivateCommitter(ctx context.Context, id uint, ope
 	committer, err := s.committerRepo.FindByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
-			return nil, nil, NewServiceError(http.StatusNotFound, "Committer 不存在")
+			return nil, nil, svcerr.NewServiceError(http.StatusNotFound, "Committer 不存在")
 		}
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "查询 Committer 失败", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询 Committer 失败", err)
 	}
 	if committer.Status == "active" {
-		return nil, nil, NewServiceError(http.StatusBadRequest, "该 Committer 已处于在任状态")
+		return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, "该 Committer 已处于在任状态")
 	}
 	before := *committer
 
@@ -290,7 +293,7 @@ func (s *CommitterService) ReactivateCommitter(ctx context.Context, id uint, ope
 	})
 
 	if err := s.committerRepo.Save(ctx, committer); err != nil {
-		return nil, nil, WrapServiceError(http.StatusInternalServerError, "复任操作失败", err)
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "复任操作失败", err)
 	}
 	if err := s.RefreshCache(ctx); err != nil {
 		log.Printf("[CommitterService] Warning: failed to refresh committer cache after reactivate: %v", err)
@@ -302,7 +305,7 @@ func (s *CommitterService) ReactivateCommitter(ctx context.Context, id uint, ope
 func (s *CommitterService) ListMergeGateLogs(ctx context.Context, filter repositories.MergeGateLogFilter) ([]GateLogItem, int64, error) {
 	logs, total, err := s.committerRepo.ListMergeGateLogsPaginated(ctx, filter)
 	if err != nil {
-		return nil, 0, WrapServiceError(http.StatusInternalServerError, "查询门禁日志失败", err)
+		return nil, 0, svcerr.WrapServiceError(http.StatusInternalServerError, "查询门禁日志失败", err)
 	}
 
 	projectIDSet := make(map[int]bool)
@@ -391,24 +394,24 @@ func (s *CommitterService) ListMergeGateLogs(ctx context.Context, filter reposit
 // ClearMergeGateLogs 清理指定天数之前的门禁拦截日志
 func (s *CommitterService) ClearMergeGateLogs(ctx context.Context, days int) (int64, error) {
 	if days <= 0 {
-		return 0, NewServiceError(http.StatusBadRequest, "必须指定保留天数 days (且 days > 0)")
+		return 0, svcerr.NewServiceError(http.StatusBadRequest, "必须指定保留天数 days (且 days > 0)")
 	}
 	cutoffTime := time.Now().AddDate(0, 0, -days)
 	deleted, err := s.committerRepo.DeleteMergeGateLogsBefore(ctx, cutoffTime)
 	if err != nil {
-		return 0, WrapServiceError(http.StatusInternalServerError, "清理门禁日志失败: "+err.Error(), err)
+		return 0, svcerr.WrapServiceError(http.StatusInternalServerError, "清理门禁日志失败: "+err.Error(), err)
 	}
 	return deleted, nil
 }
 
 // SyncFromStar 从 Star smartSheet 拉取并同步 Committer 数据到本地，联动 code-bench iData 同步用户部门，完成后刷新门禁缓存
-func (s *CommitterService) SyncFromStar(ctx context.Context, headers map[string]string, operatorID uint) (*SyncResult, error) {
+func (s *CommitterService) SyncFromStar(ctx context.Context, headers map[string]string, operatorID uint) (*star.SyncResult, error) {
 	if s.starClient == nil {
-		return nil, NewServiceError(http.StatusInternalServerError, "Star client is not initialized")
+		return nil, svcerr.NewServiceError(http.StatusInternalServerError, "Star client is not initialized")
 	}
 	starCommitters, err := s.starClient.FetchAllCommitters(ctx, headers)
 	if err != nil {
-		return nil, WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("同步失败: %v", err), err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("同步失败: %v", err), err)
 	}
 
 	result, syncedUserIDs := s.syncCommittersToDB(ctx, starCommitters, operatorID)
@@ -431,8 +434,8 @@ func (s *CommitterService) SyncFromStar(ctx context.Context, headers map[string]
 	return &result, nil
 }
 
-func (s *CommitterService) syncCommittersToDB(ctx context.Context, starCommitters []StarCommitterData, operatorID uint) (SyncResult, []uint) {
-	result := SyncResult{TotalSynced: len(starCommitters)}
+func (s *CommitterService) syncCommittersToDB(ctx context.Context, starCommitters []star.StarCommitterData, operatorID uint) (star.SyncResult, []uint) {
+	result := star.SyncResult{TotalSynced: len(starCommitters)}
 	starAccounts := make(map[string]bool, len(starCommitters))
 	for _, sc := range starCommitters {
 		starAccounts[sc.Account] = true
@@ -586,8 +589,8 @@ func (s *CommitterService) syncCommittersToDB(ctx context.Context, starCommitter
 	return result, syncedUserIDs
 }
 
-func (s *CommitterService) matchOrCreateUser(ctx context.Context, sc StarCommitterData) (*uint, bool) {
-	employeeNum := ExtractEmployeeDigits(sc.Account)
+func (s *CommitterService) matchOrCreateUser(ctx context.Context, sc star.StarCommitterData) (*uint, bool) {
+	employeeNum := star.ExtractEmployeeDigits(sc.Account)
 	if employeeNum == "" || s.userRepo == nil {
 		return nil, false
 	}

@@ -6,12 +6,13 @@ import (
 	"testing"
 	"time"
 
+	"code-pipeline/internal/testutil"
 	"code-pipeline/models"
 	"code-pipeline/repositories"
 )
 
 func TestSelectPipelineInGroup_LoadBalancing(t *testing.T) {
-	db := setupIsolatedTestDB(t, "services_pipeline_group")
+	db := testutil.SetupIsolatedTestDB(t, "services_pipeline_group")
 	store := repositories.NewStore(db)
 	svc := NewPipelineService(store.Pipelines, store, nil, &models.Config{})
 

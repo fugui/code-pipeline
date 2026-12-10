@@ -7,6 +7,7 @@ import (
 
 	"code-pipeline/models"
 	"code-pipeline/repositories"
+	"code-pipeline/services/svcerr"
 )
 
 // UserOption 表示系统下拉用户选项
@@ -18,16 +19,6 @@ type UserOption struct {
 	EmployeeID     string `json:"employee_id"`
 	DepartmentID   *uint  `json:"department_id,omitempty"`
 	DepartmentName string `json:"department_name,omitempty"`
-}
-
-// DeptOptionItem 表示系统下拉部门选项
-type DeptOptionItem struct {
-	ID       uint   `json:"id"`
-	Name     string `json:"name"`
-	ParentID *uint  `json:"parent_id,omitempty"`
-	Level    int    `json:"level"`
-	IDPath   string `json:"id_path,omitempty"`
-	DeptPath string `json:"dept_path,omitempty"`
 }
 
 // ProductOption 表示产品字典选项
@@ -52,10 +43,10 @@ type SubsystemOption struct {
 
 // SystemOptionsResult 汇总系统下拉全集字典
 type SystemOptionsResult struct {
-	Users       []UserOption      `json:"users"`
-	Departments []DeptOptionItem  `json:"departments"`
-	Products    []ProductOption   `json:"products"`
-	Subsystems  []SubsystemOption `json:"subsystems"`
+	Users       []UserOption            `json:"users"`
+	Departments []models.DeptOptionItem `json:"departments"`
+	Products    []ProductOption         `json:"products"`
+	Subsystems  []SubsystemOption       `json:"subsystems"`
 }
 
 // SystemOptionsService 封装系统字典选项与用户分页查询服务
@@ -113,10 +104,10 @@ func (s *SystemOptionsService) GetSystemOptions(ctx context.Context) (*SystemOpt
 		})
 	}
 
-	deptList := make([]DeptOptionItem, 0, len(departments))
+	deptList := make([]models.DeptOptionItem, 0, len(departments))
 	for _, d := range departments {
 		if d.Name != "" {
-			deptList = append(deptList, DeptOptionItem{
+			deptList = append(deptList, models.DeptOptionItem{
 				ID:       d.ID,
 				Name:     d.Name,
 				ParentID: d.ParentID,
@@ -132,7 +123,7 @@ func (s *SystemOptionsService) GetSystemOptions(ctx context.Context) (*SystemOpt
 	if s.userRepo.HasSubsystemTable(ctx) {
 		products, prodErr := s.userRepo.ListSubsystemsByType(ctx, "product", "id ASC")
 		if prodErr != nil {
-			return nil, WrapServiceError(http.StatusInternalServerError, "获取产品列表失败", prodErr)
+			return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "获取产品列表失败", prodErr)
 		}
 		prodNameMap := make(map[uint]string, len(products))
 		for _, p := range products {
@@ -157,7 +148,7 @@ func (s *SystemOptionsService) GetSystemOptions(ctx context.Context) (*SystemOpt
 
 		subsystems, subErr := s.userRepo.ListSubsystemsByType(ctx, "subsystem", "parent_id ASC, name_cn ASC, identifier ASC")
 		if subErr != nil {
-			return nil, WrapServiceError(http.StatusInternalServerError, "获取子系统列表失败", subErr)
+			return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "获取子系统列表失败", subErr)
 		}
 		for _, sub := range subsystems {
 			displayName := sub.NameCn
@@ -197,7 +188,7 @@ func (s *SystemOptionsService) GetSystemOptions(ctx context.Context) (*SystemOpt
 func (s *SystemOptionsService) ListUsers(ctx context.Context, filter repositories.UserListFilter) ([]models.User, int64, error) {
 	users, total, err := s.userRepo.ListUsersPaginated(ctx, filter)
 	if err != nil {
-		return nil, 0, WrapServiceError(http.StatusInternalServerError, "查询用户列表失败", err)
+		return nil, 0, svcerr.WrapServiceError(http.StatusInternalServerError, "查询用户列表失败", err)
 	}
 	return users, total, nil
 }

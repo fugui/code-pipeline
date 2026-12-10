@@ -1,9 +1,12 @@
-package services
+package svcerr
 
 import (
 	"errors"
 	"net/http"
 )
+
+// ErrOAuthUnavailable 表示用户未授权、凭证已失效或刷新失败，调用方应回落服务 token。
+var ErrOAuthUnavailable = errors.New("codehub oauth credential unavailable")
 
 // ServiceError 表示业务领域错误，携带建议 HTTP 状态码、错误消息与附加字段
 type ServiceError struct {

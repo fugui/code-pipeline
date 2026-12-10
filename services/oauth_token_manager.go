@@ -16,6 +16,7 @@ import (
 
 	"code-pipeline/models"
 	"code-pipeline/repositories"
+	"code-pipeline/services/svcerr"
 	"code-pipeline/utils"
 
 	"golang.org/x/sync/singleflight"
@@ -34,7 +35,7 @@ const oauthMaxRefreshFailures = 3
 const oauthTokenFetchPath = "/oauth/token"
 
 // ErrOAuthUnavailable 表示用户未授权、凭证已失效或刷新失败，调用方应回落服务 token。
-var ErrOAuthUnavailable = errors.New("codehub oauth credential unavailable")
+var ErrOAuthUnavailable = svcerr.ErrOAuthUnavailable
 
 // ErrInvalidOAuthResources 表示授权仓库级资源列表超出长度限制或格式非法。
 var ErrInvalidOAuthResources = errors.New("invalid codehub oauth resources")
