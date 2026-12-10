@@ -668,6 +668,75 @@ func TestServerConfig_ShouldAutoMigrateAndPipelineHTTPTimeout(t *testing.T) {
 	}
 }
 
+func TestAPIGConfig_BaseURLDerivationTimeoutAndOverrides(t *testing.T) {
+	t.Run("default timeout and base_url route derivation", func(t *testing.T) {
+		apig := models.APIGConfig{
+			BaseURL: "https://api-codeartsx.example.com/",
+		}
+		if got := apig.EffectiveTimeout(); got != models.DefaultAPIGTimeout {
+			t.Fatalf("expected default APIG timeout %s, got %s", models.DefaultAPIGTimeout, got)
+		}
+		if got := apig.EffectiveBaseURL(); got != "https://api-codeartsx.example.com" {
+			t.Fatalf("expected trimmed base URL, got %q", got)
+		}
+		expected := map[string]string{
+			models.APIGRoutePipelineDetail:     "https://api-codeartsx.example.com/cd-cloud-pipeline-cache/v2/pipelinecache/pipelineDetail",
+			models.APIGRouteExecutionScheme:    "https://api-codeartsx.example.com/cd-cloud-pipeline-exeplan/v2/exescheme",
+			models.APIGRouteRunExecutionScheme: "https://api-codeartsx.example.com/cd-cloud-pipeline-exeplan/v2/schemes/execution",
+			models.APIGRouteExecutionPlan:      "https://api-codeartsx.example.com/cd-cloud-pipeline-exeplan/v2/exeplan",
+			models.APIGRouteMRBinding:          "https://api-codeartsx.example.com/cd-cloud-pipeline-trigger/v2/config/mr",
+			models.APIGRouteCheckerTask:        "https://api-codeartsx.example.com/codecheck-portalservice-fusion/rest/v2/pipelineTask",
+			models.APIGRouteQueryCheckerTask:   "https://api-codeartsx.example.com/codecheck-portalservice-fusion/rest/v1/tasks",
+			models.APIGRouteDeleteCheckerTask:  "https://api-codeartsx.example.com/codecheck-portalservice-fusion/v4/tasks/batch",
+		}
+		for key, want := range expected {
+			if got := apig.ResolveRouteURL(key); got != want {
+				t.Errorf("ResolveRouteURL(%q) = %q, want %q", key, got, want)
+			}
+		}
+	})
+
+	t.Run("backward compatibility derives base_url from legacy mr_binding_url or checker_task_url", func(t *testing.T) {
+		apigFromMR := models.APIGConfig{
+			Timeout:      45 * time.Second,
+			MRBindingURL: "https://api-codeartsx.example.com/cd-cloud-pipeline-trigger/v2/config/mr",
+		}
+		if got := apigFromMR.EffectiveTimeout(); got != 45*time.Second {
+			t.Fatalf("expected custom APIG timeout 45s, got %s", got)
+		}
+		if got := apigFromMR.EffectiveBaseURL(); got != "https://api-codeartsx.example.com" {
+			t.Fatalf("expected inferred base_url from mr_binding_url, got %q", got)
+		}
+		if got := apigFromMR.ResolveRouteURL(models.APIGRouteExecutionScheme); got != "https://api-codeartsx.example.com/cd-cloud-pipeline-exeplan/v2/exescheme" {
+			t.Fatalf("expected inferred execution_scheme route, got %q", got)
+		}
+
+		apigFromChecker := models.APIGConfig{
+			CheckerTaskURL: "https://api-codeartsx.example.com/codecheck-portalservice-fusion/rest/v2/pipelineTask",
+		}
+		if got := apigFromChecker.EffectiveBaseURL(); got != "https://api-codeartsx.example.com" {
+			t.Fatalf("expected inferred base_url from checker_task_url, got %q", got)
+		}
+	})
+
+	t.Run("routes override supports absolute URL and relative path over legacy fields", func(t *testing.T) {
+		apig := models.APIGConfig{
+			BaseURL:      "https://api-codeartsx.example.com",
+			MRBindingURL: "https://legacy.example.com/mr",
+			Routes: map[string]string{
+				models.APIGRouteMRBinding:       "https://override.example.com/custom-mr",
+				models.APIGRouteExecutionScheme: "/custom-exeplan/v2/exescheme",
+			},
+		}
+		if got := apig.ResolveRouteURL(models.APIGRouteMRBinding); got != "https://override.example.com/custom-mr" {
+			t.Fatalf("expected routes override to win over mr_binding_url, got %q", got)
+		}
+		if got := apig.ResolveRouteURL(models.APIGRouteExecutionScheme); got != "https://api-codeartsx.example.com/custom-exeplan/v2/exescheme" {
+			t.Fatalf("expected relative routes override joined with base_url, got %q", got)
+		}
+	})
+}
+
 func TestMigrateDB_Idempotent(t *testing.T) {
 	db := testdb.SetupIsolatedDB(t, "migrate_idempotent")
 	if err := MigrateDB(db); err != nil {

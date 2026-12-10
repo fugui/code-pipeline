@@ -14,7 +14,7 @@ import (
 
 // CreateMRBindingStep 步骤三：创建 MR 触发关联
 func (c *HTTPClient) CreateMRBindingStep(ctx context.Context, pipelineBusinessID string, scheme *models.ExecutionScheme, schemeID, repoURL string, headers map[string]string) (string, error) {
-	log.Printf("[SyncCreateScheme] Enter createMRBindingStep: pipelineBusinessID=%s, scheme=%+v, schemeID=%s, repoURL=%s, headers=%v", pipelineBusinessID, scheme, schemeID, repoURL, headers)
+	log.Printf("[SyncCreateScheme] Enter createMRBindingStep: pipelineBusinessID=%s, schemeName=%s, schemeID=%s, repoURL=%s, headersCount=%d", pipelineBusinessID, schemeNameForLog(scheme), schemeID, repoURL, len(headers))
 
 	if c.cfg.EnableAPIGAuth {
 		log.Println("[SyncCreateScheme] Using APIG Token Authentication for createMRBindingStep")
@@ -119,14 +119,17 @@ func (c *HTTPClient) SyncUpdateMRBindingRemote(ctx context.Context, scheme *mode
 
 	existsOnRemote := false
 	if pipelineBusinessID != "" {
+		// 列表查询失败必须直接报错中止，严禁吞错并退化为 POST 重复建绑定（ADR-04 根因 #2）。
 		remoteBindings, err := c.FetchRemoteMRBindings(ctx, pipelineBusinessID, headers)
-		if err == nil {
-			for _, b := range remoteBindings {
-				if (scheme.MRBindingID != "" && b.ID == scheme.MRBindingID) || (scheme.ExecutionSchemeID != "" && b.SchemeID == scheme.ExecutionSchemeID) {
-					existsOnRemote = true
-					scheme.MRBindingID = b.ID
-					break
-				}
+		if err != nil {
+			log.Printf("[SyncUpdateMRBinding] Aborted: failed to fetch remote MR bindings for pipeline %s: %v", pipelineBusinessID, err)
+			return fmt.Errorf("failed to fetch remote MR bindings before update: %w", err)
+		}
+		for _, b := range remoteBindings {
+			if (scheme.MRBindingID != "" && b.ID == scheme.MRBindingID) || (scheme.ExecutionSchemeID != "" && b.SchemeID == scheme.ExecutionSchemeID) {
+				existsOnRemote = true
+				scheme.MRBindingID = b.ID
+				break
 			}
 		}
 	}
@@ -257,7 +260,7 @@ func (c *HTTPClient) SyncDeleteMRBindingRemote(ctx context.Context, scheme *mode
 					"configId":   scheme.MRBindingID,
 					"isSingle":   "true",
 				},
-			}, []int{http.StatusOK, http.StatusNoContent, http.StatusAccepted}, "SyncDeleteMRBinding")
+			}, []int{http.StatusOK, http.StatusNoContent, http.StatusAccepted, http.StatusNotFound}, "SyncDeleteMRBinding")
 			if err != nil {
 				log.Printf("[SyncDeleteMRBinding] Failed to delete mr binding %s: %v\n", scheme.MRBindingID, err)
 				return fmt.Errorf("删除三方 MR 触发关联失败: %w", err)
@@ -282,22 +285,38 @@ func (c *HTTPClient) SyncDeleteMRBindingRemote(ctx context.Context, scheme *mode
 
 // FetchRemoteMRBindings 从三方系统获取指定流水线的 MR 绑定列表
 func (c *HTTPClient) FetchRemoteMRBindings(ctx context.Context, pipelineBusinessID string, headers map[string]string) ([]models.MRBinding, error) {
-	apiURLStr := c.cfg.GetMRBindingsURL
-	if apiURLStr == "" {
-		return nil, fmt.Errorf("get_mr_bindings_url not configured")
+	var (
+		body []byte
+		err  error
+	)
+	if c.cfg.EnableAPIGAuth {
+		apiURLStr := c.cfg.APIG.ResolveRouteURL(models.APIGRouteMRBinding)
+		if apiURLStr == "" {
+			return nil, fmt.Errorf("apig.mr_binding_url (or apig.base_url) not configured")
+		}
+		body, err = c.sendAPIGRequest(ctx, apigDomainPipeline, "GET", apiURLStr, nil, utils.HTTPOptions{
+			QueryParams: map[string]string{"pipelineId": pipelineBusinessID},
+		}, []int{http.StatusOK}, "APIGFetchMRBindings")
+	} else {
+		apiURLStr := c.cfg.GetMRBindingsURL
+		if apiURLStr == "" {
+			return nil, fmt.Errorf("get_mr_bindings_url not configured")
+		}
+		body, err = c.sendRequest(ctx, "GET", apiURLStr, nil, utils.HTTPOptions{
+			Headers:     headers,
+			QueryParams: map[string]string{"pipelineId": pipelineBusinessID},
+		}, []int{http.StatusOK}, "FetchMRBindings")
 	}
-
-	body, err := c.sendRequest(ctx, "GET", apiURLStr, nil, utils.HTTPOptions{
-		Headers:     headers,
-		QueryParams: map[string]string{"pipelineId": pipelineBusinessID},
-	}, []int{http.StatusOK}, "FetchMRBindings")
 	if err != nil {
 		return nil, err
 	}
 
 	var remoteResp struct {
-		Status string             `json:"status"`
-		Result []models.MRBinding `json:"result"`
+		Status    string          `json:"status"`
+		Message   string          `json:"message"`
+		ErrorCode string          `json:"error_code"`
+		ErrorMsg  string          `json:"error_msg"`
+		Result    json.RawMessage `json:"result"`
 	}
 
 	if err := json.Unmarshal(body, &remoteResp); err != nil {
@@ -305,9 +324,33 @@ func (c *HTTPClient) FetchRemoteMRBindings(ctx context.Context, pipelineBusiness
 		return nil, fmt.Errorf("failed to parse remote response JSON: %v", err)
 	}
 
-	if remoteResp.Status != "success" {
+	if remoteResp.ErrorCode != "" {
+		return nil, fmt.Errorf("remote API returned error %s: %s", remoteResp.ErrorCode, remoteResp.ErrorMsg)
+	}
+	if remoteResp.Status != "" && !strings.EqualFold(remoteResp.Status, "success") && !strings.EqualFold(remoteResp.Status, "ok") {
+		if remoteResp.Message != "" {
+			return nil, fmt.Errorf("remote API returned status %s: %s", remoteResp.Status, remoteResp.Message)
+		}
 		return nil, fmt.Errorf("remote API returned status: %s", remoteResp.Status)
 	}
 
-	return remoteResp.Result, nil
+	// 兼容 APIG 响应信封无 status 字段（{"result":[...]}），但要求 result 字段必须存在
+	trimmedResult := strings.TrimSpace(string(remoteResp.Result))
+	if trimmedResult == "" {
+		if remoteResp.Status == "" {
+			return nil, fmt.Errorf("remote API response missing result field")
+		}
+		return nil, nil
+	}
+	if trimmedResult == "null" {
+		return nil, nil
+	}
+
+	var bindings []models.MRBinding
+	if err := json.Unmarshal(remoteResp.Result, &bindings); err != nil {
+		log.Printf("[FetchMRBindings] Failed to parse result array: %v, Body: %s", err, string(body))
+		return nil, fmt.Errorf("failed to parse remote MR bindings result: %w", err)
+	}
+
+	return bindings, nil
 }

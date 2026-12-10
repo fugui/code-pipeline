@@ -45,21 +45,31 @@ auth:
       employee_id: "employee_id"
 
 pipeline_system:
-  enable_apig_auth: false                   # 双轨开关：true 启用 APIG 统一账号 Token 认证，false 为老透传方案
-  http_timeout: 60s                         # 三方流水线 / APIG HTTP 客户端单次请求超时时间（默认 60s）
+  enable_apig_auth: false                   # 双轨开关：true 启用 APIG 统一账号 Token 认证（Batch 0 含 9 项已通接口），false 为老透传方案
+  http_timeout: 60s                         # 非 APIG 三方流水线 HTTP 客户端单次请求超时时间（默认 60s）
   apig:
+    base_url: "https://api-codeartsx.example.com"     # APIG 网关单一事实源基地址；未单独覆写时自动派生流水线/执行方案/计划/MR绑定/CodeCheck 各路由
+    timeout: 60s                                       # APIG 通道及 Token 获取独立超时时间（默认 60s，与旧通道 http_timeout 隔离）
     token_url: "http://192.168.56.18:9080/api/v1/apig/auth/token"
     token_account: "pipeline_system_admin"
     token_password: "YourSecretPassword123"
     token_headers:
       x-apig-appcode: "APIG_APPCODE_SECRET_KEY"
-    mr_binding_url: "http://192.168.56.18:9080/api/v1/apig/mr-bindings"
-    checker_task_url: "https://api-codeartsx.example.com/codecheck-portalservice-fusion/rest/v2/pipelineTask"
-    checker_task_headers:
+    # mr_binding_url: ""                               # 可选覆写（兼容老配置）；留空默认派生 {base_url}/cd-cloud-pipeline-trigger/v2/config/mr
+    # checker_task_url: ""                             # 可选覆写（兼容老配置）；留空默认派生 {base_url}/codecheck-portalservice-fusion/rest/v2/pipelineTask
+    # routes:                                          # 可选按路由 key 覆写（支持完整 URL 或以 / 开头的相对路径）
+    #   pipeline_detail: "/cd-cloud-pipeline-cache/v2/pipelinecache/pipelineDetail"
+    #   execution_scheme: "/cd-cloud-pipeline-exeplan/v2/exescheme"
+    #   run_execution_scheme: "/cd-cloud-pipeline-exeplan/v2/schemes/execution"
+    #   execution_plan: "/cd-cloud-pipeline-exeplan/v2/exeplan"
+    #   query_checker_task: "/codecheck-portalservice-fusion/rest/v1/tasks"
+    #   delete_checker_task: "/codecheck-portalservice-fusion/v4/tasks/batch"
+    checker_task_headers:                              # CodeCheck 域独立网关头（不继承 service_headers）
       x-apig-appcode: "CODE_CHECK_APIG_APPCODE"
       host: "codecheck01-internal.example.com"
-    service_headers:
-      X-Custom-Client-Id: "CodePipelineService"
+    service_headers:                                   # Pipeline / Pipeline-Cache 域网关头（pipeline_cache 免 x-auth-token）
+      x-apig-appcode: "PIPELINE_APIG_APPCODE"
+      host: "cloudpipeline01-internal.example.com"
   get_pipeline_url: "http://192.168.56.18:8080/api/external/pipeline"
   get_execution_scheme_url: "http://192.168.56.18:8080/api/external/execution-plans"
   create_execution_scheme_url: "http://192.168.56.18:8080/api/external/execution-plans"

@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -13,17 +14,48 @@ import (
 	"code-pipeline/utils"
 )
 
+func findMatchingExecutionPlanID(plans []models.RemoteExecutionPlan, schemeID, schemeName string) string {
+	if schemeID != "" {
+		for _, entity := range plans {
+			if entity.ID != "" && entity.PfkSchemeID != "" && entity.PfkSchemeID == schemeID {
+				return entity.ID
+			}
+		}
+	}
+	if schemeName != "" {
+		for _, entity := range plans {
+			if entity.ID != "" && entity.ScheduleName == schemeName {
+				return entity.ID
+			}
+		}
+	}
+	return ""
+}
+
 // FetchRemoteExecutionPlans 从三方系统获取指定流水线的执行计划（定时任务）原始数据列表
 func (c *HTTPClient) FetchRemoteExecutionPlans(ctx context.Context, pipelineBusinessID string, headers map[string]string) ([]models.RemoteExecutionPlan, error) {
-	apiURLStr := c.cfg.GetExecutionPlanURL
-	if apiURLStr == "" {
-		return nil, fmt.Errorf("get_execution_plan_url not configured")
+	var (
+		body []byte
+		err  error
+	)
+	if c.cfg.EnableAPIGAuth {
+		apiURLStr := c.cfg.APIG.ResolveRouteURL(models.APIGRouteExecutionPlan)
+		if apiURLStr == "" {
+			return nil, fmt.Errorf("apig.base_url (or routes.execution_plan) not configured")
+		}
+		body, err = c.sendAPIGRequest(ctx, apigDomainPipeline, "GET", apiURLStr, nil, utils.HTTPOptions{
+			QueryParams: map[string]string{"pipelineId": pipelineBusinessID},
+		}, []int{http.StatusOK}, "APIGSyncExecutionPlans")
+	} else {
+		apiURLStr := c.cfg.GetExecutionPlanURL
+		if apiURLStr == "" {
+			return nil, fmt.Errorf("get_execution_plan_url not configured")
+		}
+		body, err = c.sendRequest(ctx, "GET", apiURLStr, nil, utils.HTTPOptions{
+			Headers:     headers,
+			QueryParams: map[string]string{"pipelineId": pipelineBusinessID},
+		}, []int{http.StatusOK}, "SyncExecutionPlans")
 	}
-
-	body, err := c.sendRequest(ctx, "GET", apiURLStr, nil, utils.HTTPOptions{
-		Headers:     headers,
-		QueryParams: map[string]string{"pipelineId": pipelineBusinessID},
-	}, []int{http.StatusOK}, "SyncExecutionPlans")
 	if err != nil {
 		return nil, err
 	}
@@ -40,9 +72,9 @@ func (c *HTTPClient) FetchRemoteExecutionPlans(ctx context.Context, pipelineBusi
 	return remoteResp.Entities, nil
 }
 
-// CreateExecutionPlanStep 步骤四：创建每日构建的执行计划
+// CreateExecutionPlanStep 步骤四：创建每日构建的执行计划（写操作保留 Web BFF 通道，读查重/回查复用 APIG）
 func (c *HTTPClient) CreateExecutionPlanStep(ctx context.Context, pipelineBusinessID string, scheme *models.ExecutionScheme, schemeID string, headers map[string]string) (string, error) {
-	log.Printf("[SyncCreateScheme] Enter createExecutionPlanStep: pipelineBusinessID=%s, scheme=%+v, schemeID=%s, headers=%v", pipelineBusinessID, scheme, schemeID, headers)
+	log.Printf("[SyncCreateScheme] Enter createExecutionPlanStep: pipelineBusinessID=%s, schemeName=%s, schemeID=%s, headersCount=%d", pipelineBusinessID, schemeNameForLog(scheme), schemeID, len(headers))
 	apiURLStr := c.cfg.CreateExecutionPlanURL
 	if apiURLStr == "" {
 		return "", fmt.Errorf("create_execution_plan_url not configured")
@@ -59,6 +91,22 @@ func (c *HTTPClient) CreateExecutionPlanStep(ctx context.Context, pipelineBusine
 	pipelineObj, err := c.store.FindPipelineByID(scheme.LocalPipelineID, false)
 	if err != nil || pipelineObj == nil {
 		return "", fmt.Errorf("failed to fetch pipeline with ID %d: %w", scheme.LocalPipelineID, err)
+	}
+
+	// 前置幂等查重：利用 FetchRemoteExecutionPlans（APIG 模式下脱离 Cookie）按 schemeId / schemeName 查重，
+	// 若远端已存在对应计划则直接回填 execution_plan_id，防止超时重试重复创建。
+	if pipelineBusinessID != "" {
+		existingPlans, fetchErr := c.FetchRemoteExecutionPlans(ctx, pipelineBusinessID, headers)
+		if fetchErr != nil {
+			if errors.Is(fetchErr, utils.ErrSSOExpired) {
+				return "", fetchErr
+			}
+			return "", fmt.Errorf("failed to check existing remote execution plans before create: %w", fetchErr)
+		}
+		if existingID := findMatchingExecutionPlanID(existingPlans, schemeID, scheme.Name); existingID != "" {
+			log.Printf("[SyncCreateScheme] Step 4: Found existing remote execution plan %s for scheme=%s (schemeID=%s), skipping POST create", existingID, scheme.Name, schemeID)
+			return existingID, nil
+		}
 	}
 
 	formattedEmpID := c.ResolveOperatorIdentifier(ctx)
@@ -78,7 +126,7 @@ func (c *HTTPClient) CreateExecutionPlanStep(ctx context.Context, pipelineBusine
 		"NAME":             scheme.Name,
 		"PIPELINE_ID":      pipelineBusinessID,
 		"SCHEME_ID":        schemeID,
-		"DAILY_BUILD_TIME": scheme.DailyBuildTime,
+		"DAILY_BUILD_TIME": dailyTimeStr,
 		"STOP_TIME":        stopTime,
 		"EMPLOYEE_ID":      formattedEmpID,
 		"PIPELINE_NAME":    pipelineObj.Name,
@@ -120,14 +168,8 @@ func (c *HTTPClient) CreateExecutionPlanStep(ctx context.Context, pipelineBusine
 			continue
 		}
 
-		for _, entity := range entities {
-			if entity.ScheduleName == scheme.Name {
-				executionPlanID = entity.ID
-				break
-			}
-		}
-
-		if executionPlanID != "" {
+		if matchedID := findMatchingExecutionPlanID(entities, schemeID, scheme.Name); matchedID != "" {
+			executionPlanID = matchedID
 			break
 		}
 	}
@@ -139,7 +181,7 @@ func (c *HTTPClient) CreateExecutionPlanStep(ctx context.Context, pipelineBusine
 	return executionPlanID, nil
 }
 
-// SyncDeleteExecutionPlanRemote 单独删除三方系统中的执行计划（每日构建）
+// SyncDeleteExecutionPlanRemote 单独删除三方系统中的执行计划（每日构建，保留 Web BFF 通道并对 404 保持幂等）
 func (c *HTTPClient) SyncDeleteExecutionPlanRemote(ctx context.Context, planID string, headers map[string]string) error {
 	if planID == "" {
 		return nil
@@ -157,7 +199,7 @@ func (c *HTTPClient) SyncDeleteExecutionPlanRemote(ctx context.Context, planID s
 		QueryParams: map[string]string{
 			"scheduleId": planID,
 		},
-	}, []int{http.StatusOK, http.StatusNoContent, http.StatusAccepted}, "SyncDeleteExecutionPlanRemote")
+	}, []int{http.StatusOK, http.StatusNoContent, http.StatusAccepted, http.StatusNotFound}, "SyncDeleteExecutionPlanRemote")
 	if err != nil {
 		log.Printf("[SyncDeleteExecutionPlan] Failed to delete execution plan %s: %v\n", planID, err)
 		return err

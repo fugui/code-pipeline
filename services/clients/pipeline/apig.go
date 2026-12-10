@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,14 @@ import (
 	"code-pipeline/utils"
 )
 
+type apigDomain int
+
+const (
+	apigDomainPipeline      apigDomain = iota // Pipeline 域：x-auth-token + service_headers
+	apigDomainPipelineCache                   // Pipeline Cache 域：仅 service_headers（免 x-auth-token）
+	apigDomainCodeCheck                       // CodeCheck 域：x-auth-token + checker_task_headers
+)
+
 func isAPIGTimeoutErr(err error) bool {
 	if err == nil {
 		return false
@@ -26,30 +35,154 @@ func isAPIGTimeoutErr(err error) bool {
 	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
-func (c *HTTPClient) getAPIGHeaders(ctx context.Context) (map[string]string, error) {
-	if c.tokenProvider == nil {
-		return nil, fmt.Errorf("APIG token provider is not configured")
+func hasAPIGAuthErrorCode(body []byte) bool {
+	if len(body) == 0 || !bytes.Contains(body, []byte("DEV.00000001")) {
+		return false
 	}
-	return c.tokenProvider.GetAPIGHeaders(ctx)
+	var errResp struct {
+		ErrorCode string `json:"error_code"`
+	}
+	return json.Unmarshal(body, &errResp) == nil && errResp.ErrorCode == "DEV.00000001"
+}
+
+func isAPIGAuthFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	var statusErr *utils.HTTPStatusError
+	if !errors.As(err, &statusErr) {
+		return false
+	}
+	if statusErr.StatusCode == http.StatusUnauthorized {
+		return true
+	}
+	return bytes.Contains(statusErr.Body, []byte("DEV.00000001"))
+}
+
+func isRemoteNotFoundErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if utils.IsHTTPStatus(err, http.StatusNotFound) {
+		return true
+	}
+	var statusErr *utils.HTTPStatusError
+	if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusBadRequest {
+		bodyStr := string(statusErr.Body)
+		bodyLower := strings.ToLower(bodyStr)
+		return strings.Contains(bodyLower, "not exist") ||
+			strings.Contains(bodyLower, "not found") ||
+			strings.Contains(bodyStr, "不存在")
+	}
+	return false
+}
+
+// buildAPIGHeaders 按网关服务域独立组装 APIG 请求头，避免不同服务域的 AppCode / Host 串味。
+func (c *HTTPClient) buildAPIGHeaders(ctx context.Context, domain apigDomain, extraHeaders map[string]string) (map[string]string, error) {
+	headers := map[string]string{
+		"Content-Type": "application/json",
+	}
+
+	switch domain {
+	case apigDomainPipeline:
+		if c.tokenProvider == nil {
+			return nil, fmt.Errorf("APIG token provider is not configured")
+		}
+		token, err := c.tokenProvider.GetToken(ctx)
+		if err != nil {
+			return nil, err
+		}
+		headers["x-auth-token"] = token
+		for k, v := range c.cfg.APIG.ServiceHeaders {
+			headers[k] = v
+		}
+	case apigDomainPipelineCache:
+		for k, v := range c.cfg.APIG.ServiceHeaders {
+			headers[k] = v
+		}
+	case apigDomainCodeCheck:
+		if c.tokenProvider == nil {
+			return nil, fmt.Errorf("APIG token provider is not configured")
+		}
+		token, err := c.tokenProvider.GetToken(ctx)
+		if err != nil {
+			return nil, err
+		}
+		headers["x-auth-token"] = token
+		for k, v := range c.cfg.APIG.CheckerTaskHeaders {
+			headers[k] = v
+		}
+	default:
+		return nil, fmt.Errorf("unsupported APIG domain: %d", domain)
+	}
+
+	for k, v := range extraHeaders {
+		if strings.TrimSpace(k) != "" && v != "" {
+			headers[k] = v
+		}
+	}
+	return headers, nil
+}
+
+// sendAPIGRequest 统一发送 APIG 请求：
+// 1. 按服务域组装独立请求头并使用独立 APIG 超时客户端；
+// 2. 当使用 Token 的请求收到 401 或响应含 DEV.00000001 时立即清 Token 缓存；
+// 3. 幂等 GET 自动重取 Token 重试 1 次，写操作清缓存后直接报错。
+func (c *HTTPClient) sendAPIGRequest(ctx context.Context, domain apigDomain, method, rawURL string, payload interface{}, opt utils.HTTPOptions, expectedStatuses []int, contextMsg string) ([]byte, error) {
+	usesToken := domain != apigDomainPipelineCache
+	maxAttempts := 1
+	if usesToken && strings.EqualFold(method, http.MethodGet) {
+		maxAttempts = 2
+	}
+
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		headers, err := c.buildAPIGHeaders(ctx, domain, opt.Headers)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get APIG headers: %w", err)
+		}
+		reqOpt := opt
+		reqOpt.Headers = headers
+
+		body, err := utils.SendHTTPRequestWithClient(ctx, c.effectiveAPIGHTTPClient(), method, rawURL, payload, reqOpt, expectedStatuses, contextMsg)
+		if err == nil && usesToken && hasAPIGAuthErrorCode(body) {
+			err = &utils.HTTPStatusError{
+				Method:     method,
+				URL:        rawURL,
+				StatusCode: http.StatusUnauthorized,
+				Body:       body,
+			}
+		}
+		if err == nil {
+			return body, nil
+		}
+
+		if usesToken && isAPIGAuthFailure(err) {
+			if c.tokenProvider != nil {
+				c.tokenProvider.ResetTokenCache()
+			}
+			log.Printf("[APIG] Auth failure (401/DEV.00000001) on %s %s, reset token cache (attempt %d/%d)", method, rawURL, attempt, maxAttempts)
+			if attempt < maxAttempts && ctx.Err() == nil {
+				continue
+			}
+		}
+		return nil, err
+	}
+
+	return nil, fmt.Errorf("APIG request %s %s exhausted attempts", method, rawURL)
 }
 
 // CreateMRBindingAPIG 在 APIG 模式下创建 MR 触发关联
 func (c *HTTPClient) CreateMRBindingAPIG(ctx context.Context, pipelineBusinessID string, scheme *models.ExecutionScheme, schemeID, repoURL string, userHeaders map[string]string) (string, error) {
 	log.Printf("[APIG] Enter CreateMRBindingAPIG: pipelineBusinessID=%s, schemeID=%s, repoURL=%s", pipelineBusinessID, schemeID, repoURL)
 
-	apiURLStr := c.cfg.APIG.MRBindingURL
+	apiURLStr := c.cfg.APIG.ResolveRouteURL(models.APIGRouteMRBinding)
 	if apiURLStr == "" {
-		return "", fmt.Errorf("apig.mr_binding_url not configured")
+		return "", fmt.Errorf("apig.mr_binding_url (or apig.base_url) not configured")
 	}
 
 	tmpl := c.cfg.CreateMRBindingBody
 	if tmpl == "" {
 		return "", fmt.Errorf("create_mr_binding_body not configured")
-	}
-
-	headers, err := c.getAPIGHeaders(ctx)
-	if err != nil {
-		return "", fmt.Errorf("failed to get APIG headers: %w", err)
 	}
 
 	credentialID, err := c.CheckRepoAuthorized(ctx, repoURL, userHeaders)
@@ -88,8 +221,7 @@ func (c *HTTPClient) CreateMRBindingAPIG(ctx context.Context, pipelineBusinessID
 		return "", fmt.Errorf("failed to render template: %w", err)
 	}
 
-	body, err := c.sendRequest(ctx, "POST", apiURLStr, bodyPayload, utils.HTTPOptions{
-		Headers: headers,
+	body, err := c.sendAPIGRequest(ctx, apigDomainPipeline, "POST", apiURLStr, bodyPayload, utils.HTTPOptions{
 		QueryParams: map[string]string{
 			"isSingle": "true",
 		},
@@ -129,21 +261,20 @@ func (c *HTTPClient) CreateMRBindingAPIG(ctx context.Context, pipelineBusinessID
 func (c *HTTPClient) SyncUpdateMRBindingRemoteAPIG(ctx context.Context, pipelineBusinessID string, scheme *models.ExecutionScheme, repoURL string, userHeaders map[string]string) error {
 	log.Printf("[APIG] Enter SyncUpdateMRBindingRemoteAPIG: pipelineBusinessID=%s, schemeID=%s, bindingID=%s", pipelineBusinessID, scheme.ExecutionSchemeID, scheme.MRBindingID)
 
-	headers, err := c.getAPIGHeaders(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to get APIG headers: %w", err)
-	}
-
 	existsOnRemote := false
 	if pipelineBusinessID != "" {
-		remoteBindings, err := c.FetchRemoteMRBindings(ctx, pipelineBusinessID, userHeaders)
-		if err == nil {
-			for _, b := range remoteBindings {
-				if (scheme.MRBindingID != "" && b.ID == scheme.MRBindingID) || (scheme.ExecutionSchemeID != "" && b.SchemeID == scheme.ExecutionSchemeID) {
-					existsOnRemote = true
-					scheme.MRBindingID = b.ID
-					break
-				}
+		// APIG 模式下 FetchRemoteMRBindings 走统一账号通道，不再依赖 userHeaders；
+		// 列表查询失败必须直接报错中止，严禁吞错并退化为 POST 重复建绑定（ADR-04 根因 #2）。
+		remoteBindings, err := c.FetchRemoteMRBindings(ctx, pipelineBusinessID, nil)
+		if err != nil {
+			log.Printf("[APIG] Update MR Binding aborted: failed to fetch remote MR bindings for pipeline %s: %v", pipelineBusinessID, err)
+			return fmt.Errorf("failed to fetch remote MR bindings before update: %w", err)
+		}
+		for _, b := range remoteBindings {
+			if (scheme.MRBindingID != "" && b.ID == scheme.MRBindingID) || (scheme.ExecutionSchemeID != "" && b.SchemeID == scheme.ExecutionSchemeID) {
+				existsOnRemote = true
+				scheme.MRBindingID = b.ID
+				break
 			}
 		}
 	}
@@ -167,9 +298,9 @@ func (c *HTTPClient) SyncUpdateMRBindingRemoteAPIG(ctx context.Context, pipeline
 		return nil
 	}
 
-	apiURLStr := c.cfg.APIG.MRBindingURL
+	apiURLStr := c.cfg.APIG.ResolveRouteURL(models.APIGRouteMRBinding)
 	if apiURLStr == "" {
-		return fmt.Errorf("apig.mr_binding_url not configured")
+		return fmt.Errorf("apig.mr_binding_url (or apig.base_url) not configured")
 	}
 
 	tmpl := c.cfg.CreateMRBindingBody
@@ -224,8 +355,7 @@ func (c *HTTPClient) SyncUpdateMRBindingRemoteAPIG(ctx context.Context, pipeline
 
 	const maxAttempts = 2
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		_, err = c.sendRequest(ctx, "PUT", apiURLStr, bodyPayload, utils.HTTPOptions{
-			Headers: headers,
+		_, err = c.sendAPIGRequest(ctx, apigDomainPipeline, "PUT", apiURLStr, bodyPayload, utils.HTTPOptions{
 			QueryParams: map[string]string{
 				"isSingle": "true",
 			},
@@ -294,7 +424,7 @@ func extractIDFromValue(val interface{}) string {
 	return ""
 }
 
-// SyncDeleteMRBindingAPIG 在 APIG 模式下同步删除 MR 触发关联
+// SyncDeleteMRBindingAPIG 在 APIG 模式下同步删除 MR 触发关联（对 404/不存在保持幂等）
 func (c *HTTPClient) SyncDeleteMRBindingAPIG(ctx context.Context, pipelineBusinessID, mrBindingID string) error {
 	if mrBindingID == "" {
 		return nil
@@ -302,25 +432,23 @@ func (c *HTTPClient) SyncDeleteMRBindingAPIG(ctx context.Context, pipelineBusine
 
 	log.Printf("[APIG] Enter SyncDeleteMRBindingAPIG: pipelineBusinessID=%s, mrBindingID=%s", pipelineBusinessID, mrBindingID)
 
-	apiURLStr := c.cfg.APIG.MRBindingURL
+	apiURLStr := c.cfg.APIG.ResolveRouteURL(models.APIGRouteMRBinding)
 	if apiURLStr == "" {
-		return fmt.Errorf("apig.mr_binding_url not configured")
+		return fmt.Errorf("apig.mr_binding_url (or apig.base_url) not configured")
 	}
 
-	headers, err := c.getAPIGHeaders(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to get APIG headers: %w", err)
-	}
-
-	_, err = c.sendRequest(ctx, "DELETE", apiURLStr, nil, utils.HTTPOptions{
-		Headers: headers,
+	_, err := c.sendAPIGRequest(ctx, apigDomainPipeline, "DELETE", apiURLStr, nil, utils.HTTPOptions{
 		QueryParams: map[string]string{
 			"pipelineId": pipelineBusinessID,
 			"configId":   mrBindingID,
 			"isSingle":   "true",
 		},
-	}, []int{http.StatusOK, http.StatusNoContent, http.StatusAccepted}, "APIGDeleteMRBinding")
+	}, []int{http.StatusOK, http.StatusNoContent, http.StatusAccepted, http.StatusNotFound}, "APIGDeleteMRBinding")
 	if err != nil {
+		if isRemoteNotFoundErr(err) {
+			log.Printf("[APIG] MR binding %s already absent on remote, treating delete as idempotent success: %v", mrBindingID, err)
+			return nil
+		}
 		log.Printf("[APIG] Failed to delete mr binding %s: %v", mrBindingID, err)
 		return fmt.Errorf("failed to delete mr binding via APIG: %w", err)
 	}
@@ -329,7 +457,7 @@ func (c *HTTPClient) SyncDeleteMRBindingAPIG(ctx context.Context, pipelineBusine
 	return nil
 }
 
-// UpdateCheckerTaskAPIG 在 APIG 模式下更新代码检查任务的规则集
+// UpdateCheckerTaskAPIG 在 APIG 模式下更新代码检查任务的规则集（使用独立的 CodeCheck 域头，避免串味）
 func (c *HTTPClient) UpdateCheckerTaskAPIG(ctx context.Context, taskID, languages string) error {
 	log.Printf("[APIG] Enter UpdateCheckerTaskAPIG: taskID=%s", taskID)
 
@@ -338,17 +466,9 @@ func (c *HTTPClient) UpdateCheckerTaskAPIG(ctx context.Context, taskID, language
 		return fmt.Errorf("checker task ID is empty")
 	}
 
-	apiURLStr := c.cfg.APIG.CheckerTaskURL
+	apiURLStr := c.cfg.APIG.ResolveRouteURL(models.APIGRouteCheckerTask)
 	if apiURLStr == "" {
-		return fmt.Errorf("apig.checker_task_url not configured")
-	}
-
-	headers, err := c.getAPIGHeaders(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to get APIG headers: %w", err)
-	}
-	for key, value := range c.cfg.APIG.CheckerTaskHeaders {
-		headers[key] = value
+		return fmt.Errorf("apig.checker_task_url (or apig.base_url) not configured")
 	}
 
 	var langs []string
@@ -378,11 +498,9 @@ func (c *HTTPClient) UpdateCheckerTaskAPIG(ctx context.Context, taskID, language
 
 	apiURLStr = strings.TrimSuffix(apiURLStr, "/") + "/" + taskID
 	log.Printf("[APIG] Updating Checker Task via APIG. URL: %s", apiURLStr)
-	body, err := c.sendRequest(ctx, "PUT", apiURLStr, map[string]interface{}{
+	body, err := c.sendAPIGRequest(ctx, apigDomainCodeCheck, "PUT", apiURLStr, map[string]interface{}{
 		"ruleSets": ruleSets,
-	}, utils.HTTPOptions{
-		Headers: headers,
-	}, []int{http.StatusOK, http.StatusNoContent}, "APIGUpdateCheckerTask")
+	}, utils.HTTPOptions{}, []int{http.StatusOK, http.StatusNoContent}, "APIGUpdateCheckerTask")
 	if err != nil {
 		log.Printf("[APIG] Update Checker Task failed: %v", err)
 		return fmt.Errorf("failed to update checker task via APIG: %w", err)

@@ -3,14 +3,16 @@ package pipeline
 import (
 	"context"
 	"net/http"
+	"strings"
 
 	"code-pipeline/models"
 	"code-pipeline/utils"
 )
 
-// TokenProvider 提供 APIG 鉴权请求头
+// TokenProvider 提供 APIG 鉴权 Token 获取与 401 失效清缓存能力
 type TokenProvider interface {
-	GetAPIGHeaders(ctx context.Context) (map[string]string, error)
+	GetToken(ctx context.Context) (string, error)
+	ResetTokenCache()
 }
 
 // Store 封装流水线外部客户端所需的持久层读写回调，避免客户端直接依赖全局 DB
@@ -53,20 +55,34 @@ type Client interface {
 
 // HTTPClient 为三方流水线系统的默认 HTTP 实现
 type HTTPClient struct {
-	cfg           models.PipelineSystemConfig
-	tokenProvider TokenProvider
-	store         Store
-	httpClient    *http.Client
+	cfg            models.PipelineSystemConfig
+	tokenProvider  TokenProvider
+	store          Store
+	httpClient     *http.Client
+	apigHTTPClient *http.Client
 }
 
 // NewHTTPClient 构造可注入配置、TokenProvider、Store 与 *http.Client 的流水线客户端
 func NewHTTPClient(cfg models.PipelineSystemConfig, tokenProvider TokenProvider, store Store, httpClient *http.Client) *HTTPClient {
 	return &HTTPClient{
-		cfg:           cfg,
-		tokenProvider: tokenProvider,
-		store:         store,
-		httpClient:    httpClient,
+		cfg:            cfg,
+		tokenProvider:  tokenProvider,
+		store:          store,
+		httpClient:     httpClient,
+		apigHTTPClient: httpClient,
 	}
+}
+
+// SetAPIGHTTPClient 为 APIG 通道设置独立的 *http.Client（与旧通道 http_timeout 解耦）
+func (c *HTTPClient) SetAPIGHTTPClient(client *http.Client) {
+	c.apigHTTPClient = client
+}
+
+func (c *HTTPClient) effectiveAPIGHTTPClient() *http.Client {
+	if c.apigHTTPClient != nil {
+		return c.apigHTTPClient
+	}
+	return c.httpClient
 }
 
 func (c *HTTPClient) sendRequest(ctx context.Context, method, rawURL string, payload interface{}, opt utils.HTTPOptions, expectedStatuses []int, contextMsg string) ([]byte, error) {
@@ -82,4 +98,31 @@ func (c *HTTPClient) lookupPipelineBusinessID(localPipelineID uint, allowUnscope
 		return ""
 	}
 	return p.PipelineID
+}
+
+func (c *HTTPClient) lookupPipelineOwnerID(localPipelineID uint) string {
+	if c.store == nil || localPipelineID == 0 {
+		return ""
+	}
+	p, err := c.store.FindPipelineByID(localPipelineID, false)
+	if err != nil || p == nil {
+		return ""
+	}
+	return p.OwnerID
+}
+
+func getHeaderCaseInsensitive(headers map[string]string, target string) string {
+	for k, v := range headers {
+		if strings.EqualFold(k, target) {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func schemeNameForLog(scheme *models.ExecutionScheme) string {
+	if scheme == nil {
+		return ""
+	}
+	return scheme.Name
 }

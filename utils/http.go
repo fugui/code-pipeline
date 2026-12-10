@@ -47,7 +47,7 @@ func (e *HTTPStatusError) Error() string {
 // maskSensitiveHeaderValue 对敏感请求头的值做脱敏处理，保留认证方案前缀（如 Bearer / Basic）。
 func maskSensitiveHeaderValue(name, value string) string {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "authorization", "private-token", "x-apig-appcode", "x-auth-token", "x-api-key", "cookie", "set-cookie":
+	case "authorization", "private-token", "x-apig-appcode", "x-auth-token", "x-api-key", "cookie", "set-cookie", "cftk":
 		trimmed := strings.TrimSpace(value)
 		if parts := strings.SplitN(trimmed, " ", 2); len(parts) == 2 && strings.TrimSpace(parts[1]) != "" {
 			scheme := strings.ToLower(strings.TrimSpace(parts[0]))

@@ -17,15 +17,109 @@ import (
 
 type DatabaseConfig = commonModels.DatabaseConfig
 
+// DefaultAPIGTimeout 定义 APIG 通道及 Token 获取的默认单次 HTTP 超时时间（对齐 ADR-04 D2）
+const DefaultAPIGTimeout = 60 * time.Second
+
+// APIG 路由 key 常量（供 APIGConfig.Routes 可选覆写及默认路径派生使用）
+const (
+	APIGRoutePipelineDetail     = "pipeline_detail"
+	APIGRouteExecutionScheme    = "execution_scheme"
+	APIGRouteRunExecutionScheme = "run_execution_scheme"
+	APIGRouteExecutionPlan      = "execution_plan"
+	APIGRouteMRBinding          = "mr_binding"
+	APIGRouteCheckerTask        = "checker_task"
+	APIGRouteQueryCheckerTask   = "query_checker_task"
+	APIGRouteDeleteCheckerTask  = "delete_checker_task"
+)
+
+var defaultAPIGRoutePaths = map[string]string{
+	APIGRoutePipelineDetail:     "/cd-cloud-pipeline-cache/v2/pipelinecache/pipelineDetail",
+	APIGRouteExecutionScheme:    "/cd-cloud-pipeline-exeplan/v2/exescheme",
+	APIGRouteRunExecutionScheme: "/cd-cloud-pipeline-exeplan/v2/schemes/execution",
+	APIGRouteExecutionPlan:      "/cd-cloud-pipeline-exeplan/v2/exeplan",
+	APIGRouteMRBinding:          "/cd-cloud-pipeline-trigger/v2/config/mr",
+	APIGRouteCheckerTask:        "/codecheck-portalservice-fusion/rest/v2/pipelineTask",
+	APIGRouteQueryCheckerTask:   "/codecheck-portalservice-fusion/rest/v1/tasks",
+	APIGRouteDeleteCheckerTask:  "/codecheck-portalservice-fusion/v4/tasks/batch",
+}
+
 type APIGConfig struct {
+	BaseURL            string            `yaml:"base_url"` // APIG 网关单一事实源基地址（如 https://api-codeartsx.example.com）；未单独覆写时自动派生各路由
+	Timeout            time.Duration     `yaml:"timeout"`  // APIG 通道及 Token 获取独立超时时间（默认 60s，与旧通道 http_timeout 隔离）
 	TokenURL           string            `yaml:"token_url"`
 	TokenAccount       string            `yaml:"token_account"`
 	TokenPassword      string            `yaml:"token_password"`
 	TokenHeaders       map[string]string `yaml:"token_headers"`
-	MRBindingURL       string            `yaml:"mr_binding_url"`
+	MRBindingURL       string            `yaml:"mr_binding_url"` // 可选覆写（兼容老配置）；留空基于 base_url 派生
 	ServiceHeaders     map[string]string `yaml:"service_headers"`
-	CheckerTaskURL     string            `yaml:"checker_task_url"`
+	CheckerTaskURL     string            `yaml:"checker_task_url"` // 可选覆写（兼容老配置）；留空基于 base_url 派生
 	CheckerTaskHeaders map[string]string `yaml:"checker_task_headers"`
+	Routes             map[string]string `yaml:"routes"` // 可选路由覆写映射（key 见 APIGRoute* 常量，值支持完整 URL 或以 / 开头的相对路径）
+}
+
+// EffectiveTimeout 返回归一化后的 APIG 通道独立超时时间（默认 60s）
+func (a APIGConfig) EffectiveTimeout() time.Duration {
+	if a.Timeout <= 0 {
+		return DefaultAPIGTimeout
+	}
+	return a.Timeout
+}
+
+// EffectiveBaseURL 返回归一化后的 APIG 网关基地址（去除尾斜杠）；
+// 若未显式配置 base_url，则向后兼容尝试从带标准 APIG 路径后缀的 mr_binding_url / checker_task_url 反推基地址。
+func (a APIGConfig) EffectiveBaseURL() string {
+	if base := strings.TrimRight(strings.TrimSpace(a.BaseURL), "/"); base != "" {
+		return base
+	}
+	if raw := strings.TrimRight(strings.TrimSpace(a.MRBindingURL), "/"); raw != "" {
+		suffix := defaultAPIGRoutePaths[APIGRouteMRBinding]
+		if strings.HasSuffix(raw, suffix) {
+			return strings.TrimRight(strings.TrimSuffix(raw, suffix), "/")
+		}
+	}
+	if raw := strings.TrimRight(strings.TrimSpace(a.CheckerTaskURL), "/"); raw != "" {
+		suffix := defaultAPIGRoutePaths[APIGRouteCheckerTask]
+		if strings.HasSuffix(raw, suffix) {
+			return strings.TrimRight(strings.TrimSuffix(raw, suffix), "/")
+		}
+	}
+	return ""
+}
+
+// ResolveRouteURL 按「routes 显式覆写 > 兼容老字段（mr_binding_url/checker_task_url）> base_url 自动派生」解析目标 APIG 路由。
+func (a APIGConfig) ResolveRouteURL(routeKey string) string {
+	if override := strings.TrimSpace(a.Routes[routeKey]); override != "" {
+		lower := strings.ToLower(override)
+		if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+			return strings.TrimRight(override, "/")
+		}
+		if base := a.EffectiveBaseURL(); base != "" {
+			if strings.HasPrefix(override, "/") {
+				return base + override
+			}
+			return base + "/" + override
+		}
+		return override
+	}
+	switch routeKey {
+	case APIGRouteMRBinding:
+		if raw := strings.TrimSpace(a.MRBindingURL); raw != "" {
+			return strings.TrimRight(raw, "/")
+		}
+	case APIGRouteCheckerTask:
+		if raw := strings.TrimSpace(a.CheckerTaskURL); raw != "" {
+			return strings.TrimRight(raw, "/")
+		}
+	}
+	defaultPath, ok := defaultAPIGRoutePaths[routeKey]
+	if !ok {
+		return ""
+	}
+	base := a.EffectiveBaseURL()
+	if base == "" {
+		return ""
+	}
+	return base + defaultPath
 }
 
 // BenchSyncConfig 配置向 code-bench 单向同步代码的内部 HTTP 客户端参数。
@@ -269,13 +363,15 @@ func LoadConfig(filename string) error {
 
 	applyDefaults()
 
-	if AppConfig.PipelineSystem.CreateMRBindingURL == "" {
+	if AppConfig.PipelineSystem.CreateMRBindingURL == "" &&
+		(!AppConfig.PipelineSystem.EnableAPIGAuth || AppConfig.PipelineSystem.APIG.ResolveRouteURL(APIGRouteMRBinding) == "") {
 		return fmt.Errorf("pipeline_system.create_mr_binding_url is required")
 	}
 	if AppConfig.PipelineSystem.CreateMRBindingBody == "" {
 		return fmt.Errorf("pipeline_system.create_mr_binding_body is required")
 	}
-	if AppConfig.PipelineSystem.CreateExecutionSchemeURL == "" {
+	if AppConfig.PipelineSystem.CreateExecutionSchemeURL == "" &&
+		(!AppConfig.PipelineSystem.EnableAPIGAuth || AppConfig.PipelineSystem.APIG.ResolveRouteURL(APIGRouteExecutionScheme) == "") {
 		return fmt.Errorf("pipeline_system.create_execution_scheme_url is required")
 	}
 	if AppConfig.PipelineSystem.CreateExecutionSchemeBody == "" {

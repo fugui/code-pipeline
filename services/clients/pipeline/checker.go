@@ -257,24 +257,40 @@ func (c *HTTPClient) SyncUpdateCheckerTaskRemote(ctx context.Context, taskID, ta
 
 // QueryCheckerTaskInfo 根据任务名称在三方系统查询代码检查任务信息列表
 func (c *HTTPClient) QueryCheckerTaskInfo(ctx context.Context, taskName string, headers map[string]string) ([]models.CheckerTaskInfo, error) {
-	queryURL := c.cfg.QueryCheckerTaskURL
-	if queryURL == "" {
-		return nil, fmt.Errorf("query_checker_task_url not configured")
+	var (
+		queryBody []byte
+		err       error
+	)
+	if c.cfg.EnableAPIGAuth {
+		queryURL := c.cfg.APIG.ResolveRouteURL(models.APIGRouteQueryCheckerTask)
+		if queryURL == "" {
+			return nil, fmt.Errorf("apig.base_url (or routes.query_checker_task) not configured")
+		}
+		queryBody, err = c.sendAPIGRequest(ctx, apigDomainCodeCheck, "GET", queryURL, nil, utils.HTTPOptions{
+			QueryParams: map[string]string{
+				"search": taskName,
+			},
+		}, []int{http.StatusOK}, "APIGQueryCheckerTaskInfo")
+	} else {
+		queryURL := c.cfg.QueryCheckerTaskURL
+		if queryURL == "" {
+			return nil, fmt.Errorf("query_checker_task_url not configured")
+		}
+		queryBody, err = c.sendRequest(ctx, "GET", queryURL, nil, utils.HTTPOptions{
+			Headers: headers,
+			QueryParams: map[string]string{
+				"search": taskName,
+			},
+		}, []int{http.StatusOK}, "QueryCheckerTaskInfo")
 	}
-
-	queryBody, err := c.sendRequest(ctx, "GET", queryURL, nil, utils.HTTPOptions{
-		Headers: headers,
-		QueryParams: map[string]string{
-			"search": taskName,
-		},
-	}, []int{http.StatusOK}, "QueryCheckerTaskInfo")
 	if err != nil {
 		return nil, fmt.Errorf("failed to query checker task ID by name: %w", err)
 	}
 
 	var queryResp struct {
-		Status string `json:"status"`
-		Result struct {
+		Status  string `json:"status"`
+		Message string `json:"message"`
+		Result  *struct {
 			Info []models.CheckerTaskInfo `json:"info"`
 		} `json:"result"`
 	}
@@ -282,8 +298,18 @@ func (c *HTTPClient) QueryCheckerTaskInfo(ctx context.Context, taskName string, 
 		log.Printf("[QueryCheckerTaskInfo] Failed to parse query response: %v, Body: %s", err, string(queryBody))
 		return nil, fmt.Errorf("failed to parse query checker task response JSON: %w", err)
 	}
-	if queryResp.Status != "success" {
+	// 兼容 HTTP 200 时 status 为空（如 APIG 仅返回 httpStatus + result）
+	if queryResp.Status != "" && !strings.EqualFold(queryResp.Status, "success") && !strings.EqualFold(queryResp.Status, "ok") {
+		if queryResp.Message != "" {
+			return nil, fmt.Errorf("failed to query checker task: status is %s, message: %s", queryResp.Status, queryResp.Message)
+		}
 		return nil, fmt.Errorf("failed to query checker task: status is %s", queryResp.Status)
+	}
+	if queryResp.Result == nil {
+		if queryResp.Status == "" {
+			return nil, fmt.Errorf("failed to query checker task: empty status and missing result")
+		}
+		return nil, nil
 	}
 
 	return queryResp.Result.Info, nil
@@ -309,22 +335,31 @@ func (c *HTTPClient) GetCheckerTaskName(ctx context.Context, searchName, taskID 
 	return "", fmt.Errorf("checker task not found with name: %s", searchName)
 }
 
-// SyncDeleteCheckerTaskRemote 在三方系统中删除代码检查任务
+// SyncDeleteCheckerTaskRemote 在三方系统中删除代码检查任务（契约必须通过 JSON Body 传递 {"taskIds":[...]}）
 func (c *HTTPClient) SyncDeleteCheckerTaskRemote(ctx context.Context, taskID string, headers map[string]string) error {
 	if taskID == "" {
 		return nil
 	}
-	apiURLStr := c.cfg.DeleteCheckerTaskURL
-	if apiURLStr == "" {
-		log.Printf("[SyncDeleteCheckerTask] Warning: delete_checker_task_url is not configured, cannot delete remote task %s\n", taskID)
-		return fmt.Errorf("三方代码检查任务删除接口 URL (delete_checker_task_url) 未配置")
-	}
 	payload := map[string]interface{}{
 		"taskIds": []string{taskID},
 	}
-	_, err := c.sendRequest(ctx, "DELETE", apiURLStr, payload, utils.HTTPOptions{
-		Headers: headers,
-	}, []int{http.StatusOK, http.StatusNoContent, http.StatusAccepted, http.StatusNotFound}, "SyncDeleteCheckerTask")
+	var err error
+	if c.cfg.EnableAPIGAuth {
+		apiURLStr := c.cfg.APIG.ResolveRouteURL(models.APIGRouteDeleteCheckerTask)
+		if apiURLStr == "" {
+			return fmt.Errorf("apig.base_url (or routes.delete_checker_task) not configured")
+		}
+		_, err = c.sendAPIGRequest(ctx, apigDomainCodeCheck, "DELETE", apiURLStr, payload, utils.HTTPOptions{}, []int{http.StatusOK, http.StatusNoContent, http.StatusAccepted, http.StatusNotFound}, "APIGSyncDeleteCheckerTask")
+	} else {
+		apiURLStr := c.cfg.DeleteCheckerTaskURL
+		if apiURLStr == "" {
+			log.Printf("[SyncDeleteCheckerTask] Warning: delete_checker_task_url is not configured, cannot delete remote task %s\n", taskID)
+			return fmt.Errorf("三方代码检查任务删除接口 URL (delete_checker_task_url) 未配置")
+		}
+		_, err = c.sendRequest(ctx, "DELETE", apiURLStr, payload, utils.HTTPOptions{
+			Headers: headers,
+		}, []int{http.StatusOK, http.StatusNoContent, http.StatusAccepted, http.StatusNotFound}, "SyncDeleteCheckerTask")
+	}
 	if err != nil {
 		log.Printf("[SyncDeleteCheckerTask] Failed to delete checker task %s: %v\n", taskID, err)
 		return err

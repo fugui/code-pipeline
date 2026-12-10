@@ -1,14 +1,17 @@
 package pipeline
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	commonAuth "code-common/backend/auth"
@@ -915,5 +918,228 @@ func TestResolveOperatorIdentifier(t *testing.T) {
 	}
 	if res := client.ResolveOperatorIdentifier(context.Background()); res != "system" {
 		t.Errorf("expected 'system', got %q", res)
+	}
+}
+
+func TestSyncUpdateMRBindingRemote_AbortsOnListFetchFailure(t *testing.T) {
+	t.Parallel()
+
+	var postCalls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "get-mr") {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"status":"error"}`))
+			return
+		}
+		if r.Method == http.MethodPost {
+			atomic.AddInt32(&postCalls, 1)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	store := newFakePipelineStore()
+	store.pipelines[7789] = models.Pipeline{ID: 7789, PipelineID: "pipe-7789"}
+
+	cfg := models.PipelineSystemConfig{
+		GetMRBindingsURL:    server.URL + "/get-mr",
+		CreateMRBindingURL:  server.URL + "/mr-binding",
+		CreateMRBindingBody: `{"name":"{NAME}"}`,
+	}
+	client := NewHTTPClient(cfg, nil, store, server.Client())
+	err := client.SyncUpdateMRBindingRemote(context.Background(), &models.ExecutionScheme{
+		LocalPipelineID:   7789,
+		Name:              "scheme-fail-list",
+		ExecutionSchemeID: "ext-1",
+		MRBindingID:       "bind-1",
+		Branch:            "master",
+	}, "https://example.com/org/repo.git", nil)
+	if err == nil {
+		t.Fatal("expected error when FetchRemoteMRBindings fails")
+	}
+	if got := atomic.LoadInt32(&postCalls); got != 0 {
+		t.Fatalf("expected 0 POST calls on FetchRemoteMRBindings failure, got %d", got)
+	}
+}
+
+func TestExecutionPlan_DedupRandomTimeAnd404Idempotent(t *testing.T) {
+	t.Parallel()
+
+	t.Run("CreateExecutionPlanStep pre-POST dedup reuses APIG FetchRemoteExecutionPlans and skips POST", func(t *testing.T) {
+		t.Parallel()
+		var postCalls int32
+		var apigGetCalls int32
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/cd-cloud-pipeline-exeplan/v2/exeplan" {
+				atomic.AddInt32(&apigGetCalls, 1)
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"entities":[{"id":"existing-plan-42","scheduleName":"daily-s1","pfkSchemeId":"ext-scheme-42"}]}`))
+				return
+			}
+			if r.Method == http.MethodPost {
+				atomic.AddInt32(&postCalls, 1)
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer server.Close()
+
+		store := newFakePipelineStore()
+		store.pipelines[1] = models.Pipeline{ID: 1, PipelineID: "pipe-1", Name: "P1", ServiceID: "svc-1", WorkspaceID: "ws-1"}
+
+		cfg := models.PipelineSystemConfig{
+			EnableAPIGAuth:          true,
+			CreateExecutionPlanURL:  server.URL + "/bff/exeplan/post",
+			CreateExecutionPlanBody: `{"name":"{NAME}","time":"{DAILY_BUILD_TIME}","stop":"{STOP_TIME}"}`,
+			APIG:                    models.APIGConfig{BaseURL: server.URL},
+		}
+		client := NewHTTPClient(cfg, &fakeTokenProvider{token: "tok"}, store, server.Client())
+		planID, err := client.CreateExecutionPlanStep(context.Background(), "pipe-1", &models.ExecutionScheme{
+			LocalPipelineID: 1,
+			Name:            "daily-s1",
+		}, "ext-scheme-42", map[string]string{"Cookie": "sess=1"})
+		if err != nil {
+			t.Fatalf("CreateExecutionPlanStep dedup failed: %v", err)
+		}
+		if planID != "existing-plan-42" {
+			t.Fatalf("expected existing-plan-42, got %q", planID)
+		}
+		if atomic.LoadInt32(&postCalls) != 0 || atomic.LoadInt32(&apigGetCalls) != 1 {
+			t.Fatalf("expected 0 POST and 1 APIG GET, got post=%d get=%d", atomic.LoadInt32(&postCalls), atomic.LoadInt32(&apigGetCalls))
+		}
+	})
+
+	t.Run("CreateExecutionPlanStep fills random DAILY_BUILD_TIME when empty and uses APIG for post-create query-back", func(t *testing.T) {
+		t.Parallel()
+		var created int32
+		var postedPayload map[string]interface{}
+		var postGotCookie string
+		var queryBackGotToken string
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/cd-cloud-pipeline-exeplan/v2/exeplan":
+				queryBackGotToken = r.Header.Get("x-auth-token")
+				w.WriteHeader(http.StatusOK)
+				if atomic.LoadInt32(&created) == 0 {
+					_, _ = w.Write([]byte(`{"entities":[]}`))
+				} else {
+					_, _ = w.Write([]byte(`{"entities":[{"id":"new-plan-99","scheduleName":"daily-s2","pfkSchemeId":"ext-scheme-99"}]}`))
+				}
+			case r.Method == http.MethodPost && r.URL.Path == "/bff/exeplan/post":
+				postGotCookie = r.Header.Get("Cookie")
+				raw, _ := io.ReadAll(r.Body)
+				_ = json.Unmarshal(raw, &postedPayload)
+				atomic.StoreInt32(&created, 1)
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"result":"success"}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer server.Close()
+
+		store := newFakePipelineStore()
+		store.pipelines[2] = models.Pipeline{ID: 2, PipelineID: "pipe-2", Name: "P2", ServiceID: "svc-2", WorkspaceID: "ws-2"}
+
+		cfg := models.PipelineSystemConfig{
+			EnableAPIGAuth:          true,
+			CreateExecutionPlanURL:  server.URL + "/bff/exeplan/post",
+			CreateExecutionPlanBody: `{"name":"{NAME}","time":"{DAILY_BUILD_TIME}","stop":"{STOP_TIME}"}`,
+			APIG:                    models.APIGConfig{BaseURL: server.URL},
+		}
+		client := NewHTTPClient(cfg, &fakeTokenProvider{token: "apig-plan-tok"}, store, server.Client())
+		planID, err := client.CreateExecutionPlanStep(context.Background(), "pipe-2", &models.ExecutionScheme{
+			LocalPipelineID: 2,
+			Name:            "daily-s2",
+			DailyBuildTime:  "", // 空值应使用随机生成时间渲染 DAILY_BUILD_TIME
+		}, "ext-scheme-99", map[string]string{"Cookie": "uid=1"})
+		if err != nil {
+			t.Fatalf("CreateExecutionPlanStep failed: %v", err)
+		}
+		if planID != "new-plan-99" {
+			t.Fatalf("expected new-plan-99, got %q", planID)
+		}
+		dailyTime, _ := postedPayload["time"].(string)
+		stopTime, _ := postedPayload["stop"].(string)
+		if dailyTime == "" || stopTime == "" || dailyTime == stopTime {
+			t.Fatalf("expected non-empty DAILY_BUILD_TIME and STOP_TIME (+2h), got payload=%v", postedPayload)
+		}
+		if postGotCookie != "uid=1" || queryBackGotToken != "apig-plan-tok" {
+			t.Fatalf("expected Web BFF POST with Cookie and APIG GET with token, got cookie=%q token=%q", postGotCookie, queryBackGotToken)
+		}
+	})
+
+	t.Run("SyncDeleteExecutionPlanRemote treats 404 as idempotent success", func(t *testing.T) {
+		t.Parallel()
+		var gotPath, gotScheduleID string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotPath = r.URL.Path
+			gotScheduleID = r.URL.Query().Get("scheduleId")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"not found"}`))
+		}))
+		defer server.Close()
+
+		cfg := models.PipelineSystemConfig{
+			GetExecutionPlanURL: server.URL + "/exeplan/get",
+		}
+		client := NewHTTPClient(cfg, nil, nil, server.Client())
+		if err := client.SyncDeleteExecutionPlanRemote(context.Background(), "plan-404", map[string]string{"Cookie": "uid=1"}); err != nil {
+			t.Fatalf("expected 404 delete to succeed idempotently, got %v", err)
+		}
+		if gotPath != "/exeplan/delete" || gotScheduleID != "plan-404" {
+			t.Fatalf("unexpected delete request: path=%q scheduleId=%q", gotPath, gotScheduleID)
+		}
+	})
+}
+
+func TestSensitiveHeadersNotLoggedInMRBindingAndPlan(t *testing.T) {
+	var logBuf bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&logBuf)
+	defer log.SetOutput(origOut)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "auth-check"):
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"success","count":1,"entities":[{"id":"cred-1"}]}`))
+		case strings.Contains(r.URL.Path, "exeplan/get"):
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"entities":[{"id":"plan-1","scheduleName":"s-log","pfkSchemeId":"ext-1"}]}`))
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"success","id":"mr-1"}`))
+		}
+	}))
+	defer server.Close()
+
+	store := newFakePipelineStore()
+	store.pipelines[1] = models.Pipeline{ID: 1, PipelineID: "pipe-1", Name: "P1"}
+
+	cfg := models.PipelineSystemConfig{
+		RepoAuthCheckURL:        server.URL + "/auth-check",
+		CreateMRBindingURL:      server.URL + "/mr",
+		CreateMRBindingBody:     `{"name":"{NAME}"}`,
+		GetExecutionPlanURL:     server.URL + "/exeplan/get",
+		CreateExecutionPlanURL:  server.URL + "/exeplan/post",
+		CreateExecutionPlanBody: `{"name":"{NAME}"}`,
+	}
+	client := NewHTTPClient(cfg, nil, store, server.Client())
+	secretHeaders := map[string]string{
+		"Cookie": "prod_J_SESSION_ID=SUPER_SECRET_COOKIE_VAL",
+		"cftk":   "SUPER_SECRET_CFTK_VAL",
+	}
+
+	_, _ = client.CreateMRBindingStep(context.Background(), "pipe-1", &models.ExecutionScheme{Name: "s-log", Branch: "master"}, "ext-1", "https://example.com/org/repo.git", secretHeaders)
+	_, _ = client.CreateExecutionPlanStep(context.Background(), "pipe-1", &models.ExecutionScheme{LocalPipelineID: 1, Name: "s-log"}, "ext-1", secretHeaders)
+
+	logs := logBuf.String()
+	if strings.Contains(logs, "SUPER_SECRET_COOKIE_VAL") || strings.Contains(logs, "SUPER_SECRET_CFTK_VAL") {
+		t.Fatalf("detected sensitive Cookie/cftk leaked in logs:\n%s", logs)
+	}
+	if !strings.Contains(logs, "headersCount=2") {
+		t.Fatalf("expected headersCount=2 in logs, got:\n%s", logs)
 	}
 }

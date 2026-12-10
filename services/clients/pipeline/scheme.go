@@ -16,15 +16,28 @@ import (
 
 // FetchRemoteExecutionSchemes 从三方系统获取指定流水线的执行方案原始数据列表
 func (c *HTTPClient) FetchRemoteExecutionSchemes(ctx context.Context, pipelineBusinessID string, headers map[string]string) ([]models.RemoteExecutionScheme, error) {
-	apiURLStr := c.cfg.GetExecutionSchemeURL
-	if apiURLStr == "" {
-		return nil, fmt.Errorf("get_execution_scheme_url not configured")
+	var (
+		body []byte
+		err  error
+	)
+	if c.cfg.EnableAPIGAuth {
+		apiURLStr := c.cfg.APIG.ResolveRouteURL(models.APIGRouteExecutionScheme)
+		if apiURLStr == "" {
+			return nil, fmt.Errorf("apig.base_url (or routes.execution_scheme) not configured")
+		}
+		body, err = c.sendAPIGRequest(ctx, apigDomainPipeline, "GET", apiURLStr, nil, utils.HTTPOptions{
+			QueryParams: map[string]string{"pipelineId": pipelineBusinessID},
+		}, []int{http.StatusOK}, "APIGSyncExecutionSchemes")
+	} else {
+		apiURLStr := c.cfg.GetExecutionSchemeURL
+		if apiURLStr == "" {
+			return nil, fmt.Errorf("get_execution_scheme_url not configured")
+		}
+		body, err = c.sendRequest(ctx, "GET", apiURLStr, nil, utils.HTTPOptions{
+			Headers:     headers,
+			QueryParams: map[string]string{"pipelineId": pipelineBusinessID},
+		}, []int{http.StatusOK}, "SyncExecutionSchemes")
 	}
-
-	body, err := c.sendRequest(ctx, "GET", apiURLStr, nil, utils.HTTPOptions{
-		Headers:     headers,
-		QueryParams: map[string]string{"pipelineId": pipelineBusinessID},
-	}, []int{http.StatusOK}, "SyncExecutionSchemes")
 	if err != nil {
 		return nil, err
 	}
@@ -127,9 +140,17 @@ func (c *HTTPClient) buildMergedCustomAttributes(scheme *models.ExecutionScheme,
 
 // createExecutionSchemeStep 步骤二：创建执行方案（关联代码检查任务）
 func (c *HTTPClient) createExecutionSchemeStep(ctx context.Context, pipelineBusinessID string, scheme *models.ExecutionScheme, taskID, repoURL string, headers map[string]string) (string, error) {
-	apiURLStr := c.cfg.CreateExecutionSchemeURL
-	if apiURLStr == "" {
-		return "", fmt.Errorf("create_execution_scheme_url not configured")
+	var apiURLStr string
+	if c.cfg.EnableAPIGAuth {
+		apiURLStr = c.cfg.APIG.ResolveRouteURL(models.APIGRouteExecutionScheme)
+		if apiURLStr == "" {
+			return "", fmt.Errorf("apig.base_url (or routes.execution_scheme) not configured")
+		}
+	} else {
+		apiURLStr = c.cfg.CreateExecutionSchemeURL
+		if apiURLStr == "" {
+			return "", fmt.Errorf("create_execution_scheme_url not configured")
+		}
 	}
 
 	tmpl := c.cfg.CreateExecutionSchemeBody
@@ -158,9 +179,14 @@ func (c *HTTPClient) createExecutionSchemeStep(ctx context.Context, pipelineBusi
 
 	log.Printf("[SyncCreateScheme] Step 2: Creating Execution Scheme. URL: %s", apiURLStr)
 
-	body, err := c.sendRequest(ctx, "POST", apiURLStr, payload, utils.HTTPOptions{
-		Headers: headers,
-	}, []int{http.StatusOK, http.StatusCreated}, "CreateExecutionSchemeStep")
+	var body []byte
+	if c.cfg.EnableAPIGAuth {
+		body, err = c.sendAPIGRequest(ctx, apigDomainPipeline, "POST", apiURLStr, payload, utils.HTTPOptions{}, []int{http.StatusOK, http.StatusCreated}, "APIGCreateExecutionSchemeStep")
+	} else {
+		body, err = c.sendRequest(ctx, "POST", apiURLStr, payload, utils.HTTPOptions{
+			Headers: headers,
+		}, []int{http.StatusOK, http.StatusCreated}, "CreateExecutionSchemeStep")
+	}
 	if err != nil {
 		return "", err
 	}
@@ -221,18 +247,26 @@ func (c *HTTPClient) SyncUpdateExecutionSchemeRemote(ctx context.Context, scheme
 
 	pipelineBusinessID := c.lookupPipelineBusinessID(scheme.LocalPipelineID, false)
 
-	apiURLStr := c.cfg.CreateExecutionSchemeURL
-	if apiURLStr == "" {
-		return fmt.Errorf("create_execution_scheme_url not configured")
-	}
-
-	modifyURL := apiURLStr
-	if strings.HasSuffix(modifyURL, "/post") {
-		modifyURL = strings.TrimSuffix(modifyURL, "/post") + "/put"
-	} else if strings.HasSuffix(modifyURL, "/add") {
-		modifyURL = strings.TrimSuffix(modifyURL, "/add") + "/put"
-	} else if !strings.HasSuffix(modifyURL, "/put") {
-		modifyURL = strings.TrimSuffix(modifyURL, "/") + "/put"
+	var modifyURL string
+	if c.cfg.EnableAPIGAuth {
+		// APIG 遵循 RESTful 路由，直接向 .../v2/exescheme 发起 PUT，禁止拼接 /put
+		modifyURL = c.cfg.APIG.ResolveRouteURL(models.APIGRouteExecutionScheme)
+		if modifyURL == "" {
+			return fmt.Errorf("apig.base_url (or routes.execution_scheme) not configured")
+		}
+	} else {
+		apiURLStr := c.cfg.CreateExecutionSchemeURL
+		if apiURLStr == "" {
+			return fmt.Errorf("create_execution_scheme_url not configured")
+		}
+		modifyURL = apiURLStr
+		if strings.HasSuffix(modifyURL, "/post") {
+			modifyURL = strings.TrimSuffix(modifyURL, "/post") + "/put"
+		} else if strings.HasSuffix(modifyURL, "/add") {
+			modifyURL = strings.TrimSuffix(modifyURL, "/add") + "/put"
+		} else if !strings.HasSuffix(modifyURL, "/put") {
+			modifyURL = strings.TrimSuffix(modifyURL, "/") + "/put"
+		}
 	}
 
 	tmpl := c.cfg.CreateExecutionSchemeBody
@@ -273,9 +307,13 @@ func (c *HTTPClient) SyncUpdateExecutionSchemeRemote(ctx context.Context, scheme
 
 	log.Printf("[SyncUpdateExecutionScheme] Calling Modify Execution Scheme. URL: %s", modifyURL)
 
-	_, err = c.sendRequest(ctx, "PUT", modifyURL, payload, utils.HTTPOptions{
-		Headers: headers,
-	}, []int{http.StatusOK, http.StatusCreated, http.StatusNoContent}, "SyncUpdateExecutionSchemeRemote")
+	if c.cfg.EnableAPIGAuth {
+		_, err = c.sendAPIGRequest(ctx, apigDomainPipeline, "PUT", modifyURL, payload, utils.HTTPOptions{}, []int{http.StatusOK, http.StatusCreated, http.StatusNoContent}, "APIGSyncUpdateExecutionSchemeRemote")
+	} else {
+		_, err = c.sendRequest(ctx, "PUT", modifyURL, payload, utils.HTTPOptions{
+			Headers: headers,
+		}, []int{http.StatusOK, http.StatusCreated, http.StatusNoContent}, "SyncUpdateExecutionSchemeRemote")
+	}
 	if err != nil {
 		log.Printf("[SyncUpdateExecutionScheme] Remote modify failed: %v", err)
 		return err
@@ -448,18 +486,37 @@ func (c *HTTPClient) SyncDeleteExecutionSchemeRemote(ctx context.Context, scheme
 
 	// 3. 删除执行方案
 	if scheme.ExecutionSchemeID != "" {
-		apiURLStr := c.cfg.GetExecutionSchemeURL
-		if apiURLStr != "" {
-			deleteURL := apiURLStr
+		var (
+			deleteURL string
+			err       error
+		)
+		if c.cfg.EnableAPIGAuth {
+			// APIG 遵循 RESTful 路由，直接向 .../v2/exescheme 发起 DELETE，禁止 /get -> /delete 改写
+			deleteURL = c.cfg.APIG.ResolveRouteURL(models.APIGRouteExecutionScheme)
+			if deleteURL != "" {
+				_, err = c.sendAPIGRequest(ctx, apigDomainPipeline, "DELETE", deleteURL, nil, utils.HTTPOptions{
+					QueryParams: map[string]string{
+						"id": scheme.ExecutionSchemeID,
+					},
+				}, []int{http.StatusOK, http.StatusNoContent, http.StatusAccepted, http.StatusNotFound}, "APIGSyncDeleteScheme")
+				if err != nil && isRemoteNotFoundErr(err) {
+					log.Printf("[SyncDelete] Execution scheme %s already absent on remote, treating delete as idempotent success: %v", scheme.ExecutionSchemeID, err)
+					err = nil
+				}
+			}
+		} else if apiURLStr := c.cfg.GetExecutionSchemeURL; apiURLStr != "" {
+			deleteURL = apiURLStr
 			if strings.HasSuffix(deleteURL, "/get") {
 				deleteURL = deleteURL[:len(deleteURL)-3] + "delete"
 			}
-			_, err := c.sendRequest(ctx, "DELETE", deleteURL, nil, utils.HTTPOptions{
+			_, err = c.sendRequest(ctx, "DELETE", deleteURL, nil, utils.HTTPOptions{
 				Headers: headers,
 				QueryParams: map[string]string{
 					"id": scheme.ExecutionSchemeID,
 				},
 			}, []int{http.StatusOK, http.StatusNoContent, http.StatusAccepted, http.StatusNotFound}, "SyncDeleteScheme")
+		}
+		if deleteURL != "" {
 			if err != nil {
 				log.Printf("[SyncDelete] Failed to delete execution scheme %s: %v\n", scheme.ExecutionSchemeID, err)
 				return fmt.Errorf("删除三方执行方案失败: %w", err)
@@ -507,11 +564,6 @@ func (c *HTTPClient) SyncDeleteExecutionSchemeRemote(ctx context.Context, scheme
 
 // SyncRunExecutionSchemeRemote 在三方系统中触发运行指定的执行方案
 func (c *HTTPClient) SyncRunExecutionSchemeRemote(ctx context.Context, scheme models.ExecutionScheme, headers map[string]string) (string, error) {
-	apiURLStr := c.cfg.RunExecutionSchemeURL
-	if apiURLStr == "" {
-		return "", fmt.Errorf("run_execution_scheme_url not configured")
-	}
-
 	pipelineBusinessID := c.lookupPipelineBusinessID(scheme.LocalPipelineID, false)
 
 	payload := map[string]interface{}{
@@ -519,9 +571,39 @@ func (c *HTTPClient) SyncRunExecutionSchemeRemote(ctx context.Context, scheme mo
 		"schemeIds":  []string{scheme.ExecutionSchemeID},
 	}
 
-	body, err := c.sendRequest(ctx, "POST", apiURLStr, payload, utils.HTTPOptions{
-		Headers: headers,
-	}, []int{http.StatusOK, http.StatusAccepted, http.StatusNoContent}, "SyncRunScheme")
+	var (
+		body []byte
+		err  error
+	)
+	if c.cfg.EnableAPIGAuth {
+		apiURLStr := c.cfg.APIG.ResolveRouteURL(models.APIGRouteRunExecutionScheme)
+		if apiURLStr == "" {
+			return "", fmt.Errorf("apig.base_url (or routes.run_execution_scheme) not configured")
+		}
+		// Q11 审计红线：仅携带服务端生成的 x-user-name / x-user-owner 用于审计归属，不透传浏览器 Cookie/cftk
+		auditHeaders := make(map[string]string, 2)
+		if userName := getHeaderCaseInsensitive(headers, "x-user-name"); userName != "" {
+			auditHeaders["x-user-name"] = userName
+		} else {
+			auditHeaders["x-user-name"] = c.ResolveOperatorIdentifier(ctx)
+		}
+		if ownerID := getHeaderCaseInsensitive(headers, "x-user-owner"); ownerID != "" {
+			auditHeaders["x-user-owner"] = ownerID
+		} else if ownerID := c.lookupPipelineOwnerID(scheme.LocalPipelineID); ownerID != "" {
+			auditHeaders["x-user-owner"] = ownerID
+		}
+		body, err = c.sendAPIGRequest(ctx, apigDomainPipeline, "POST", apiURLStr, payload, utils.HTTPOptions{
+			Headers: auditHeaders,
+		}, []int{http.StatusOK, http.StatusAccepted, http.StatusNoContent}, "APIGSyncRunScheme")
+	} else {
+		apiURLStr := c.cfg.RunExecutionSchemeURL
+		if apiURLStr == "" {
+			return "", fmt.Errorf("run_execution_scheme_url not configured")
+		}
+		body, err = c.sendRequest(ctx, "POST", apiURLStr, payload, utils.HTTPOptions{
+			Headers: headers,
+		}, []int{http.StatusOK, http.StatusAccepted, http.StatusNoContent}, "SyncRunScheme")
+	}
 	if err != nil {
 		return "", err
 	}

@@ -14,15 +14,29 @@ import (
 
 // FetchRemotePipelineInfo 调用远程接口获取三方流水线元数据
 func (c *HTTPClient) FetchRemotePipelineInfo(ctx context.Context, pipelineID string, headers map[string]string) (*models.Pipeline, error) {
-	apiURLStr := c.cfg.GetPipelineURL
-	if apiURLStr == "" {
-		return nil, fmt.Errorf("get_pipeline_url not configured")
+	var (
+		body []byte
+		err  error
+	)
+	if c.cfg.EnableAPIGAuth {
+		apiURLStr := c.cfg.APIG.ResolveRouteURL(models.APIGRoutePipelineDetail)
+		if apiURLStr == "" {
+			return nil, fmt.Errorf("apig.base_url (or routes.pipeline_detail) not configured")
+		}
+		// pipeline_cache 域仅需 service_headers（免 x-auth-token）
+		body, err = c.sendAPIGRequest(ctx, apigDomainPipelineCache, "GET", apiURLStr, nil, utils.HTTPOptions{
+			QueryParams: map[string]string{"pipelineId": pipelineID},
+		}, []int{http.StatusOK}, "APIGFetchPipelineInfo")
+	} else {
+		apiURLStr := c.cfg.GetPipelineURL
+		if apiURLStr == "" {
+			return nil, fmt.Errorf("get_pipeline_url not configured")
+		}
+		body, err = c.sendRequest(ctx, "GET", apiURLStr, nil, utils.HTTPOptions{
+			Headers:     headers,
+			QueryParams: map[string]string{"pipelineId": pipelineID},
+		}, []int{http.StatusOK}, "FetchPipelineInfo")
 	}
-
-	body, err := c.sendRequest(ctx, "GET", apiURLStr, nil, utils.HTTPOptions{
-		Headers:     headers,
-		QueryParams: map[string]string{"pipelineId": pipelineID},
-	}, []int{http.StatusOK}, "FetchPipelineInfo")
 	if err != nil {
 		return nil, err
 	}

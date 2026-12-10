@@ -30,8 +30,12 @@ type TokenManager struct {
 	expiresAt  time.Time
 }
 
-// NewTokenManager 构造注入 APIGConfig 与 *http.Client 的 TokenManager
+// NewTokenManager 构造注入 APIGConfig 与 *http.Client 的 TokenManager；
+// 未传入 httpClient 时自动使用 cfg.EffectiveTimeout() 构造独立的 APIG HTTP 客户端。
 func NewTokenManager(cfg models.APIGConfig, httpClient *http.Client) *TokenManager {
+	if httpClient == nil {
+		httpClient = utils.NewInsecureHTTPClient(cfg.EffectiveTimeout())
+	}
 	return &TokenManager{
 		cfg:        cfg,
 		httpClient: httpClient,
@@ -87,7 +91,7 @@ func (tm *TokenManager) GetToken(ctx context.Context) (string, error) {
 		"POST",
 		apigCfg.TokenURL,
 		payload,
-		utils.HTTPOptions{Headers: reqHeaders},
+		utils.HTTPOptions{Headers: reqHeaders, SuppressBodyLog: true},
 		[]int{http.StatusOK},
 		"APIGFetchToken",
 	)

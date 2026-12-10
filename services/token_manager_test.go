@@ -143,4 +143,52 @@ func TestTokenManager_ConcurrencyAndErrorBranches(t *testing.T) {
 			t.Fatal("expected error on 500 response")
 		}
 	})
+
+	t.Run("ResetTokenCache forces refetch on next GetToken", func(t *testing.T) {
+		t.Parallel()
+		var requestCount int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := atomic.AddInt32(&requestCount, 1)
+			w.WriteHeader(http.StatusOK)
+			if n == 1 {
+				_, _ = w.Write([]byte(`{"status":"ok","result":{"token":"token_v1"}}`))
+			} else {
+				_, _ = w.Write([]byte(`{"status":"ok","result":{"token":"token_v2"}}`))
+			}
+		}))
+		defer server.Close()
+
+		tm := NewTokenManager(models.APIGConfig{
+			TokenURL:      server.URL,
+			TokenAccount:  "svc_acct",
+			TokenPassword: "secret",
+		}, server.Client())
+
+		tok1, err := tm.GetToken(context.Background())
+		if err != nil || tok1 != "token_v1" {
+			t.Fatalf("expected token_v1, got %q err=%v", tok1, err)
+		}
+		tokCached, err := tm.GetToken(context.Background())
+		if err != nil || tokCached != "token_v1" || atomic.LoadInt32(&requestCount) != 1 {
+			t.Fatalf("expected cached token_v1 with 1 call, got %q calls=%d err=%v", tokCached, atomic.LoadInt32(&requestCount), err)
+		}
+
+		tm.ResetTokenCache()
+		tok2, err := tm.GetToken(context.Background())
+		if err != nil || tok2 != "token_v2" || atomic.LoadInt32(&requestCount) != 2 {
+			t.Fatalf("expected refreshed token_v2 with 2 calls after ResetTokenCache, got %q calls=%d err=%v", tok2, atomic.LoadInt32(&requestCount), err)
+		}
+	})
+
+	t.Run("NewTokenManager nil client uses APIG EffectiveTimeout", func(t *testing.T) {
+		t.Parallel()
+		tmDefault := NewTokenManager(models.APIGConfig{}, nil)
+		if tmDefault.httpClient == nil || tmDefault.httpClient.Timeout != models.DefaultAPIGTimeout {
+			t.Fatalf("expected default APIG timeout %s, got %+v", models.DefaultAPIGTimeout, tmDefault.httpClient)
+		}
+		tmCustom := NewTokenManager(models.APIGConfig{Timeout: 42 * time.Second}, nil)
+		if tmCustom.httpClient == nil || tmCustom.httpClient.Timeout != 42*time.Second {
+			t.Fatalf("expected custom APIG timeout 42s, got %+v", tmCustom.httpClient)
+		}
+	})
 }
