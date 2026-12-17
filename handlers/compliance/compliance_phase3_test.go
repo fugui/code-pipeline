@@ -188,7 +188,38 @@ func TestCompliancePhase3_BaselinesExemptionsAndBatchRemediationHTTP(t *testing.
 		t.Fatalf("expected 200 batch apply, got %d body=%s", wBatchApply.Code, wBatchApply.Body.String())
 	}
 
-	// 校验关键审计日志 (P1 create_exemption, P0 revoke_exemption, P1 batch_remediate_apply)
+	// 补充验证：豁免续期接口（正常续期 + 越权 403 + 非法时间 400），置于 flush 审计队列前确保审计落库
+	activeEx := models.ComplianceExemption{
+		ManagedRepositoryID: 101,
+		CheckKey:            "has_description",
+		Reason:              "初始豁免",
+		ApplicantID:         adminUser.ID,
+		Status:              models.ExemptionStatusApproved,
+		ExpiresAt:           time.Now().UTC().Add(5 * 24 * time.Hour),
+	}
+	if err := db.Create(&activeEx).Error; err != nil {
+		t.Fatalf("seed exemption failed: %v", err)
+	}
+	renewURL := "/api/managed-repos/101/compliance/exemptions/" + strconv.Itoa(int(activeEx.ID)) + "/renew"
+	futureDate := time.Now().UTC().AddDate(0, 1, 0).Format("2006-01-02")
+	renewBody, _ := json.Marshal(map[string]string{
+		"expires_at": futureDate,
+		"reason":     "延期至下月整改",
+	})
+	if wForbidden := testutil.PerformJSONRequest(r, http.MethodPost, renewURL, userToken, renewBody); wForbidden.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on non-admin renew, got %d", wForbidden.Code)
+	}
+	pastDate := time.Now().UTC().AddDate(0, 0, 1).Format("2006-01-02")
+	earlierBody, _ := json.Marshal(map[string]string{"expires_at": pastDate})
+	if wBad := testutil.PerformJSONRequest(r, http.MethodPost, renewURL, adminToken, earlierBody); wBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when renew date earlier than existing expires_at, got %d %s", wBad.Code, wBad.Body.String())
+	}
+	wRenew := testutil.PerformJSONRequest(r, http.MethodPost, renewURL, adminToken, renewBody)
+	if wRenew.Code != http.StatusOK {
+		t.Fatalf("expected 200 on renew, got %d %s", wRenew.Code, wRenew.Body.String())
+	}
+
+	// 校验关键审计日志 (P1 create_exemption, P0 revoke_exemption, P1 batch_remediate_apply, P1 renew_exemption)
 	if err := commonAudit.Close(context.Background()); err != nil {
 		t.Fatalf("flush audit queue failed: %v", err)
 	}
@@ -208,5 +239,8 @@ func TestCompliancePhase3_BaselinesExemptionsAndBatchRemediationHTTP(t *testing.
 	}
 	if seenActions["batch_remediate_apply"] != string(models.AuditLevelP1) {
 		t.Errorf("expected batch_remediate_apply P1 audit log, got %+v", seenActions)
+	}
+	if seenActions["renew_exemption"] != string(models.AuditLevelP1) {
+		t.Errorf("expected renew_exemption P1 audit log, got %+v", seenActions)
 	}
 }

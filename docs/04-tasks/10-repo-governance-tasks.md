@@ -8,7 +8,7 @@
 
 - [x] **M0**：SDD 全套规范文档、R1/R6 SQL 脚本、R7 服务账号与权限矩阵文档
 - [x] **M1**：R0 巡检调度加固（分布式锁 + `PostCycleHook` + `is_hidden` 过滤 + `last_author_email`）、5 张 `pipeline_` 模型与仓储底座
-- [ ] **M2**：站内通知基础设施 + 可插拔 Webhook + R1 四象限评估服务 + R5 豁免到期提醒与续期 + 每日快照采集
+- [x] **M2**：站内通知基础设施 + 可插拔 Webhook + R1 四象限评估服务 + R5 豁免到期提醒与续期 + 每日快照采集
 - [ ] **M3**：R2 归档审批流 + 可逆恢复 + 封堵绕过入口 + R7 工具/验证仓建仓豁免
 - [ ] **M4**：R3 跨仓批量分支清理编排（Dry-Run / Worker 池 / 恢复）+ R4 未合并分支认领与超期分级升级
 - [ ] **M5**：R6 治理看板后端聚合（排行榜、周环比、趋势、进度、周报导出）
@@ -32,11 +32,11 @@
 - [x] M1.5 新增 `repositories/governance_repo.go` 并接入 `Store`；完成 M1 隔离库单测与全量门禁
 
 ## M2：站内通知 + R1 四象限 + R5 豁免提醒与续期
-- [ ] M2.1 实现 `NotificationService`（幂等落库 + 可插拔 Webhook + 查询/标已读）
-- [ ] M2.2 实现 `ClassifyRepoQuadrant` 与 `EvaluateQuadrants` / CSV 导出（SSOT 口径）
-- [ ] M2.3 实现 `ExemptionService.RenewRepoExemption` + `HousekeepingService`（豁免 7d/3d 幂等提醒 + 每日治理快照）
-- [ ] M2.4 新增 `handlers/governance/` 并装配到 `Container`、`Handlers`、`routes.go`、`scheduler.SetPostCycleHook`
-- [ ] M2.5 完成 M2 表驱动 + 隔离库单测与全量门禁
+- [x] M2.1 实现 `NotificationService`（幂等落库 + 可插拔 Webhook + 查询/标已读）
+- [x] M2.2 实现 `ClassifyRepoQuadrant` 与 `EvaluateQuadrants` / CSV 导出（SSOT 口径）
+- [x] M2.3 实现 `ExemptionService.RenewRepoExemption` + `HousekeepingService`（豁免 7d/3d 幂等提醒 + 每日治理快照）
+- [x] M2.4 新增 `handlers/governance/` 并装配到 `Container`、`Handlers`、`routes.go`、`scheduler.SetPostCycleHook`
+- [x] M2.5 完成 M2 表驱动 + 隔离库单测与全量门禁
 
 ## M3：R2 归档审批与恢复 + R7 工具仓豁免
 - [ ] M3.1 `ApprovalReviewerService` 支持 `archive` 类型；`ApprovalService` 实现 `archive` 审批创建/证据采集/批准/远端归档灰度开关/重试

@@ -27,4 +27,5 @@ func RegisterRoutes(r *gin.Engine, h *Handlers) {
 	h.Pipeline.RegisterRoutes(pub, authed, admin)
 	h.Repo.RegisterRoutes(pub, authed, admin)
 	h.Compliance.RegisterRoutes(pub, authed, admin)
+	h.Governance.RegisterRoutes(pub, authed, admin)
 }

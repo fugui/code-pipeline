@@ -123,3 +123,57 @@ func (s *ComplianceService) RevokeRepoExemption(ctx context.Context, repoID, exe
 	}
 	return updated, nil
 }
+
+// RenewRepoExemption 续期指定单仓规则豁免（需晚于当前时间及原有效期），并保留变更前后快照供审计
+func (s *ComplianceService) RenewRepoExemption(
+	ctx context.Context,
+	repoID, exemptionID uint,
+	newExpiresAt time.Time,
+	reason string,
+) (*models.ComplianceExemption, *models.ComplianceExemption, error) {
+	entry, err := s.complianceRepo.FindExemptionByID(ctx, exemptionID)
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			return nil, nil, svcerr.NewServiceError(http.StatusNotFound, "合规豁免记录不存在")
+		}
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询合规豁免失败", err)
+	}
+	if entry.ManagedRepositoryID != repoID {
+		return nil, nil, svcerr.NewServiceError(http.StatusNotFound, "该豁免记录不属于当前仓库")
+	}
+	if entry.Status == models.ExemptionStatusRevoked {
+		return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, "已撤销的豁免单不可续期，请重新申请")
+	}
+	targetExp := newExpiresAt.UTC()
+	now := time.Now().UTC()
+	if !targetExp.After(now) {
+		return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, "续期后的失效时间必须晚于当前时间")
+	}
+	if !targetExp.After(entry.ExpiresAt.UTC()) {
+		return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, "续期后的失效时间必须晚于原失效时间")
+	}
+
+	before := *entry
+	updates := map[string]interface{}{
+		"status":     models.ExemptionStatusApproved,
+		"expires_at": targetExp,
+		"updated_at": now,
+	}
+	if trimmedReason := strings.TrimSpace(reason); trimmedReason != "" {
+		updates["reason"] = trimmedReason
+	}
+	if err := s.complianceRepo.UpdateExemptionFields(ctx, entry.ID, updates); err != nil {
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "续期合规豁免失败", err)
+	}
+	updated, err := s.complianceRepo.FindExemptionByID(ctx, entry.ID)
+	if err != nil {
+		entry.Status = models.ExemptionStatusApproved
+		entry.ExpiresAt = targetExp
+		if trimmedReason := strings.TrimSpace(reason); trimmedReason != "" {
+			entry.Reason = trimmedReason
+		}
+		entry.UpdatedAt = now
+		return &before, entry, nil
+	}
+	return &before, updated, nil
+}

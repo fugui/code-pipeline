@@ -15,6 +15,7 @@ import (
 	starclient "code-pipeline/services/clients/star"
 	tokenclient "code-pipeline/services/clients/token"
 	compliancesvc "code-pipeline/services/compliance"
+	govsvc "code-pipeline/services/governance"
 	pipelinesvc "code-pipeline/services/pipeline"
 	reposvc "code-pipeline/services/repo"
 	"code-pipeline/utils"
@@ -65,6 +66,7 @@ type Container struct {
 	Compliance            *compliancesvc.ComplianceService
 	ComplianceScheduler   *compliancesvc.ComplianceScheduler
 	ComplianceRemediation *compliancesvc.RemediationService
+	Governance            *govsvc.Service
 	Committers            *reposvc.CommitterService
 	MergeGate             *reposvc.MergeGateService
 	OAuthTokenManager     *authsvc.OAuthTokenManager
@@ -158,6 +160,8 @@ func NewContainer(db *gorm.DB, cfg *models.Config, opts *ContainerOptions) *Cont
 		complianceScheduler.SetCycleLocker(newAdvisoryCycleLocker(db, 74202612))
 	}
 	remediationSvc := compliancesvc.NewRemediationService(complianceSvc, store.Compliance, store.ManagedRepos, chClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+	governanceSvc := govsvc.NewService(store.Governance, store.ManagedRepos, store.ManagedGroups, store.Users, store.CodeRepos, store.Approvals, chClient, branchAuditor, cfg, httpClient)
+	complianceScheduler.SetPostCycleHook(governanceSvc.RunScheduledPostCycle)
 
 	// OAuth 用户身份管理器：仅配置启用且 DB 就绪时创建；nil 时不注入以避免 typed-nil 接口陷阱
 	oauthMgr := o.OAuthTokenManager
@@ -212,6 +216,7 @@ func NewContainer(db *gorm.DB, cfg *models.Config, opts *ContainerOptions) *Cont
 		Compliance:            complianceSvc,
 		ComplianceScheduler:   complianceScheduler,
 		ComplianceRemediation: remediationSvc,
+		Governance:            governanceSvc,
 		Committers:            reposvc.NewCommitterService(store.Committers, store.Users, store.ManagedRepos, sClient, bClient, committerCache),
 		MergeGate:             reposvc.NewMergeGateService(mergeGateEngine, store.Committers),
 		OAuthTokenManager:     oauthMgr,

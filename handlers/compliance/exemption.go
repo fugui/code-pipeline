@@ -114,3 +114,44 @@ func (h *Handler) DeleteRepoComplianceExemption(c *gin.Context) {
 
 	c.JSON(http.StatusOK, entry)
 }
+
+// RenewRepoComplianceExemption 续期单仓规则豁免有效期（管理员专属，P1 审计）
+func (h *Handler) RenewRepoComplianceExemption(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的仓库 ID"})
+		return
+	}
+	exID, err := strconv.Atoi(c.Param("exemption_id"))
+	if err != nil || exID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的豁免记录 ID"})
+		return
+	}
+
+	var req struct {
+		ExpiresAt string `json:"expires_at" binding:"required"`
+		Reason    string `json:"reason"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的请求格式"})
+		return
+	}
+	expTime, parseErr := parseExemptionExpiresAt(req.ExpiresAt)
+	if parseErr != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": parseErr.Error()})
+		return
+	}
+
+	before, updated, err := h.complianceSvc.RenewRepoExemption(c.Request.Context(), uint(id), uint(exID), expTime, req.Reason)
+	if err != nil {
+		httpx.RespondServiceError(c, err)
+		return
+	}
+
+	commonAudit.SetAuditContext(c, "compliance", "renew_exemption", models.AuditLevelP1,
+		fmt.Sprintf("续期仓库 %d 合规规则豁免 #%d (%s -> %s)", id, updated.ID, updated.CheckKey, updated.ExpiresAt.Format("2006-01-02")),
+		"compliance_exemption", strconv.FormatUint(uint64(updated.ID), 10), updated.CheckKey,
+		before, updated)
+
+	c.JSON(http.StatusOK, updated)
+}

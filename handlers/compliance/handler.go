@@ -55,6 +55,7 @@ func (h *Handler) RegisterRoutes(_, authed, admin *gin.RouterGroup) {
 	admin.POST("/managed-repos/compliance/audit-jobs/:job_id/cancel", h.CancelComplianceAuditJob)
 	admin.POST("/managed-repos/:id/compliance/remote-check", h.TriggerRepoRemoteProtectionCheck)
 	admin.POST("/managed-repos/:id/compliance/exemptions", h.CreateRepoComplianceExemption)
+	admin.POST("/managed-repos/:id/compliance/exemptions/:exemption_id/renew", h.RenewRepoComplianceExemption)
 	admin.DELETE("/managed-repos/:id/compliance/exemptions/:exemption_id", h.DeleteRepoComplianceExemption)
 	admin.POST("/managed-repos/compliance/batch-remediate/plan", h.BatchPlanComplianceRemediation)
 	admin.POST("/managed-repos/compliance/batch-remediate/apply", h.BatchApplyComplianceRemediation)
