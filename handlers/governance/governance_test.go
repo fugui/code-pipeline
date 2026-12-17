@@ -166,4 +166,26 @@ func TestGovernanceNotificationsQuadrantsAndHousekeepingHTTP(t *testing.T) {
 	if wClaimExport.Code != http.StatusOK || !strings.Contains(wClaimExport.Body.String(), "feat/old-unmerged") {
 		t.Fatalf("unexpected claim export resp: %d %s", wClaimExport.Code, wClaimExport.Body.String())
 	}
+
+	// 5. R6 治理看板：leaderboard / trends / progress / weekly-report
+	wLB := testutil.PerformJSONRequest(r, http.MethodGet, "/api/managed-repos/governance/leaderboard?group_by=department", tok1, nil)
+	if wLB.Code != http.StatusOK || !strings.Contains(wLB.Body.String(), "未归属部门") {
+		t.Fatalf("unexpected leaderboard resp: %d %s", wLB.Code, wLB.Body.String())
+	}
+	wTrends := testutil.PerformJSONRequest(r, http.MethodGet, "/api/managed-repos/governance/trends?scope_type=global&days=30", tok1, nil)
+	if wTrends.Code != http.StatusOK || !strings.Contains(wTrends.Body.String(), `"points"`) {
+		t.Fatalf("unexpected trends resp: %d %s", wTrends.Code, wTrends.Body.String())
+	}
+	wProg := testutil.PerformJSONRequest(r, http.MethodGet, "/api/managed-repos/governance/progress", tok1, nil)
+	if wProg.Code != http.StatusOK || !strings.Contains(wProg.Body.String(), `"total_active_repos"`) {
+		t.Fatalf("unexpected progress resp: %d %s", wProg.Code, wProg.Body.String())
+	}
+	wWeeklyMD := testutil.PerformJSONRequest(r, http.MethodGet, "/api/managed-repos/governance/weekly-report?format=markdown", tok1, nil)
+	if wWeeklyMD.Code != http.StatusOK || !strings.Contains(wWeeklyMD.Body.String(), "代码仓治理专项周报") {
+		t.Fatalf("unexpected weekly markdown resp: %d %s", wWeeklyMD.Code, wWeeklyMD.Body.String())
+	}
+	wWeeklyCSV := testutil.PerformJSONRequest(r, http.MethodGet, "/api/managed-repos/governance/weekly-report?format=csv", tok1, nil)
+	if wWeeklyCSV.Code != http.StatusOK || !strings.Contains(wWeeklyCSV.Header().Get("Content-Type"), "text/csv") {
+		t.Fatalf("unexpected weekly csv resp: %d ct=%s", wWeeklyCSV.Code, wWeeklyCSV.Header().Get("Content-Type"))
+	}
 }

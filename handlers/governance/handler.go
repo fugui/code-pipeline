@@ -28,6 +28,12 @@ func (h *Handler) RegisterRoutes(_, authed, admin *gin.RouterGroup) {
 	authed.GET("/managed-repos/governance/quadrants", h.GetQuadrants)
 	authed.GET("/managed-repos/governance/quadrants/export", h.ExportQuadrants)
 
+	// R6 治理看板：部门/组排行榜、趋势、进度与周报自动化
+	authed.GET("/managed-repos/governance/leaderboard", h.GetLeaderboard)
+	authed.GET("/managed-repos/governance/trends", h.GetTrends)
+	authed.GET("/managed-repos/governance/progress", h.GetProgress)
+	authed.GET("/managed-repos/governance/weekly-report", h.GetWeeklyReport)
+
 	// R3 跨仓批量分支清理编排（管理员专属）
 	admin.POST("/managed-repos/governance/branch-cleanup/dry-run", h.DryRunBranchCleanup)
 	admin.POST("/managed-repos/governance/branch-cleanup/jobs", h.CreateBranchCleanupJob)

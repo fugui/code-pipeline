@@ -11,7 +11,7 @@
 - [x] **M2**：站内通知基础设施 + 可插拔 Webhook + R1 四象限评估服务 + R5 豁免到期提醒与续期 + 每日快照采集
 - [x] **M3**：R2 归档审批流 + 可逆恢复 + 封堵绕过入口 + R7 工具/验证仓建仓豁免
 - [x] **M4**：R3 跨仓批量分支清理编排（Dry-Run / Worker 池 / 恢复）+ R4 未合并分支认领与超期分级升级
-- [ ] **M5**：R6 治理看板后端聚合（排行榜、周环比、趋势、进度、周报导出）
+- [x] **M5**：R6 治理看板后端聚合（排行榜、周环比、趋势、进度、周报导出）
 - [ ] **M6**：全链路前端页面与交互闭环（通知中心、治理中心、审批/大盘/分支健康/合规升级）+ 终验交付
 
 > 门禁要求：每个 Milestone 均须通过 `TEST_DB_DSN='host=/var/run/postgresql user=ubuntu dbname=postgres sslmode=disable' make test && make lint && make build`，随后 `make clean-bin`、提交并推送。
@@ -50,8 +50,8 @@
 - [x] M4.3 挂载至 `handlers/governance/` 与 `main.go` 停机钩子；完成 M4 单测与全量门禁
 
 ## M5：R6 治理看板与周报后端
-- [ ] M5.1 实现 `DashboardService`（部门/组排行榜、周环比计算、90 天趋势、治理进度、Markdown/CSV 周报导出，严格复用 R1 + 合规 SSOT）
-- [ ] M5.2 注册看板路由并完成 M5 隔离库单测与全量门禁
+- [x] M5.1 实现 `DashboardService`（部门/组排行榜、周环比计算、90 天趋势、治理进度、Markdown/CSV 周报导出，严格复用 R1 + 合规 SSOT）
+- [x] M5.2 注册看板路由并完成 M5 隔离库单测与全量门禁
 
 ## M6：前端全链路与终验交付
 - [ ] M6.1 扩展 `types.ts`、`api/governance.ts`、`api/approvals.ts`、`api/compliance.ts`、`api/managedRepos.ts`
