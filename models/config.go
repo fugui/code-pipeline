@@ -264,6 +264,26 @@ type ComplianceConfig struct {
 	ScheduleTime          string `yaml:"schedule_time"`
 }
 
+// GovernanceConfig 配置代码仓治理专项的灰度开关、豁免标签、分支清理白名单与生命周期阈值。
+type GovernanceConfig struct {
+	RemoteArchiveEnabled           bool     `yaml:"remote_archive_enabled"`
+	ExemptRepoTags                 []string `yaml:"exempt_repo_tags"`
+	BranchCleanupWhitelist         []string `yaml:"branch_cleanup_whitelist"`
+	BranchCleanupConcurrency       int      `yaml:"branch_cleanup_concurrency"`
+	UnmergedCandidateDays          int      `yaml:"unmerged_candidate_days"`
+	OverdueEscalationCooldownHours int      `yaml:"overdue_escalation_cooldown_hours"`
+	ExemptionRemindDays            []int    `yaml:"exemption_remind_days"`
+	DailySnapshotRetentionDays     int      `yaml:"daily_snapshot_retention_days"`
+}
+
+// NotificationConfig 配置站内通知的可插拔外部 Webhook 推送通道。
+type NotificationConfig struct {
+	WebhookEnabled bool              `yaml:"webhook_enabled"`
+	WebhookURL     string            `yaml:"webhook_url"`
+	WebhookTimeout time.Duration     `yaml:"webhook_timeout"`
+	WebhookHeaders map[string]string `yaml:"webhook_headers"`
+}
+
 type StarSmartSheetConfig struct {
 	QueryURL      string `yaml:"query_url"`       // Star smartSheet 查询 API (含 {PAGE_SIZE}/{PAGE_NUMBER} 占位符)
 	ApplicationID string `yaml:"application_id"`  // Star smartSheet 应用 ID
@@ -281,6 +301,8 @@ type Config struct {
 	StarSmartSheet StarSmartSheetConfig `yaml:"star_smart_sheet"`
 	BenchSync      BenchSyncConfig      `yaml:"bench_sync"`
 	Compliance     ComplianceConfig     `yaml:"compliance"`
+	Governance     GovernanceConfig     `yaml:"governance"`
+	Notification   NotificationConfig   `yaml:"notification"`
 	CodeHubOAuth   CodeHubOAuthConfig   `yaml:"codehub_oauth"`
 }
 
@@ -570,6 +592,30 @@ func applyDefaults() {
 	}
 	if AppConfig.Compliance.ScheduleTime == "" {
 		AppConfig.Compliance.ScheduleTime = "02:00"
+	}
+	if len(AppConfig.Governance.ExemptRepoTags) == 0 {
+		AppConfig.Governance.ExemptRepoTags = []string{"tool", "verify", "validation", "demo", "sandbox", "工具仓", "验证仓"}
+	}
+	if len(AppConfig.Governance.BranchCleanupWhitelist) == 0 {
+		AppConfig.Governance.BranchCleanupWhitelist = []string{"master", "main", "develop", "release/*", "hotfix/*"}
+	}
+	if AppConfig.Governance.BranchCleanupConcurrency <= 0 {
+		AppConfig.Governance.BranchCleanupConcurrency = 5
+	}
+	if AppConfig.Governance.UnmergedCandidateDays <= 0 {
+		AppConfig.Governance.UnmergedCandidateDays = 365
+	}
+	if AppConfig.Governance.OverdueEscalationCooldownHours <= 0 {
+		AppConfig.Governance.OverdueEscalationCooldownHours = 72
+	}
+	if len(AppConfig.Governance.ExemptionRemindDays) == 0 {
+		AppConfig.Governance.ExemptionRemindDays = []int{7, 3}
+	}
+	if AppConfig.Governance.DailySnapshotRetentionDays <= 0 {
+		AppConfig.Governance.DailySnapshotRetentionDays = 180
+	}
+	if AppConfig.Notification.WebhookTimeout <= 0 {
+		AppConfig.Notification.WebhookTimeout = 5 * time.Second
 	}
 	if AppConfig.CodeHubOAuth.RefreshBefore <= 0 {
 		AppConfig.CodeHubOAuth.RefreshBefore = DefaultCodeHubOAuthRefreshBefore

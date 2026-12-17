@@ -474,3 +474,29 @@ func (c *HTTPClient) DeleteRemoteVerifyService(ctx context.Context, projectID st
 	}, []int{http.StatusOK, http.StatusNoContent}, "DeleteRemoteVerifyService")
 	return err
 }
+
+// ArchiveRemoteRepo 调用 POST /projects/{id}/archive 将远端代码仓设为只读归档态
+func (c *HTTPClient) ArchiveRemoteRepo(ctx context.Context, projectID string) error {
+	baseURL, err := c.baseURL()
+	if err != nil {
+		return err
+	}
+	apiURL := fmt.Sprintf("%s/projects/%s/archive", baseURL, strings.TrimSpace(projectID))
+	_, err = c.sendRequest(ctx, http.MethodPost, apiURL, nil, utils.HTTPOptions{
+		Headers: c.buildHeaders(true, nil),
+	}, []int{http.StatusOK, http.StatusCreated, http.StatusNoContent}, "ArchiveRemoteRepo")
+	return err
+}
+
+// UnarchiveRemoteRepo 调用 POST /projects/{id}/unarchive 恢复远端归档代码仓
+func (c *HTTPClient) UnarchiveRemoteRepo(ctx context.Context, projectID string) error {
+	baseURL, err := c.baseURL()
+	if err != nil {
+		return err
+	}
+	apiURL := fmt.Sprintf("%s/projects/%s/unarchive", baseURL, strings.TrimSpace(projectID))
+	_, err = c.sendRequest(ctx, http.MethodPost, apiURL, nil, utils.HTTPOptions{
+		Headers: c.buildHeaders(true, nil),
+	}, []int{http.StatusOK, http.StatusCreated, http.StatusNoContent}, "UnarchiveRemoteRepo")
+	return err
+}

@@ -1677,3 +1677,44 @@ func TestHTTPClient_ExecBudgetExcludesRateLimitWait(t *testing.T) {
 		t.Fatalf("expected exec budget exhausted after timeout")
 	}
 }
+
+func TestBranchAuthorEmailAndRepoArchiveUnarchive(t *testing.T) {
+	t.Parallel()
+
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.Method+" "+r.URL.Path)
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/projects/101/repository/branches":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`[{"name":"feat/mail","merged":false,"protected":false,"commit":{"id":"1234567","committed_date":"2026-12-01T10:00:00Z","author_name":"Alice","author_email":"alice@example.com"}}]`))
+		case r.Method == http.MethodPost && r.URL.Path == "/projects/101/archive":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"archived":true}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/projects/101/unarchive":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"archived":false}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	client := NewHTTPClient(models.CodeHubConfig{BaseURL: server.URL}, server.Client())
+	branches, err := client.GetRemoteBranchesDetail(context.Background(), "101", 10)
+	if err != nil {
+		t.Fatalf("GetRemoteBranchesDetail failed: %v", err)
+	}
+	if len(branches) != 1 || branches[0].LastAuthorEmail != "alice@example.com" {
+		t.Fatalf("expected LastAuthorEmail='alice@example.com', got %+v", branches)
+	}
+	if err := client.ArchiveRemoteRepo(context.Background(), "101"); err != nil {
+		t.Fatalf("ArchiveRemoteRepo failed: %v", err)
+	}
+	if err := client.UnarchiveRemoteRepo(context.Background(), "101"); err != nil {
+		t.Fatalf("UnarchiveRemoteRepo failed: %v", err)
+	}
+	if len(paths) != 3 {
+		t.Fatalf("expected 3 HTTP calls, got %+v", paths)
+	}
+}

@@ -107,12 +107,13 @@ func (b *RemoteProtectedBranch) PushAllowedSummary() string {
 
 // RemoteBranchDetail 用于分支大盘审计的分支详情
 type RemoteBranchDetail struct {
-	Name           string    `json:"name"`
-	LastCommitHash string    `json:"last_commit_hash"`
-	LastCommitTime time.Time `json:"last_commit_time"`
-	LastAuthor     string    `json:"last_author"`
-	IsMerged       bool      `json:"is_merged"`
-	IsProtected    bool      `json:"is_protected"`
+	Name            string    `json:"name"`
+	LastCommitHash  string    `json:"last_commit_hash"`
+	LastCommitTime  time.Time `json:"last_commit_time"`
+	LastAuthor      string    `json:"last_author"`
+	LastAuthorEmail string    `json:"last_author_email"`
+	IsMerged        bool      `json:"is_merged"`
+	IsProtected     bool      `json:"is_protected"`
 }
 
 // CreateRemoteBranch 在远程 Git 平台创建分支
@@ -288,6 +289,7 @@ func (c *HTTPClient) GetRemoteBranchesDetail(ctx context.Context, projectID stri
 				ID            string    `json:"id"`
 				CommittedDate time.Time `json:"committed_date"`
 				AuthorName    string    `json:"author_name"`
+				AuthorEmail   string    `json:"author_email"`
 			} `json:"commit"`
 		}
 
@@ -310,12 +312,13 @@ func (c *HTTPClient) GetRemoteBranchesDetail(ctx context.Context, projectID stri
 
 		for _, item := range pageItems {
 			allBranches = append(allBranches, RemoteBranchDetail{
-				Name:           item.Name,
-				LastCommitHash: item.Commit.ID,
-				LastCommitTime: item.Commit.CommittedDate,
-				LastAuthor:     item.Commit.AuthorName,
-				IsMerged:       item.Merged,
-				IsProtected:    item.Protected,
+				Name:            item.Name,
+				LastCommitHash:  item.Commit.ID,
+				LastCommitTime:  item.Commit.CommittedDate,
+				LastAuthor:      item.Commit.AuthorName,
+				LastAuthorEmail: strings.TrimSpace(item.Commit.AuthorEmail),
+				IsMerged:        item.Merged,
+				IsProtected:     item.Protected,
 			})
 		}
 

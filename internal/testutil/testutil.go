@@ -31,6 +31,11 @@ func PipelineModels() []interface{} {
 		&models.MergeGateLog{},
 		&models.ApprovalReviewer{},
 		&models.UserOAuthToken{},
+		&models.GovernanceDailySnapshot{},
+		&models.Notification{},
+		&models.BranchCleanupJob{},
+		&models.BranchCleanupItem{},
+		&models.BranchClaim{},
 		&models.SysAuditLog{},
 	}
 }

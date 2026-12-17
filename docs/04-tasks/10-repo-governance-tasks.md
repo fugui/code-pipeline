@@ -7,7 +7,7 @@
 ## Milestone 总览
 
 - [x] **M0**：SDD 全套规范文档、R1/R6 SQL 脚本、R7 服务账号与权限矩阵文档
-- [ ] **M1**：R0 巡检调度加固（分布式锁 + `PostCycleHook` + `is_hidden` 过滤 + `last_author_email`）、5 张 `pipeline_` 模型与仓储底座
+- [x] **M1**：R0 巡检调度加固（分布式锁 + `PostCycleHook` + `is_hidden` 过滤 + `last_author_email`）、5 张 `pipeline_` 模型与仓储底座
 - [ ] **M2**：站内通知基础设施 + 可插拔 Webhook + R1 四象限评估服务 + R5 豁免到期提醒与续期 + 每日快照采集
 - [ ] **M3**：R2 归档审批流 + 可逆恢复 + 封堵绕过入口 + R7 工具/验证仓建仓豁免
 - [ ] **M4**：R3 跨仓批量分支清理编排（Dry-Run / Worker 池 / 恢复）+ R4 未合并分支认领与超期分级升级
@@ -25,11 +25,11 @@
 - [x] M0.4 更新 `docs/README.md` 索引并提交推送
 
 ## M1：R0 加固与模型/仓储底座
-- [ ] M1.1 扩展 `models/config.go` 与 `config.yaml.example`（`GovernanceConfig`、`NotificationConfig` 与 R0 注释）
-- [ ] M1.2 扩展 `models/managed_repo.go`、`models/approval.go`，新增 `models/governance.go`（5 张 `pipeline_` 模型）并注册到 `database/db.go` `OwnModels()`
-- [ ] M1.3 `codehub` 客户端补采 `author_email`，新增 `ArchiveRemoteRepo` / `UnarchiveRemoteRepo` 并同步补齐所有 mock
-- [ ] M1.4 `branch_audit.go` 过滤 `is_hidden=false` 并落库 `last_author_email`；`scheduler.go` 支持 `CycleLocker` 与 `PostCycleHook`
-- [ ] M1.5 新增 `repositories/governance_repo.go` 并接入 `Store`；完成 M1 隔离库单测与全量门禁
+- [x] M1.1 扩展 `models/config.go` 与 `config.yaml.example`（`GovernanceConfig`、`NotificationConfig` 与 R0 注释）
+- [x] M1.2 扩展 `models/managed_repo.go`、`models/approval.go`，新增 `models/governance.go`（5 张 `pipeline_` 模型）并注册到 `database/db.go` `OwnModels()`
+- [x] M1.3 `codehub` 客户端补采 `author_email`，新增 `ArchiveRemoteRepo` / `UnarchiveRemoteRepo` 并同步补齐所有 mock
+- [x] M1.4 `branch_audit.go` 过滤 `is_hidden=false` 并落库 `last_author_email`；`scheduler.go` 支持 `CycleLocker` 与 `PostCycleHook`
+- [x] M1.5 新增 `repositories/governance_repo.go` 并接入 `Store`；完成 M1 隔离库单测与全量门禁
 
 ## M2：站内通知 + R1 四象限 + R5 豁免提醒与续期
 - [ ] M2.1 实现 `NotificationService`（幂等落库 + 可插拔 Webhook + 查询/标已读）

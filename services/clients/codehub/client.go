@@ -266,6 +266,8 @@ func parseCodeHubError(err error) error {
 type Client interface {
 	GetMrListFromGitRemote(ctx context.Context, projectID, repoName string, contextHeaders map[string]string) ([]GitMr, error)
 	CreateRemoteRepo(ctx context.Context, name, groupPath string, groupID uint, tags, description string) (uint, string, string, error)
+	ArchiveRemoteRepo(ctx context.Context, projectID string) error
+	UnarchiveRemoteRepo(ctx context.Context, projectID string) error
 	GetRemoteRepoDetail(ctx context.Context, projectID string) (*RemoteRepoDetail, error)
 	UpdateRemoteRepoSecurity(ctx context.Context, projectID string, payload RepoSecurityUpdatePayload) error
 	GetRemoteMrSetting(ctx context.Context, projectID string) (*RemoteMrSetting, error)

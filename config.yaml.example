@@ -193,8 +193,30 @@ bench_sync:
 compliance:
   audit_concurrency: 10                                                # 全量合规巡检并发 Worker 数上限
   snapshot_retention_days: 90                                          # 合规报告按日历史快照保留天数
+  # 治理总开关：开启后每日定时串联执行「全量分支活跃度审计 → 全量合规巡检 → 每日治理快照与提醒 → 超期快照清理」。
+  # 注意：按 2,598 仓约 1.85 万次 API 调用 + rate_limit_per_hour=4800（80次/分）估算，单轮耗时约 4-5 小时，
+  # 生产建议配合分布式锁（仅单副本运行）并将 schedule_time 设为 "00:30"~"02:00" 错峰执行，勿随意关闭。
   scheduler_enabled: false                                             # 是否启用每日定时分支与合规巡检调度器
   schedule_time: "02:00"                                               # 每日定时巡检触发时间 (HH:MM)
+
+# ── 代码仓治理专项配置（R1-R7）──
+governance:
+  remote_archive_enabled: false                                        # 灰度开关：R2 归档审批通过/恢复时是否联动调用 CodeHub archive/unarchive API（默认 false 仅做平台软归档与 Bench 同步）
+  exempt_repo_tags: ["tool", "verify", "validation", "demo", "sandbox", "工具仓", "验证仓"] # R1 四象限豁免打标与 R7 工具/验证仓建仓豁免共用的标准标签集
+  branch_cleanup_whitelist: ["master", "main", "develop", "release/*", "hotfix/*"]        # R3 跨仓批量清理强制保护白名单（含仓库 default_branch 与 is_protected=true）
+  branch_cleanup_concurrency: 5                                        # R3 跨仓批量分支清理 Worker 并发上限（受 codehub 双层限流器调控）
+  unmerged_candidate_days: 365                                         # R4 未认领且停滞超过该天数的未合并分支自动进入删除候选台账
+  overdue_escalation_cooldown_hours: 72                                # R4 认领超期升级通知最小冷却小时数（防重复骚扰）
+  exemption_remind_days: [7, 3]                                        # R5 豁免到期主动提醒档期（提前天数）
+  daily_snapshot_retention_days: 180                                   # R6 每日治理汇总快照保留天数
+
+# ── 站内通知与外部推送预留配置 ──
+notification:
+  webhook_enabled: false                                               # 是否开启站内通知同步推送至外部 Webhook（如企业 IM 机器人网关）
+  webhook_url: ""                                                      # 外部通知 Webhook 地址（webhook_enabled=true 时生效）
+  webhook_timeout: 5s                                                  # 外部 Webhook 单次 HTTP 请求超时时间
+  # webhook_headers:                                                   # 可选：推送请求附加自定义 Header
+  #   Authorization: "Bearer YOUR_WEBHOOK_TOKEN"
 
 # ── CodeHub OAuth 用户身份授权（授权码模式；灰度开关，默认关闭走服务 token）──
 # 启用前需在 CodeHub「个人设置 → 应用」注册应用（勾选 api 读写权限，有效期 90 天），

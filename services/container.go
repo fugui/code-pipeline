@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"log"
 	"net/http"
 	"time"
 
@@ -153,6 +154,9 @@ func NewContainer(db *gorm.DB, cfg *models.Config, opts *ContainerOptions) *Cont
 	complianceSvc := compliancesvc.NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
 	complianceScheduler := compliancesvc.NewComplianceScheduler(store.Compliance, store.ManagedRepos, complianceSvc, branchAuditor, cfg)
 	complianceScheduler.SetRateLimiter(codehubLimiter)
+	if db != nil {
+		complianceScheduler.SetCycleLocker(newAdvisoryCycleLocker(db, 74202612))
+	}
 	remediationSvc := compliancesvc.NewRemediationService(complianceSvc, store.Compliance, store.ManagedRepos, chClient, store.CodeRepos, store.Pipelines, store.Committers, cfg)
 
 	// OAuth 用户身份管理器：仅配置启用且 DB 就绪时创建；nil 时不注入以避免 typed-nil 接口陷阱
@@ -211,5 +215,43 @@ func NewContainer(db *gorm.DB, cfg *models.Config, opts *ContainerOptions) *Cont
 		Committers:            reposvc.NewCommitterService(store.Committers, store.Users, store.ManagedRepos, sClient, bClient, committerCache),
 		MergeGate:             reposvc.NewMergeGateService(mergeGateEngine, store.Committers),
 		OAuthTokenManager:     oauthMgr,
+	}
+}
+
+func newAdvisoryCycleLocker(db *gorm.DB, lockID int64) func(context.Context) (func(), bool, error) {
+	return func(ctx context.Context) (func(), bool, error) {
+		sqlDB, err := db.DB()
+		if err != nil {
+			return nil, false, err
+		}
+		conn, err := sqlDB.Conn(ctx)
+		if err != nil {
+			return nil, false, err
+		}
+		var acquired bool
+		if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", lockID).Scan(&acquired); err != nil {
+			if closeErr := conn.Close(); closeErr != nil {
+				log.Printf("[ComplianceScheduler] close lock conn failed: %v", closeErr)
+			}
+			return nil, false, err
+		}
+		if !acquired {
+			if closeErr := conn.Close(); closeErr != nil {
+				log.Printf("[ComplianceScheduler] close lock conn failed: %v", closeErr)
+			}
+			return nil, false, nil
+		}
+		release := func() {
+			unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			var unlocked bool
+			if err := conn.QueryRowContext(unlockCtx, "SELECT pg_advisory_unlock($1)", lockID).Scan(&unlocked); err != nil {
+				log.Printf("[ComplianceScheduler] release advisory lock %d failed: %v", lockID, err)
+			}
+			if closeErr := conn.Close(); closeErr != nil {
+				log.Printf("[ComplianceScheduler] close unlocked conn failed: %v", closeErr)
+			}
+		}
+		return release, true, nil
 	}
 }

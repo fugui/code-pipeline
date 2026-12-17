@@ -1272,3 +1272,48 @@ func TestComplianceScheduler_AuthDeniedWarningContinuesWhenHealthyReposExist(t *
 		t.Fatalf("expected all %d repos audited, got completed=%d success=%d", repoCount, done.CompletedRepos, done.SuccessCount)
 	}
 }
+
+func TestComplianceScheduler_CycleLockerAndPostCycleHook(t *testing.T) {
+	db := testutil.SetupIsolatedTestDB(t, "comp_sched_lock_hook")
+	store := repositories.NewStore(db)
+	cfg := &models.Config{}
+	compSvc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, nil, store.CodeRepos, store.Pipelines, store.Committers, cfg)
+
+	auditor := &spyBranchAuditor{}
+	sched := NewComplianceScheduler(store.Compliance, store.ManagedRepos, compSvc, auditor, cfg)
+
+	var hookCalls int32
+	var lockReleased int32
+	sched.SetPostCycleHook(func(context.Context) {
+		atomic.AddInt32(&hookCalls, 1)
+	})
+
+	// 1. 锁未获取到时必须跳过整轮周期（不触发 branchAuditor、不创建 job、不触发 postCycleHook）
+	sched.SetCycleLocker(func(context.Context) (func(), bool, error) {
+		return nil, false, nil
+	})
+	sched.RunScheduledCycle(context.Background())
+
+	if len(auditor.events) != 0 {
+		t.Fatalf("expected 0 branch_audit events when lock not acquired, got %v", auditor.events)
+	}
+	if atomic.LoadInt32(&hookCalls) != 0 {
+		t.Fatalf("expected 0 postCycleHook calls when lock not acquired")
+	}
+
+	// 2. 获取到锁后执行完整周期并释放锁且触发 postCycleHook
+	sched.SetCycleLocker(func(context.Context) (func(), bool, error) {
+		return func() { atomic.AddInt32(&lockReleased, 1) }, true, nil
+	})
+	sched.RunScheduledCycle(context.Background())
+
+	if len(auditor.events) != 1 {
+		t.Fatalf("expected 1 branch_audit event when lock acquired, got %v", auditor.events)
+	}
+	if atomic.LoadInt32(&hookCalls) != 1 {
+		t.Fatalf("expected 1 postCycleHook call, got %d", hookCalls)
+	}
+	if atomic.LoadInt32(&lockReleased) != 1 {
+		t.Fatalf("expected cycle lock released once, got %d", lockReleased)
+	}
+}

@@ -20,7 +20,7 @@ type ApprovalArchBindingItem struct {
 // ManagedRepoApproval 被管代码仓与保护分支审批单
 type ManagedRepoApproval struct {
 	ID                  uint               `gorm:"primaryKey" json:"id"`
-	Type                string             `gorm:"size:30;not null" json:"type"` // "repo_create" | "protected_branch" | "arch_bind" | "batch_branch"
+	Type                string             `gorm:"size:30;not null" json:"type"` // "repo_create" | "protected_branch" | "arch_bind" | "archive" | "batch_branch"
 	ApplicantID         uint               `gorm:"not null" json:"applicant_id"`
 	Applicant           User               `gorm:"foreignKey:ApplicantID" json:"applicant"`
 	ManagedGroupID      uint               `json:"managed_group_id"`
@@ -43,9 +43,11 @@ type ManagedRepoApproval struct {
 	Description         string             `gorm:"type:text" json:"description"`
 	DefaultBranch       string             `gorm:"size:50;default:'master'" json:"default_branch"`
 	SyncToBench         bool               `gorm:"default:true" json:"sync_to_bench"`
-	ArchBindMode        string             `gorm:"size:20;default:''" json:"arch_bind_mode"` // "existing"
+	ArchBindMode        string             `gorm:"size:20;default:''" json:"arch_bind_mode"` // "existing" | "exempt"
 	ArchBindings        datatypes.JSON     `json:"arch_bindings,omitempty"`
-	ArchCreateSpec      datatypes.JSON     `json:"arch_create_spec,omitempty"` // 历史兼容列（已下线同步新建）
+	ArchCreateSpec      datatypes.JSON     `gorm:"column:arch_create_spec" json:"arch_create_spec,omitempty"` // 历史兼容列（已下线同步新建）
+	ExemptReason        string             `gorm:"type:text;default:''" json:"exempt_reason,omitempty"`       // 工具/验证仓建仓豁免理由
+	ArchiveEvidence     datatypes.JSON     `json:"archive_evidence,omitempty"`                                // 归档审批自动采集的四象限证据与 Owner 确认记录
 	BenchRepoID         *uint              `json:"bench_repo_id,omitempty"`
 	BoundArchElementIDs datatypes.JSON     `json:"bound_arch_element_ids,omitempty"`
 	ProvisionStatus     string             `gorm:"size:20;default:''" json:"provision_status"` // "" | "running" | "completed" | "partial_failed"
@@ -71,7 +73,7 @@ type ApprovalReviewer struct {
 	ID           uint      `gorm:"primaryKey" json:"id"`
 	UserID       uint      `gorm:"not null;uniqueIndex:idx_reviewer_scope" json:"user_id"`
 	User         *User     `gorm:"foreignKey:UserID" json:"user,omitempty"`
-	ApprovalType string    `gorm:"size:30;not null;default:'all';uniqueIndex:idx_reviewer_scope" json:"approval_type"` // "all" | "repo_create" | "protected_branch" | "arch_bind"
+	ApprovalType string    `gorm:"size:30;not null;default:'all';uniqueIndex:idx_reviewer_scope" json:"approval_type"` // "all" | "repo_create" | "protected_branch" | "arch_bind" | "archive"
 	ScopeType    string    `gorm:"size:30;not null;default:'global';uniqueIndex:idx_reviewer_scope" json:"scope_type"` // "global" | "product" | "subsystem" | "managed_group"
 	ScopeID      uint      `gorm:"not null;default:0;uniqueIndex:idx_reviewer_scope" json:"scope_id"`
 	ScopeName    string    `gorm:"-" json:"scope_name,omitempty"`

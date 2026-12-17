@@ -89,6 +89,7 @@ type ManagedBranchMonitor struct {
 	LastCommitHash      string    `gorm:"size:60" json:"last_commit_hash"`
 	LastCommitTime      time.Time `gorm:"index" json:"last_commit_time"`
 	LastAuthor          string    `gorm:"size:100" json:"last_author"`
+	LastAuthorEmail     string    `gorm:"size:180;default:''" json:"last_author_email"`
 	IsMerged            bool      `gorm:"index" json:"is_merged"`
 	IsProtected         bool      `gorm:"index" json:"is_protected"`
 	Status              string    `gorm:"size:20;index:idx_mbm_repo_status" json:"status"` // "active" | "merged_stale" | "unmerged_stale"

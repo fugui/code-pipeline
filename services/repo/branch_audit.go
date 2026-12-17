@@ -43,7 +43,7 @@ func (a *GormBranchAuditor) AuditAllReposBranches(ctx context.Context) {
 	ctx = utils.WithRateLimitPriority(ctx, utils.RateLimitPriorityBackground)
 	log.Println("[BranchAudit] Triggering stale branch audit for all managed repositories...")
 	var repos []models.ManagedRepository
-	if err := a.db.Where("is_active = ? AND is_archived = ?", true, false).Find(&repos).Error; err != nil {
+	if err := a.db.Where("is_active = ? AND is_archived = ? AND is_hidden = ?", true, false, false).Find(&repos).Error; err != nil {
 		log.Printf("[BranchAudit] Failed to query managed repositories: %v", err)
 		return
 	}
@@ -128,13 +128,14 @@ func (a *GormBranchAuditor) AuditSingleRepoBranches(ctx context.Context, repoID 
 
 		if monitor, ok := localMap[br.Name]; ok {
 			if err := a.db.Model(monitor).Updates(map[string]interface{}{
-				"last_commit_hash": br.LastCommitHash,
-				"last_commit_time": br.LastCommitTime,
-				"last_author":      br.LastAuthor,
-				"is_merged":        br.IsMerged,
-				"is_protected":     br.IsProtected,
-				"status":           status,
-				"updated_at":       now,
+				"last_commit_hash":  br.LastCommitHash,
+				"last_commit_time":  br.LastCommitTime,
+				"last_author":       br.LastAuthor,
+				"last_author_email": br.LastAuthorEmail,
+				"is_merged":         br.IsMerged,
+				"is_protected":      br.IsProtected,
+				"status":            status,
+				"updated_at":        now,
 			}).Error; err != nil {
 				log.Printf("[BranchAudit] Failed to update branch monitor %s: %v", br.Name, err)
 			}
@@ -145,6 +146,7 @@ func (a *GormBranchAuditor) AuditSingleRepoBranches(ctx context.Context, repoID 
 				LastCommitHash:      br.LastCommitHash,
 				LastCommitTime:      br.LastCommitTime,
 				LastAuthor:          br.LastAuthor,
+				LastAuthorEmail:     br.LastAuthorEmail,
 				IsMerged:            br.IsMerged,
 				IsProtected:         br.IsProtected,
 				Status:              status,

@@ -64,6 +64,8 @@ type ComplianceScheduler struct {
 	started       bool
 	wg            sync.WaitGroup
 	driftHandler  func(context.Context, ComplianceDriftAlert)
+	cycleLocker   func(context.Context) (func(), bool, error)
+	postCycleHook func(context.Context)
 	jobCancels    map[uint]context.CancelFunc
 	cancelReasons map[uint]string
 }
@@ -92,6 +94,20 @@ type ComplianceDriftAlert struct {
 func (s *ComplianceScheduler) SetDriftHandler(fn func(context.Context, ComplianceDriftAlert)) {
 	s.mu.Lock()
 	s.driftHandler = fn
+	s.mu.Unlock()
+}
+
+// SetCycleLocker 注入定时巡检周期的非阻塞分布式锁，避免多副本部署重复执行全量周期。
+func (s *ComplianceScheduler) SetCycleLocker(fn func(context.Context) (release func(), acquired bool, err error)) {
+	s.mu.Lock()
+	s.cycleLocker = fn
+	s.mu.Unlock()
+}
+
+// SetPostCycleHook 注册定时巡检周期完成后的收尾钩子（如每日治理快照采集、豁免提醒与分支超期检查）。
+func (s *ComplianceScheduler) SetPostCycleHook(fn func(context.Context)) {
+	s.mu.Lock()
+	s.postCycleHook = fn
 	s.mu.Unlock()
 }
 
@@ -444,11 +460,32 @@ func (s *ComplianceScheduler) GetAuditJob(ctx context.Context, jobID uint) (*mod
 	return job, nil
 }
 
-// RunScheduledCycle 执行单次定时巡检周期：分支健康审计 -> 全量合规巡检 -> 清理超过保留期的非最新快照
+// RunScheduledCycle 执行单次定时巡检周期：获取分布式锁 -> 分支健康审计 -> 全量合规巡检 -> 每日治理收尾 -> 清理超过保留期的非最新快照
 func (s *ComplianceScheduler) RunScheduledCycle(ctx context.Context) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+
+	s.mu.Lock()
+	locker := s.cycleLocker
+	postHook := s.postCycleHook
+	s.mu.Unlock()
+
+	if locker != nil {
+		release, acquired, lockErr := locker(ctx)
+		if lockErr != nil {
+			log.Printf("[ComplianceScheduler] 获取定时巡检周期分布式锁失败，跳过本轮执行: %v", lockErr)
+			return
+		}
+		if !acquired {
+			log.Println("[ComplianceScheduler] 已有其他副本持有定时巡检周期锁，跳过本轮执行")
+			return
+		}
+		if release != nil {
+			defer release()
+		}
+	}
+
 	cycleCtx := codehub.WithRepoDetailCache(utils.WithRateLimitPriority(ctx, utils.RateLimitPriorityBackground))
 
 	if s.branchAuditor != nil {
@@ -476,6 +513,10 @@ func (s *ComplianceScheduler) RunScheduledCycle(ctx context.Context) {
 
 	if cycleCtx.Err() != nil {
 		return
+	}
+
+	if postHook != nil {
+		postHook(ctx)
 	}
 
 	retentionDays := defaultSnapshotRetention

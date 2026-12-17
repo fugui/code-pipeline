@@ -48,8 +48,8 @@ func TestOwnModels_ExplicitTableNames(t *testing.T) {
 	}
 
 	own := OwnModels()
-	if len(own) != 21 {
-		t.Fatalf("expected 21 own models, got %d", len(own))
+	if len(own) != 26 {
+		t.Fatalf("expected 26 own models, got %d", len(own))
 	}
 
 	expected := map[reflect.Type]string{
@@ -74,6 +74,11 @@ func TestOwnModels_ExplicitTableNames(t *testing.T) {
 		reflect.TypeOf(&models.MergeGateLog{}):               "merge_gate_logs",
 		reflect.TypeOf(&models.ApprovalReviewer{}):           "pipeline_approval_reviewers",
 		reflect.TypeOf(&models.UserOAuthToken{}):             "pipeline_user_oauth_tokens",
+		reflect.TypeOf(&models.GovernanceDailySnapshot{}):    "pipeline_governance_daily_snapshots",
+		reflect.TypeOf(&models.Notification{}):               "pipeline_notifications",
+		reflect.TypeOf(&models.BranchCleanupJob{}):           "pipeline_branch_cleanup_jobs",
+		reflect.TypeOf(&models.BranchCleanupItem{}):          "pipeline_branch_cleanup_items",
+		reflect.TypeOf(&models.BranchClaim{}):                "pipeline_branch_claims",
 	}
 
 	seen := make(map[string]bool, len(expected))
@@ -744,5 +749,47 @@ func TestMigrateDB_Idempotent(t *testing.T) {
 	}
 	if err := MigrateDB(db); err != nil {
 		t.Fatalf("second MigrateDB failed: %v", err)
+	}
+}
+
+func TestLoadConfig_GovernanceAndNotificationDefaults(t *testing.T) {
+	oldCfg := models.AppConfig
+	t.Cleanup(func() { models.AppConfig = oldCfg })
+	models.AppConfig = models.Config{}
+
+	exampleData, err := os.ReadFile("../config.yaml.example")
+	if err != nil {
+		t.Fatalf("failed to read config.yaml.example: %v", err)
+	}
+	tmpPath := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(tmpPath, exampleData, 0600); err != nil {
+		t.Fatalf("failed to write temp config: %v", err)
+	}
+	if err := models.LoadConfig(tmpPath); err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+
+	gov := models.AppConfig.Governance
+	if gov.RemoteArchiveEnabled {
+		t.Fatalf("expected RemoteArchiveEnabled=false by default")
+	}
+	if len(gov.ExemptRepoTags) < 5 {
+		t.Fatalf("expected default ExemptRepoTags, got %+v", gov.ExemptRepoTags)
+	}
+	if len(gov.BranchCleanupWhitelist) < 5 {
+		t.Fatalf("expected default BranchCleanupWhitelist, got %+v", gov.BranchCleanupWhitelist)
+	}
+	if gov.BranchCleanupConcurrency != 5 || gov.UnmergedCandidateDays != 365 ||
+		gov.OverdueEscalationCooldownHours != 72 || gov.DailySnapshotRetentionDays != 180 {
+		t.Fatalf("unexpected governance defaults: %+v", gov)
+	}
+	if len(gov.ExemptionRemindDays) != 2 || gov.ExemptionRemindDays[0] != 7 || gov.ExemptionRemindDays[1] != 3 {
+		t.Fatalf("unexpected ExemptionRemindDays: %+v", gov.ExemptionRemindDays)
+	}
+	if models.AppConfig.Notification.WebhookEnabled {
+		t.Fatalf("expected WebhookEnabled=false by default")
+	}
+	if models.AppConfig.Notification.WebhookTimeout != 5*time.Second {
+		t.Fatalf("expected WebhookTimeout=5s, got %s", models.AppConfig.Notification.WebhookTimeout)
 	}
 }
