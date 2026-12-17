@@ -3,6 +3,7 @@ import type {
   ArchTreeNodeOption,
   ManagedRepoApproval,
 } from '../types.ts';
+import { STANDARD_EXEMPT_TAGS } from './governanceHelpers.ts';
 
 export interface RepoCreateArchFormInput {
   managed_group_id: number;
@@ -14,6 +15,8 @@ export interface RepoCreateArchFormInput {
   machine_types: string[];
   tags: string;
   description: string;
+  arch_bind_mode?: 'existing' | 'exempt';
+  exempt_reason?: string;
   arch_bindings: ApprovalArchBindingItem[];
 }
 
@@ -43,6 +46,8 @@ export interface RepoCreateDraft {
   machine_types: string[];
   tags: string;
   description: string;
+  arch_bind_mode?: 'existing' | 'exempt';
+  exempt_reason?: string;
   arch_bindings: ApprovalArchBindingItem[];
 }
 
@@ -385,6 +390,45 @@ export function buildRepoCreateApprovalPayload(
     return { error: '请选择所属部门' };
   }
 
+  if (input.arch_bind_mode === 'exempt') {
+    const exemptReason = (input.exempt_reason || '').trim();
+    if (!exemptReason) {
+      return { error: '工具/验证仓豁免建仓必须填写豁免理由' };
+    }
+    const tagList = input.tags
+      .split(',')
+      .map((t) => t.trim().toLowerCase())
+      .filter(Boolean);
+    const allowedSet = new Set(STANDARD_EXEMPT_TAGS.map((t) => t.toLowerCase()));
+    const hasExemptTag = tagList.some((t) => allowedSet.has(t));
+    if (!hasExemptTag) {
+      return {
+        error: `工具/验证仓豁免建仓必须包含至少一个标准豁免标签（${STANDARD_EXEMPT_TAGS.join(', ')}）`,
+      };
+    }
+
+    return {
+      payload: {
+        type: 'repo_create',
+        managed_group_id: input.managed_group_id,
+        repo_name: repoName,
+        owner_id: input.owner_id || undefined,
+        department_id: input.department_id,
+        language: input.language,
+        machine_type: input.machine_types.join(', '),
+        tags: input.tags.trim(),
+        description: input.description.trim(),
+        default_branch: input.default_branch || 'master',
+        target_branch: input.default_branch || 'master',
+        sync_to_bench: false,
+        arch_bind_mode: 'exempt',
+        arch_bindings: [],
+        exempt_reason: exemptReason,
+        reason: input.description.trim() || exemptReason,
+      },
+    };
+  }
+
   if (!input.arch_bindings || input.arch_bindings.length === 0) {
     return { error: '请至少选择一个未绑定的架构功能组或功能模块' };
   }
@@ -552,6 +596,8 @@ export function extractRepoCreateDraftFromApproval(
     machine_types: machineTypes.length > 0 ? machineTypes : ['SCH'],
     tags: approval.tags || '',
     description: approval.description || approval.reason || '',
+    arch_bind_mode: approval.arch_bind_mode === 'exempt' ? 'exempt' : 'existing',
+    exempt_reason: approval.exempt_reason || '',
     arch_bindings: archBindings,
   };
 }

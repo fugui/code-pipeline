@@ -511,3 +511,131 @@
   align-items: center;
   gap: 4px;
 }
+
+/* ── 顶层 3-Tab 治理视图切换（R3 / R4） ── */
+.code-branch-health-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  gap: 12px;
+}
+
+.code-branch-health-top-tabs {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 16px;
+  flex-shrink: 0;
+}
+
+.code-branch-health-top-tab-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.code-branch-health-split-body {
+  flex: 1;
+  min-height: 0;
+}
+
+.code-branch-health-panel-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-bottom: 16px;
+}
+
+.code-branch-health-panel-card {
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.code-branch-health-panel-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.code-branch-health-panel-desc {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
+.code-branch-health-header-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.code-branch-health-cleanup-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.code-branch-health-inline-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
+.code-branch-health-days-input {
+  width: 90px;
+}
+
+.code-branch-health-dryrun-box {
+  padding: 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-primary);
+  background: var(--color-bg-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.code-branch-health-dryrun-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.code-branch-health-subtext {
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+.code-branch-health-claim-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.code-branch-health-form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.code-branch-health-form-field label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}

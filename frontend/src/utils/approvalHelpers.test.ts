@@ -378,4 +378,40 @@ describe('approvalHelpers', () => {
     );
     assert.match(crossErr.error || '', /同一个子系统/);
   });
+
+  it('validates and builds exempt repo_create approval payload for tool/validation repos', () => {
+    const baseExempt = {
+      managed_group_id: 3,
+      repo_name: 'bench-tool',
+      default_branch: 'master',
+      owner_id: 12 as const,
+      department_id: 5 as const,
+      language: 'Go',
+      machine_types: ['SCH'],
+      tags: 'tool, internal',
+      description: '内部构建脚本仓',
+      arch_bind_mode: 'exempt' as const,
+      exempt_reason: '非生产架构模块工具仓',
+      arch_bindings: [],
+    };
+
+    const built = buildRepoCreateApprovalPayload(baseExempt, sampleTree);
+    assert.equal(built.error, undefined);
+    assert.ok(built.payload);
+    assert.equal(built.payload.arch_bind_mode, 'exempt');
+    assert.equal(built.payload.sync_to_bench, false);
+    assert.equal(built.payload.exempt_reason, '非生产架构模块工具仓');
+
+    const missingReason = buildRepoCreateApprovalPayload(
+      { ...baseExempt, exempt_reason: '  ' },
+      sampleTree,
+    );
+    assert.match(missingReason.error || '', /豁免理由/);
+
+    const missingTag = buildRepoCreateApprovalPayload(
+      { ...baseExempt, tags: 'business-api' },
+      sampleTree,
+    );
+    assert.match(missingTag.error || '', /标准豁免标签/);
+  });
 });

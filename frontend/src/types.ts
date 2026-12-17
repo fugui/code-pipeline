@@ -255,7 +255,7 @@ export interface ApprovalReviewer {
   id: number
   user_id: number
   user?: User
-  approval_type: 'all' | 'repo_create' | 'protected_branch' | 'arch_bind'
+  approval_type: 'all' | 'repo_create' | 'protected_branch' | 'arch_bind' | 'archive'
   scope_type: 'global' | 'product' | 'subsystem' | 'managed_group'
   scope_id: number
   scope_name?: string
@@ -275,9 +275,27 @@ export interface ApprovalCapabilities {
   review_rules: ApprovalReviewer[]
 }
 
+export interface ArchiveEvidenceSnapshot {
+  repo_id?: number
+  repo_name?: string
+  quadrant?: string
+  quadrant_label?: string
+  activity_tier?: string
+  activity_label?: string
+  ci_connected?: boolean
+  arch_bound?: boolean
+  branch_count?: number
+  stale_unmerged_count?: number
+  stale_merged_count?: number
+  last_commit_time?: string
+  owner_confirm_mode?: 'owner_confirmed' | 'timeout_30d' | string
+  owner_confirm_note?: string
+  [key: string]: unknown
+}
+
 export interface ManagedRepoApproval {
   id: number
-  type: 'repo_create' | 'protected_branch' | 'arch_bind' | 'batch_branch'
+  type: 'repo_create' | 'protected_branch' | 'arch_bind' | 'archive' | 'batch_branch'
   applicant_id: number
   applicant?: User
   managed_group_id?: number
@@ -301,8 +319,10 @@ export interface ManagedRepoApproval {
   description?: string
   default_branch?: string
   sync_to_bench?: boolean
-  arch_bind_mode?: 'existing' | ''
+  arch_bind_mode?: 'existing' | 'exempt' | ''
   arch_bindings?: ApprovalArchBindingItem[]
+  exempt_reason?: string
+  archive_evidence?: ArchiveEvidenceSnapshot | string | null
   bench_repo_id?: number
   bound_arch_element_ids?: number[]
   provision_status?: '' | 'running' | 'completed' | 'partial_failed'
@@ -625,6 +645,7 @@ export interface BranchAuditItem {
   last_commit_time?: string
   last_commit_author?: string
   last_author?: string
+  last_author_email?: string
   last_commit_message?: string
   is_protected?: boolean
   is_merged?: boolean
@@ -774,6 +795,308 @@ export interface BatchRemediationApplyResponse {
   failed_repos: number
   skipped_repos: number
   results: BatchRemediationApplyRepoResult[]
+}
+
+// ==================== 治理专项 R1-R7 扩展类型 ====================
+
+export type NotificationCategory =
+  | 'branch_claim'
+  | 'branch_overdue'
+  | 'exemption_expiring'
+  | 'repo_archive'
+  | string
+
+export interface NotificationItem {
+  id: number
+  recipient_id: number
+  category: NotificationCategory
+  severity: 'info' | 'warning' | 'critical' | string
+  title: string
+  content: string
+  link_path: string
+  resource_type: string
+  resource_id: string
+  dedupe_key?: string
+  is_read: boolean
+  read_at?: string | null
+  webhook_status: string
+  webhook_error?: string
+  created_at: string
+}
+
+export interface NotificationListResponse {
+  items: NotificationItem[]
+  total: number
+  unread_count: number
+  page: number
+  page_size: number
+}
+
+export interface UnreadCountResponse {
+  unread_count: number
+}
+
+export type QuadrantCode =
+  | 'retain'
+  | 'bind_required'
+  | 'archive_candidate'
+  | 'exempt'
+  | 'pending_refresh'
+
+export interface QuadrantRepoItem {
+  repo_id: number
+  repo_name: string
+  managed_group_id: number
+  group_path: string
+  department_id?: number | null
+  department_name: string
+  owner_id: number
+  owner_name: string
+  owner_email?: string
+  branch_count: number
+  stale_unmerged_count: number
+  stale_merged_count: number
+  last_commit_time?: string | null
+  activity_tier: string
+  activity_label: string
+  ci_connected: boolean
+  ci_scheme_count: number
+  arch_bound: boolean
+  arch_module_count: number
+  tags: string
+  quadrant: QuadrantCode
+  quadrant_label: string
+  suggested_action: string
+  matched_exempt_tag?: string
+}
+
+export interface QuadrantSummary {
+  total: number
+  retain: number
+  bind_required: number
+  archive_candidate: number
+  exempt: number
+  pending_refresh: number
+}
+
+export interface QuadrantEvaluationResponse {
+  items: QuadrantRepoItem[]
+  summary: QuadrantSummary
+  generated_at: string
+  data_cutoff_at?: string | null
+}
+
+export interface BranchCleanupFilter {
+  managed_group_ids?: number[]
+  department_ids?: number[]
+  repo_ids?: number[]
+  min_stale_days?: number
+}
+
+export interface BranchCleanupCandidate {
+  managed_repository_id: number
+  repo_name: string
+  group_path: string
+  branch_name: string
+  commit_hash: string
+  last_author: string
+  last_author_email: string
+  last_commit_time: string
+  stale_days: number
+}
+
+export interface BranchCleanupDryRunResult {
+  candidates: BranchCleanupCandidate[]
+  total_repos: number
+  total_branches: number
+  excluded_protected_count: number
+  excluded_whitelist_count: number
+  excluded_recent_count: number
+}
+
+export interface BranchCleanupJob {
+  id: number
+  operator_id: number
+  operator_name: string
+  status: 'pending' | 'running' | 'completed' | 'partial_failed' | 'failed' | 'cancelled' | string
+  filter_snapshot?: BranchCleanupFilter | string | null
+  total_branches: number
+  completed_branches: number
+  success_count: number
+  fail_count: number
+  error_message?: string
+  started_at?: string | null
+  finished_at?: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface BranchCleanupItem {
+  id: number
+  job_id: number
+  managed_repository_id: number
+  repo_name: string
+  branch_name: string
+  commit_hash: string
+  last_author: string
+  last_author_email: string
+  last_commit_time: string
+  status: 'pending' | 'deleted' | 'failed' | 'restored' | 'skipped' | string
+  error_message?: string
+  executed_at?: string | null
+  restored_at?: string | null
+  restored_by?: number | null
+  created_at: string
+  updated_at: string
+}
+
+export interface BranchCleanupJobDetail {
+  job: BranchCleanupJob
+  items: BranchCleanupItem[]
+}
+
+export interface BranchCleanupJobListResponse {
+  items: BranchCleanupJob[]
+  total: number
+  page: number
+  page_size: number
+}
+
+export interface BranchClaimItem {
+  id: number
+  managed_repository_id: number
+  repo_name: string
+  branch_name: string
+  claim_token: string
+  last_commit_hash: string
+  last_commit_time: string
+  last_author: string
+  last_author_email: string
+  notified_user_id?: number | null
+  claimant_id?: number | null
+  claimant?: User
+  status: 'unclaimed' | 'claimed' | 'overdue' | 'cleanup_candidate' | 'resolved' | string
+  expected_action: 'merge' | 'delete' | 'keep' | '' | string
+  expected_deadline?: string | null
+  reason: string
+  escalation_level: number
+  last_notified_at?: string | null
+  claimed_at?: string | null
+  resolved_at?: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface ClaimBranchPayload {
+  claim_id?: number
+  claim_token?: string
+  repo_id?: number
+  branch_name?: string
+  expected_action: 'merge' | 'delete' | 'keep'
+  expected_deadline: string
+  reason: string
+}
+
+export interface BatchNotifyBranchClaimsPayload {
+  items?: Array<{ repo_id: number; branch_name: string }>
+  repo_ids?: number[]
+  min_stale_days?: number
+}
+
+export interface BatchNotifyBranchClaimsResult {
+  notified_count: number
+  created_count: number
+  skipped_count: number
+}
+
+export interface LeaderboardRow {
+  scope_type: 'department' | 'managed_group' | string
+  scope_id: number
+  scope_name: string
+  total_repos: number
+  arch_bound_repos: number
+  arch_bind_rate_pct: number
+  total_branches: number
+  stale_branches: number
+  stale_branch_rate_pct: number
+  compliance_report_count: number
+  compliance_avg_score: number
+  compliance_ab_count: number
+  grade_ab_rate_pct: number
+  arch_bind_rate_delta: number | null
+  stale_rate_delta: number | null
+  compliance_score_delta: number | null
+  grade_ab_rate_delta: number | null
+  baseline_snapshot_date?: string
+}
+
+export interface LeaderboardResult {
+  group_by: 'department' | 'managed_group' | string
+  sort_by: string
+  order: 'asc' | 'desc' | string
+  unassigned_dept_repos: number
+  baseline_date_target: string
+  generated_at: string
+  items: LeaderboardRow[]
+}
+
+export interface TrendPoint {
+  snapshot_date: string
+  total_repos: number
+  archived_repos: number
+  arch_bind_rate_pct: number
+  stale_branch_rate_pct: number
+  compliance_avg_score: number
+  grade_ab_rate_pct: number
+  active_exemptions: number
+}
+
+export interface GovernanceTrendsResult {
+  scope_type: string
+  scope_id: number
+  days: number
+  points: TrendPoint[]
+}
+
+export interface GovernanceProgressResult {
+  total_active_repos: number
+  archived_repos: number
+  archive_candidate_repos: number
+  pending_archive_approvals: number
+  bind_required_repos: number
+  pending_arch_bind_approvals: number
+  exempt_repos: number
+  pending_refresh_repos: number
+  total_remediations_30d: number
+  total_remediations_7d: number
+  active_exemptions: number
+  expiring_exemptions_7d: number
+  total_cleaned_branches: number
+  total_stale_merged: number
+  total_stale_unmerged: number
+  claims_unclaimed: number
+  claims_claimed: number
+  claims_overdue: number
+  claims_cleanup_candidate: number
+  claims_resolved: number
+}
+
+export interface WeeklyReportResult {
+  report_date: string
+  generated_at: string
+  progress: GovernanceProgressResult
+  leaderboard: LeaderboardResult
+  markdown: string
+}
+
+export interface HousekeepingResult {
+  snapshot_date: string
+  snapshots_written: number
+  snapshots_cleaned: number
+  exemptions_reminded: number
+  claims_resolved: number
+  claims_escalated: number
+  claims_candidate: number
 }
 
 

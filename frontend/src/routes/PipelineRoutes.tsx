@@ -9,6 +9,8 @@ import { ManagedCompliance } from '../pages/ManagedCompliance';
 import { ManagedApprovals } from '../pages/ManagedApprovals';
 import { ManagedCommitters } from '../pages/ManagedCommitters';
 import { ManagedBranchHealth } from '../pages/ManagedBranchHealth';
+import { ManagedGovernance } from '../pages/ManagedGovernance';
+import { ManagedNotifications } from '../pages/ManagedNotifications';
 import { PipelineConfig } from '../pages/PipelineConfig';
 import RealtimeMr from '../pages/RealtimeMr';
 import RealtimeMrList from '../pages/RealtimeMrList';
@@ -148,6 +150,8 @@ export const PipelineRoutes: React.FC<RouteContextProps & { allowPrefixFallback?
     <Route path="dashboard" element={<DashboardRoute />} />
     <Route path="repos" element={<ReposRoute isAdmin={isAdmin} token={token} apiBase={apiBase} />} />
     <Route path="managed-repos/dashboard" element={<ManagedDashboard isAdmin={isAdmin} apiBase={apiBase} token={token} />} />
+    <Route path="managed-repos/governance" element={<ManagedGovernance isAdmin={isAdmin} apiBase={apiBase} token={token} />} />
+    <Route path="managed-repos/notifications" element={<ManagedNotifications apiBase={apiBase} token={token} />} />
     <Route path="managed-repos/compliance" element={<ManagedCompliance isAdmin={isAdmin} apiBase={apiBase} token={token} />} />
     <Route path="managed-repos/approvals" element={<ManagedApprovals isAdmin={isAdmin} apiBase={apiBase} token={token} />} />
     <Route path="managed-repos/committers" element={<ManagedCommitters isSuperAdmin={isSuperAdmin} apiBase={apiBase} token={token} />} />

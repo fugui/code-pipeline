@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef } from 'react'
 import { useLocation } from 'react-router-dom'
-import { useToast } from '@code/common'
+import { Modal, useToast } from '@code/common'
 import { Eye, EyeOff, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import type { ManagedDrawerTab } from '../../utils/managedRepoLinkage'
 import { extractRepoCreateDraftFromApproval } from '../../utils/approvalHelpers'
@@ -375,6 +375,7 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         complianceReport={actions.complianceReport}
         complianceHistory={actions.complianceHistory}
         remediationLogs={actions.remediationLogs}
+        complianceExemptions={actions.complianceExemptions}
         isLoadingCompliance={actions.isLoadingCompliance}
         isAuditingCompliance={actions.isAuditingCompliance}
         rollingBackLogId={actions.rollingBackLogId}
@@ -402,6 +403,9 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         onTriggerComplianceAudit={actions.handleTriggerComplianceAudit}
         onOpenRemediationModal={actions.handleOpenRemediationModal}
         onRollbackRemediation={actions.handleRollbackRemediation}
+        onCreateComplianceExemption={actions.handleCreateComplianceExemption}
+        onRenewComplianceExemption={actions.handleRenewComplianceExemption}
+        onRevokeComplianceExemption={actions.handleRevokeComplianceExemption}
         onNotifyOwner={actions.handleNotifyOwner}
         onOpenAddAcl={() => actions.setShowAddAclModal(true)}
         onNavigateBenchRepo={handleNavigateBenchRepo}
@@ -446,6 +450,8 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         newRepoTags={actions.newRepoTags}
         newRepoDescription={actions.newRepoDescription}
         newRepoDefaultBranch={actions.newRepoDefaultBranch}
+        archBindMode={actions.newRepoArchBindMode}
+        exemptReason={actions.newRepoExemptReason}
         archBindings={actions.newRepoArchBindings}
         isSubmitting={actions.isSubmittingCreateRepo}
         onClose={actions.resetRepoForm}
@@ -463,9 +469,117 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         onRepoTagsChange={actions.setNewRepoTags}
         onRepoDescriptionChange={actions.setNewRepoDescription}
         onRepoDefaultBranchChange={actions.setNewRepoDefaultBranch}
+        onArchBindModeChange={actions.setNewRepoArchBindMode}
+        onExemptReasonChange={actions.setNewRepoExemptReason}
         onArchBindingsChange={actions.setNewRepoArchBindings}
         onRefreshArchTree={data.fetchArchTree}
       />
+
+      {/* R2 发起归档审批弹窗 */}
+      <Modal
+        open={actions.archiveRequestTarget !== null}
+        onClose={() => actions.setArchiveRequestTarget(null)}
+        title={`发起归档审批${actions.archiveRequestTarget ? ` — ${actions.archiveRequestTarget.name}` : ''}`}
+        footer={null}
+      >
+        <form onSubmit={actions.handleSubmitArchiveApprovalRequest} className="code-mrepo-form">
+          <div className="code-mrepo-alert-banner">
+            <div>
+              归档须走 R2 审批流：核准后平台自动执行软归档并停用 CodeBench 关联；若开启远端归档联动则会同步归档 CodeHub 仓库。
+            </div>
+          </div>
+          <div className="code-mrepo-field-group">
+            <label className="code-mrepo-label">归档申请理由 *</label>
+            <textarea
+              rows={3}
+              required
+              value={actions.archiveReason}
+              onChange={(e) => actions.setArchiveReason(e.target.value)}
+              className="code-mrepo-textarea"
+              placeholder="请说明代码仓长期静默、业务下线或合并迁移背景..."
+            />
+          </div>
+          <div className="code-mrepo-field-group">
+            <label className="code-mrepo-label">Owner 确认模式</label>
+            <select
+              value={actions.archiveConfirmMode}
+              onChange={(e) =>
+                actions.setArchiveConfirmMode(
+                  e.target.value === 'timeout_30d' ? 'timeout_30d' : 'owner_confirmed',
+                )
+              }
+              className="code-mrepo-input"
+            >
+              <option value="owner_confirmed">已获仓库 Owner 确认</option>
+              <option value="timeout_30d">静默公告满 30 天无异议兜底</option>
+            </select>
+          </div>
+          <div className="code-mrepo-field-group">
+            <label className="code-mrepo-label">确认备注（选填）</label>
+            <input
+              type="text"
+              value={actions.archiveConfirmNote}
+              onChange={(e) => actions.setArchiveConfirmNote(e.target.value)}
+              className="code-mrepo-input"
+              placeholder="例如：与负责人沟通确认下线"
+            />
+          </div>
+          <div className="code-mrepo-form-actions">
+            <button
+              type="button"
+              onClick={() => actions.setArchiveRequestTarget(null)}
+              className="btn btn-secondary"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              className="btn btn-danger"
+              disabled={actions.isSubmittingArchiveRequest}
+            >
+              {actions.isSubmittingArchiveRequest ? '提交中...' : '提交归档审批'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* R2 管理员恢复归档弹窗 */}
+      <Modal
+        open={actions.restoreTarget !== null}
+        onClose={() => actions.setRestoreTarget(null)}
+        title={`恢复已归档代码仓${actions.restoreTarget ? ` — ${actions.restoreTarget.name}` : ''}`}
+        footer={null}
+      >
+        <form onSubmit={actions.handleSubmitRestoreRepo} className="code-mrepo-form">
+          <div className="code-mrepo-field-group">
+            <label className="code-mrepo-label">恢复归档原因 *</label>
+            <textarea
+              rows={3}
+              required
+              value={actions.restoreReason}
+              onChange={(e) => actions.setRestoreReason(e.target.value)}
+              className="code-mrepo-textarea"
+              placeholder="请填写恢复仓库活跃管控的业务依据（记入审计日志）"
+            />
+          </div>
+          <div className="code-mrepo-form-actions">
+            <button
+              type="button"
+              onClick={() => actions.setRestoreTarget(null)}
+              className="btn btn-secondary"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={actions.isRestoringRepo}
+            >
+              {actions.isRestoringRepo ? '恢复中...' : '确认恢复'}
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       <EditRepoModal
         editingRepo={actions.editingRepo}

@@ -10,6 +10,7 @@ import type {
   ApplyRemediationRequest,
   ApprovalArchBindingItem,
   ArchTreeNodeOption,
+  ComplianceExemption,
   ComplianceRemediationLog,
   CodeHubOAuthStatus,
   RemediationExecutionResponse,
@@ -31,8 +32,10 @@ import {
   createManagedApproval,
   createManagedGroup,
   createManagedRepoBranch,
+  createRepoComplianceExemption,
   deleteCodeHubOAuth,
   deleteManagedGroup,
+  deleteRepoComplianceExemption,
   getCodeHubOAuthAuthorizeUrl,
   getCodeHubOAuthStatus,
   getErrorMessage,
@@ -41,14 +44,16 @@ import {
   getRepoComplianceReport,
   getRepoRemediationLogs,
   grantManagedAcl,
+  listRepoComplianceExemptions,
   notifyManagedRepoBranchOwner,
   offboardManagedReposFromBench,
   planRepoRemediation,
+  renewRepoComplianceExemption,
+  restoreManagedRepo,
   retryManagedRepoSync,
   rollbackRepoRemediation,
   syncManagedGroup,
   toggleManagedGroupHide,
-  toggleManagedRepoArchive,
   triggerManagedRepoBranchAudit,
   triggerSingleRepoComplianceAudit,
   updateManagedRepo,
@@ -149,6 +154,7 @@ export function useManagedRepoActions({
   const [complianceReport, setComplianceReport] = useState<RepoComplianceReport | null>(null)
   const [complianceHistory, setComplianceHistory] = useState<RepoComplianceReport[]>([])
   const [remediationLogs, setRemediationLogs] = useState<ComplianceRemediationLog[]>([])
+  const [complianceExemptions, setComplianceExemptions] = useState<ComplianceExemption[]>([])
   const [isLoadingCompliance, setIsLoadingCompliance] = useState(false)
   const [isAuditingCompliance, setIsAuditingCompliance] = useState(false)
   const [remediationModalOpen, setRemediationModalOpen] = useState(false)
@@ -224,8 +230,21 @@ export function useManagedRepoActions({
   const [newRepoTags, setNewRepoTags] = useState('')
   const [newRepoDescription, setNewRepoDescription] = useState('')
   const [newRepoDefaultBranch, setNewRepoDefaultBranch] = useState('master')
+  const [newRepoArchBindMode, setNewRepoArchBindMode] = useState<'existing' | 'exempt'>('existing')
+  const [newRepoExemptReason, setNewRepoExemptReason] = useState('')
   const [newRepoArchBindings, setNewRepoArchBindings] = useState<ApprovalArchBindingItem[]>([])
   const [isSubmittingCreateRepo, setIsSubmittingCreateRepo] = useState(false)
+
+  // R2 发起归档审批 / 管理员恢复归档弹窗状态
+  const [archiveRequestTarget, setArchiveRequestTarget] = useState<ManagedRepository | null>(null)
+  const [archiveReason, setArchiveReason] = useState('')
+  const [archiveConfirmMode, setArchiveConfirmMode] = useState<'owner_confirmed' | 'timeout_30d'>('owner_confirmed')
+  const [archiveConfirmNote, setArchiveConfirmNote] = useState('')
+  const [isSubmittingArchiveRequest, setIsSubmittingArchiveRequest] = useState(false)
+
+  const [restoreTarget, setRestoreTarget] = useState<ManagedRepository | null>(null)
+  const [restoreReason, setRestoreReason] = useState('')
+  const [isRestoringRepo, setIsRestoringRepo] = useState(false)
 
   // 新建分支表单
   const [newBranchName, setNewBranchName] = useState('')
@@ -317,10 +336,11 @@ export function useManagedRepoActions({
     async (repoId: number) => {
       setIsLoadingCompliance(true)
       try {
-        const [repResult, histResult, logsResult] = await Promise.allSettled([
+        const [repResult, histResult, logsResult, exResult] = await Promise.allSettled([
           getRepoComplianceReport(repoId, { apiBase, token }),
           getRepoComplianceHistory(repoId, 90, { apiBase, token }),
           getRepoRemediationLogs(repoId, 30, { apiBase, token }),
+          listRepoComplianceExemptions(repoId, { apiBase, token }),
         ])
         if (repResult.status === 'fulfilled') {
           setComplianceReport(repResult.value)
@@ -336,6 +356,11 @@ export function useManagedRepoActions({
           setRemediationLogs(Array.isArray(logsResult.value) ? logsResult.value : [])
         } else {
           setRemediationLogs([])
+        }
+        if (exResult.status === 'fulfilled') {
+          setComplianceExemptions(Array.isArray(exResult.value) ? exResult.value : [])
+        } else {
+          setComplianceExemptions([])
         }
       } finally {
         setIsLoadingCompliance(false)
@@ -354,6 +379,7 @@ export function useManagedRepoActions({
       setComplianceReport(null)
       setComplianceHistory([])
       setRemediationLogs([])
+      setComplianceExemptions([])
       fetchBranchAudits(repo.id)
       handleOpenAclManager('repository', repo.id)
       setActiveTab(targetTab)
@@ -645,21 +671,117 @@ export function useManagedRepoActions({
 
   const handleToggleRepoArchive = useCallback(
     (repo: ManagedRepository) => {
-      toggleManagedRepoArchive(repo.id, { apiBase, token })
-        .then(data => {
-          if (data.error) {
-            showToast('error', data.error)
-          } else {
-            showToast(
-              'success',
-              repo.is_archived ? '已成功解档代码仓' : '已成功归档代码仓（自动置为非活跃与隐藏）',
-            )
-            fetchRepos(selectedGroup?.id)
-          }
-        })
-        .catch(err => showToast('error', `更新归档状态失败: ${getErrorMessage(err)}`))
+      if (repo.is_archived) {
+        setRestoreTarget(repo)
+        setRestoreReason('')
+      } else {
+        setArchiveRequestTarget(repo)
+        setArchiveReason('')
+        setArchiveConfirmMode('owner_confirmed')
+        setArchiveConfirmNote('')
+      }
     },
-    [apiBase, token, showToast, fetchRepos, selectedGroup?.id],
+    [],
+  )
+
+  const handleSubmitArchiveApprovalRequest = useCallback(
+    async (e: React.FormEvent) => {
+      e.preventDefault()
+      if (!archiveRequestTarget) return
+      if (!archiveReason.trim()) {
+        showToast('error', '请填写归档申请理由')
+        return
+      }
+      setIsSubmittingArchiveRequest(true)
+      try {
+        await createManagedApproval(
+          {
+            type: 'archive',
+            repo_id: archiveRequestTarget.id,
+            reason: archiveReason.trim(),
+            archive_owner_confirm_mode: archiveConfirmMode,
+            archive_owner_confirm_note: archiveConfirmNote.trim(),
+          },
+          { apiBase, token },
+        )
+        showToast('success', `已为 ${archiveRequestTarget.name} 提交归档审批单，等待审核人核准`)
+        window.dispatchEvent(new Event('pipeline:approval-updated'))
+        setArchiveRequestTarget(null)
+      } catch (err) {
+        showToast('error', `提交归档审批失败: ${getErrorMessage(err)}`)
+      } finally {
+        setIsSubmittingArchiveRequest(false)
+      }
+    },
+    [archiveRequestTarget, archiveReason, archiveConfirmMode, archiveConfirmNote, apiBase, token, showToast],
+  )
+
+  const handleSubmitRestoreRepo = useCallback(
+    async (e: React.FormEvent) => {
+      e.preventDefault()
+      if (!restoreTarget) return
+      if (!restoreReason.trim()) {
+        showToast('error', '请填写恢复归档原因')
+        return
+      }
+      setIsRestoringRepo(true)
+      try {
+        const res = await restoreManagedRepo(restoreTarget.id, restoreReason.trim(), { apiBase, token })
+        if (res.sync_warning) {
+          showToast('warning', `仓库已恢复活跃状态，部分同步提示：${res.sync_warning}`)
+        } else {
+          showToast('success', `已恢复代码仓 ${restoreTarget.name} 至活跃纳管状态`)
+        }
+        setRestoreTarget(null)
+        fetchRepos(selectedGroup?.id)
+      } catch (err) {
+        showToast('error', `恢复归档失败: ${getErrorMessage(err)}`)
+      } finally {
+        setIsRestoringRepo(false)
+      }
+    },
+    [restoreTarget, restoreReason, apiBase, token, showToast, fetchRepos, selectedGroup?.id],
+  )
+
+  const handleCreateComplianceExemption = useCallback(
+    async (repoId: number, payload: { check_key: string; reason: string; expires_at: string }) => {
+      try {
+        await createRepoComplianceExemption(repoId, payload, { apiBase, token })
+        showToast('success', '规则豁免已新增')
+        await fetchRepoComplianceData(repoId)
+      } catch (err) {
+        showToast('error', `新增规则豁免失败: ${getErrorMessage(err)}`)
+        throw err
+      }
+    },
+    [apiBase, token, showToast, fetchRepoComplianceData],
+  )
+
+  const handleRenewComplianceExemption = useCallback(
+    async (repoId: number, exemptionId: number, payload: { expires_at: string; reason: string }) => {
+      try {
+        await renewRepoComplianceExemption(repoId, exemptionId, payload, { apiBase, token })
+        showToast('success', '豁免有效期续期成功')
+        await fetchRepoComplianceData(repoId)
+      } catch (err) {
+        showToast('error', `豁免续期失败: ${getErrorMessage(err)}`)
+        throw err
+      }
+    },
+    [apiBase, token, showToast, fetchRepoComplianceData],
+  )
+
+  const handleRevokeComplianceExemption = useCallback(
+    async (repoId: number, exemptionId: number) => {
+      try {
+        await deleteRepoComplianceExemption(repoId, exemptionId, { apiBase, token })
+        showToast('success', '规则豁免已撤销')
+        await fetchRepoComplianceData(repoId)
+      } catch (err) {
+        showToast('error', `撤销豁免失败: ${getErrorMessage(err)}`)
+      }
+    },
+    [apiBase, token, showToast, fetchRepoComplianceData],
   )
 
   const handleOffboardRepos = useCallback(
@@ -978,6 +1100,8 @@ export function useManagedRepoActions({
     setNewRepoTags('')
     setNewRepoDescription('')
     setNewRepoDefaultBranch('master')
+    setNewRepoArchBindMode('existing')
+    setNewRepoExemptReason('')
     setNewRepoArchBindings([])
   }, [systemProducts])
 
@@ -999,9 +1123,13 @@ export function useManagedRepoActions({
         setNewRepoMachineTypes(draft.machine_types)
         setNewRepoTags(draft.tags)
         setNewRepoDescription(draft.description)
+        setNewRepoArchBindMode(draft.arch_bind_mode === 'exempt' ? 'exempt' : 'existing')
+        setNewRepoExemptReason(draft.exempt_reason || '')
         setNewRepoArchBindings(draft.arch_bindings)
       } else {
         setNewRepoGroup(selectedGroup?.id || groups[0]?.id || 0)
+        setNewRepoArchBindMode('existing')
+        setNewRepoExemptReason('')
       }
       fetchArchTree()
       setShowRepoModal(true)
@@ -1023,6 +1151,8 @@ export function useManagedRepoActions({
           machine_types: newRepoMachineTypes,
           tags: newRepoTags,
           description: newRepoDescription,
+          arch_bind_mode: newRepoArchBindMode,
+          exempt_reason: newRepoExemptReason,
           arch_bindings: newRepoArchBindings,
         },
         archTree,
@@ -1052,6 +1182,8 @@ export function useManagedRepoActions({
       newRepoTags,
       newRepoDescription,
       newRepoDefaultBranch,
+      newRepoArchBindMode,
+      newRepoExemptReason,
       newRepoArchBindings,
       archTree,
       apiBase,
@@ -1162,6 +1294,7 @@ export function useManagedRepoActions({
     complianceReport,
     complianceHistory,
     remediationLogs,
+    complianceExemptions,
     isLoadingCompliance,
     isAuditingCompliance,
     remediationModalOpen,
@@ -1250,9 +1383,32 @@ export function useManagedRepoActions({
     setNewRepoDescription,
     newRepoDefaultBranch,
     setNewRepoDefaultBranch,
+    newRepoArchBindMode,
+    setNewRepoArchBindMode,
+    newRepoExemptReason,
+    setNewRepoExemptReason,
     newRepoArchBindings,
     setNewRepoArchBindings,
     isSubmittingCreateRepo,
+    archiveRequestTarget,
+    setArchiveRequestTarget,
+    archiveReason,
+    setArchiveReason,
+    archiveConfirmMode,
+    setArchiveConfirmMode,
+    archiveConfirmNote,
+    setArchiveConfirmNote,
+    isSubmittingArchiveRequest,
+    handleSubmitArchiveApprovalRequest,
+    restoreTarget,
+    setRestoreTarget,
+    restoreReason,
+    setRestoreReason,
+    isRestoringRepo,
+    handleSubmitRestoreRepo,
+    handleCreateComplianceExemption,
+    handleRenewComplianceExemption,
+    handleRevokeComplianceExemption,
     newBranchName,
     setNewBranchName,
     newBranchSource,

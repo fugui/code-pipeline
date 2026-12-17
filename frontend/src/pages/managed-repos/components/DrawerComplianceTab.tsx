@@ -1,6 +1,8 @@
 import React, { useState } from 'react'
+import { Modal, useConfirm } from '@code/common'
 import {
   AlertTriangle,
+  CalendarClock,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -8,15 +10,18 @@ import {
   GitBranch,
   History,
   HelpCircle,
+  Plus,
   RefreshCw,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Trash2,
   XCircle,
 } from 'lucide-react'
 import type {
   ComplianceCheckStatus,
+  ComplianceExemption,
   ComplianceRemediationLog,
   RepoComplianceReport,
 } from '../../../types'
@@ -27,6 +32,11 @@ import {
   normalizeCheckStatus,
   summarizeComplianceReport,
 } from '../../../utils/complianceHelpers'
+import {
+  computeExemptionDaysLeft,
+  formatShortDate,
+  isExemptionExpiringSoon,
+} from '../../../utils/governanceHelpers'
 import type { ManagedDrawerTab } from '../../../utils/managedRepoLinkage'
 import type { ManagedRepository } from '../types'
 import './DrawerComplianceTab.css'
@@ -36,15 +46,26 @@ export interface DrawerComplianceTabProps {
   report: RepoComplianceReport | null
   history: RepoComplianceReport[]
   remediationLogs: ComplianceRemediationLog[]
+  exemptions: ComplianceExemption[]
   isLoading: boolean
   isAuditing: boolean
   rollingBackLogId: number | null
+  isAdmin: boolean
   canOperate: boolean
   onTriggerComplianceAudit: (repoId: number) => void
   onOpenRemediationModal: (repoId: number) => void
   onRollbackRemediation: (repoId: number, log: ComplianceRemediationLog) => void
+  onCreateExemption: (repoId: number, payload: { check_key: string; reason: string; expires_at: string }) => Promise<void>
+  onRenewExemption: (repoId: number, exemptionId: number, payload: { expires_at: string; reason: string }) => Promise<void>
+  onRevokeExemption: (repoId: number, exemptionId: number) => Promise<void>
   onOpenEditDrawer: (repo: ManagedRepository) => void
   onSwitchTab: (tab: ManagedDrawerTab) => void
+}
+
+function defaultRenewDate(currentExpiresAt?: string): string {
+  const baseMs = Math.max(Date.now(), currentExpiresAt ? Date.parse(currentExpiresAt) || 0 : 0)
+  const target = new Date(baseMs + 30 * 24 * 60 * 60 * 1000)
+  return target.toISOString().slice(0, 10)
 }
 
 const METADATA_GUIDED_KEYS = new Set([
@@ -113,17 +134,260 @@ export const DrawerComplianceTab: React.FC<DrawerComplianceTabProps> = ({
   report,
   history,
   remediationLogs,
+  exemptions,
   isLoading,
   isAuditing,
   rollingBackLogId,
+  isAdmin,
   canOperate,
   onTriggerComplianceAudit,
   onOpenRemediationModal,
   onRollbackRemediation,
+  onCreateExemption,
+  onRenewExemption,
+  onRevokeExemption,
   onOpenEditDrawer,
   onSwitchTab,
 }) => {
+  const confirmDialog = useConfirm()
   const [logsExpanded, setLogsExpanded] = useState(false)
+  const [renewTarget, setRenewTarget] = useState<ComplianceExemption | null>(null)
+  const [renewExpiresAt, setRenewExpiresAt] = useState('')
+  const [renewReason, setRenewReason] = useState('')
+  const [renewSubmitting, setRenewSubmitting] = useState(false)
+
+  const [createExOpen, setCreateExOpen] = useState(false)
+  const [createExKey, setCreateExKey] = useState('')
+  const [createExExpiresAt, setCreateExExpiresAt] = useState(() => defaultRenewDate())
+  const [createExReason, setCreateExReason] = useState('')
+  const [createExSubmitting, setCreateExSubmitting] = useState(false)
+
+  const openRenewModal = (ex: ComplianceExemption) => {
+    setRenewTarget(ex)
+    setRenewExpiresAt(defaultRenewDate(ex.expires_at))
+    setRenewReason('经审批延续临时合规豁免')
+  }
+
+  const handleRenewSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!renewTarget || !renewExpiresAt) return
+    setRenewSubmitting(true)
+    try {
+      await onRenewExemption(activeRepo.id, renewTarget.id, {
+        expires_at: renewExpiresAt,
+        reason: renewReason.trim(),
+      })
+      setRenewTarget(null)
+    } catch {
+      // toast 由外层处理
+    } finally {
+      setRenewSubmitting(false)
+    }
+  }
+
+  const handleCreateExSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!createExKey.trim() || !createExExpiresAt || !createExReason.trim()) return
+    setCreateExSubmitting(true)
+    try {
+      await onCreateExemption(activeRepo.id, {
+        check_key: createExKey.trim(),
+        expires_at: createExExpiresAt,
+        reason: createExReason.trim(),
+      })
+      setCreateExOpen(false)
+      setCreateExKey('')
+      setCreateExReason('')
+    } catch {
+      // toast 由外层处理
+    } finally {
+      setCreateExSubmitting(false)
+    }
+  }
+
+  const handleRevokeClick = async (ex: ComplianceExemption) => {
+    const ok = await confirmDialog({
+      title: '撤销规则豁免',
+      content: `确认撤销规则 [${ex.check_key}] 的合规豁免吗？撤销后下次巡检将按标准基线重新校验。`,
+      type: 'danger',
+      confirmText: '确认撤销',
+    })
+    if (!ok) return
+    await onRevokeExemption(activeRepo.id, ex.id)
+  }
+
+  const renderExemptionsSection = () => (
+    <div className="code-mrepo-comp-dim-card">
+      <div className="code-mrepo-comp-dim-header">
+        <span>
+          <ShieldCheck size={14} style={{ verticalAlign: 'text-bottom', marginRight: 6 }} />
+          合规规则豁免台账（R5，{exemptions.length} 条）
+        </span>
+        {isAdmin && (
+          <button
+            type="button"
+            onClick={() => {
+              setCreateExKey('')
+              setCreateExExpiresAt(defaultRenewDate())
+              setCreateExReason('')
+              setCreateExOpen(true)
+            }}
+            className="btn btn-secondary btn-small"
+          >
+            <Plus size={12} /> 新增豁免
+          </button>
+        )}
+      </div>
+
+      {exemptions.length === 0 ? (
+        <div className="code-mrepo-comp-item-values" style={{ padding: '12px 14px' }}>
+          当前仓库暂无合规豁免记录
+        </div>
+      ) : (
+        <div className="code-mrepo-comp-item-list">
+          {exemptions.map((ex) => {
+            const daysLeft = computeExemptionDaysLeft(ex.expires_at)
+            const expiringSoon = isExemptionExpiringSoon(ex.expires_at, ex.status, 7)
+            return (
+              <div key={ex.id} className="code-mrepo-comp-item">
+                <div className="code-mrepo-comp-item-main">
+                  <div className="code-mrepo-comp-item-top">
+                    <span
+                      className={`code-badge ${
+                        ex.status === 'approved'
+                          ? expiringSoon
+                            ? 'code-badge--warning'
+                            : 'code-badge--success'
+                          : 'code-badge--muted'
+                      }`}
+                    >
+                      {ex.status === 'approved' ? '生效中' : ex.status}
+                    </span>
+                    {expiringSoon && (
+                      <span className="code-badge code-badge--danger">
+                        <CalendarClock size={12} /> 即将到期（剩 {daysLeft ?? 0} 天）
+                      </span>
+                    )}
+                    <span className="code-mrepo-comp-item-key">{ex.check_key}</span>
+                  </div>
+                  <div className="code-mrepo-comp-item-values">
+                    <span>失效时间：{formatShortDate(ex.expires_at)}</span>
+                    <span>理由：{ex.reason || '-'}</span>
+                  </div>
+                </div>
+                {isAdmin && ex.status === 'approved' && (
+                  <div className="code-mrepo-comp-item-actions">
+                    <button
+                      type="button"
+                      onClick={() => openRenewModal(ex)}
+                      className="btn btn-primary btn-small"
+                    >
+                      <CalendarClock size={12} /> 续期
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRevokeClick(ex)}
+                      className="btn btn-danger btn-small"
+                    >
+                      <Trash2 size={12} /> 撤销
+                    </button>
+                  </div>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      )}
+
+      <Modal
+        open={renewTarget !== null}
+        onClose={() => setRenewTarget(null)}
+        title={`续期合规规则豁免${renewTarget ? ` (${renewTarget.check_key})` : ''}`}
+        footer={null}
+      >
+        <form onSubmit={handleRenewSubmit} className="code-mrepo-form">
+          <div className="code-mrepo-field-group">
+            <label className="code-mrepo-label">新失效日期</label>
+            <input
+              type="date"
+              required
+              value={renewExpiresAt}
+              onChange={(e) => setRenewExpiresAt(e.target.value)}
+              className="code-mrepo-input"
+            />
+          </div>
+          <div className="code-mrepo-field-group">
+            <label className="code-mrepo-label">续期原因说明</label>
+            <textarea
+              rows={2}
+              value={renewReason}
+              onChange={(e) => setRenewReason(e.target.value)}
+              className="code-mrepo-textarea"
+              placeholder="请输入续期依据或后续整改计划"
+            />
+          </div>
+          <div className="code-mrepo-form-actions">
+            <button type="button" onClick={() => setRenewTarget(null)} className="btn btn-secondary">
+              取消
+            </button>
+            <button type="submit" className="btn btn-primary" disabled={renewSubmitting}>
+              {renewSubmitting ? '保存中...' : '确认续期'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        open={createExOpen}
+        onClose={() => setCreateExOpen(false)}
+        title="新增仓库合规规则豁免"
+        footer={null}
+      >
+        <form onSubmit={handleCreateExSubmit} className="code-mrepo-form">
+          <div className="code-mrepo-field-group">
+            <label className="code-mrepo-label">检查项 Key (check_key)</label>
+            <input
+              type="text"
+              required
+              value={createExKey}
+              onChange={(e) => setCreateExKey(e.target.value)}
+              className="code-mrepo-input"
+              placeholder="例如：stale_unmerged_limit"
+            />
+          </div>
+          <div className="code-mrepo-field-group">
+            <label className="code-mrepo-label">失效日期</label>
+            <input
+              type="date"
+              required
+              value={createExExpiresAt}
+              onChange={(e) => setCreateExExpiresAt(e.target.value)}
+              className="code-mrepo-input"
+            />
+          </div>
+          <div className="code-mrepo-field-group">
+            <label className="code-mrepo-label">豁免理由</label>
+            <textarea
+              rows={2}
+              required
+              value={createExReason}
+              onChange={(e) => setCreateExReason(e.target.value)}
+              className="code-mrepo-textarea"
+              placeholder="请填写技术原因及替代管控措施"
+            />
+          </div>
+          <div className="code-mrepo-form-actions">
+            <button type="button" onClick={() => setCreateExOpen(false)} className="btn btn-secondary">
+              取消
+            </button>
+            <button type="submit" className="btn btn-primary" disabled={createExSubmitting}>
+              {createExSubmitting ? '提交中...' : '确认新增'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+    </div>
+  )
 
   if (isLoading && !report) {
     return (
@@ -258,6 +522,7 @@ export const DrawerComplianceTab: React.FC<DrawerComplianceTabProps> = ({
             </div>
           )}
         </div>
+        {renderExemptionsSection()}
         {renderRemediationLogsSection()}
       </div>
     )
@@ -449,6 +714,7 @@ export const DrawerComplianceTab: React.FC<DrawerComplianceTabProps> = ({
         )
       })}
 
+      {renderExemptionsSection()}
       {renderRemediationLogsSection()}
     </div>
   )

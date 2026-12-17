@@ -39,6 +39,7 @@ const APPROVAL_TYPE_LABELS: Record<string, string> = {
   repo_create: '仅新建代码仓',
   arch_bind: '仅架构绑定',
   protected_branch: '仅保护分支',
+  archive: '仅归档审批',
 }
 
 const SCOPE_TYPE_LABELS: Record<string, string> = {
@@ -49,12 +50,13 @@ const SCOPE_TYPE_LABELS: Record<string, string> = {
 }
 
 const APPROVAL_TYPE_OPTIONS: Array<
-  RadioCardOption<'all' | 'repo_create' | 'arch_bind' | 'protected_branch'>
+  RadioCardOption<'all' | 'repo_create' | 'arch_bind' | 'protected_branch' | 'archive'>
 > = [
-  { value: 'all', title: '全部类型', description: '新建仓 + 架构绑定 + 保护分支' },
+  { value: 'all', title: '全部类型', description: '新建仓 + 架构绑定 + 保护分支 + 归档审批' },
   { value: 'repo_create', title: '仅新建代码仓', description: '新建仓库申请' },
   { value: 'arch_bind', title: '仅架构绑定', description: '存量仓绑定架构模块申请' },
   { value: 'protected_branch', title: '仅保护分支', description: '保护分支申请' },
+  { value: 'archive', title: '仅归档审批', description: '代码仓归档确认与审批' },
 ]
 
 const SCOPE_TYPE_OPTIONS: Array<
@@ -84,7 +86,7 @@ export const ReviewerConfigPanel: React.FC<ReviewerConfigPanelProps> = ({
   const [editingItem, setEditingItem] = useState<ApprovalReviewer | null>(null)
   const [formUserID, setFormUserID] = useState<number | ''>('')
   const [formApprovalType, setFormApprovalType] = useState<
-    'all' | 'repo_create' | 'arch_bind' | 'protected_branch'
+    'all' | 'repo_create' | 'arch_bind' | 'protected_branch' | 'archive'
   >('all')
   const [formScopeType, setFormScopeType] = useState<'global' | 'product' | 'subsystem' | 'managed_group'>('global')
   const [formScopeID, setFormScopeID] = useState<number | ''>('')

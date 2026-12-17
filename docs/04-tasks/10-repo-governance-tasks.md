@@ -12,7 +12,7 @@
 - [x] **M3**：R2 归档审批流 + 可逆恢复 + 封堵绕过入口 + R7 工具/验证仓建仓豁免
 - [x] **M4**：R3 跨仓批量分支清理编排（Dry-Run / Worker 池 / 恢复）+ R4 未合并分支认领与超期分级升级
 - [x] **M5**：R6 治理看板后端聚合（排行榜、周环比、趋势、进度、周报导出）
-- [ ] **M6**：全链路前端页面与交互闭环（通知中心、治理中心、审批/大盘/分支健康/合规升级）+ 终验交付
+- [x] **M6**：全链路前端页面与交互闭环（通知中心、治理中心、审批/大盘/分支健康/合规升级）+ 终验交付
 
 > 门禁要求：每个 Milestone 均须通过 `TEST_DB_DSN='host=/var/run/postgresql user=ubuntu dbname=postgres sslmode=disable' make test && make lint && make build`，随后 `make clean-bin`、提交并推送。
 
@@ -54,9 +54,9 @@
 - [x] M5.2 注册看板路由并完成 M5 隔离库单测与全量门禁
 
 ## M6：前端全链路与终验交付
-- [ ] M6.1 扩展 `types.ts`、`api/governance.ts`、`api/approvals.ts`、`api/compliance.ts`、`api/managedRepos.ts`
-- [ ] M6.2 新增站内通知中心 `ManagedNotifications.tsx` 与 `NotificationBell.tsx`（接入 `AppSidebar`）
-- [ ] M6.3 新增代码仓治理中心 `ManagedGovernance.tsx`（R1 四象限评估与导出 + R6 排行榜/下钻/趋势图/周报导出）
-- [ ] M6.4 升级 `ManagedApprovals.tsx`、`ReviewerConfigPanel.tsx`、`ManagedReposPage.tsx`（R2 归档审批与恢复 + R7 工具仓建仓豁免）
-- [ ] M6.5 升级 `ManagedBranchHealth.tsx`（R3 跨仓批量清理编排 + R4 未合并分支认领台账与直链定位）与 `ManagedCompliance.tsx`（R5 豁免到期提示与续期）
-- [ ] M6.6 新增前端 `governanceHelpers.test.ts` 单测；全量 `make test && make lint && make build` 终验交付
+- [x] M6.1 扩展 `types.ts`、`api/governance.ts`、`api/approvals.ts`、`api/compliance.ts`、`api/managedRepos.ts`
+- [x] M6.2 新增站内通知中心 `ManagedNotifications.tsx`（含侧边栏未读角标与 `App.tsx` 实时刷新联动）
+- [x] M6.3 新增代码仓治理中心 `ManagedGovernance.tsx`（R1 四象限评估与导出 + R6 排行榜/下钻/趋势图/周报导出）
+- [x] M6.4 升级 `ManagedApprovals.tsx`、`ReviewerConfigPanel.tsx`、`ManagedReposPage.tsx`（R2 归档审批与恢复 + R7 工具仓建仓豁免）
+- [x] M6.5 升级 `ManagedBranchHealth.tsx`（R3 跨仓批量清理编排 + R4 未合并分支认领台账与直链定位）与 `DrawerComplianceTab.tsx`（R5 豁免到期提示与续期）
+- [x] M6.6 新增前端 `governanceHelpers.test.ts` 单测；全量 `make test && make lint && make build` 终验交付

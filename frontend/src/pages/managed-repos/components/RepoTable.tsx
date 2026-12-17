@@ -516,11 +516,11 @@ export const RepoTable: React.FC<RepoTableProps> = ({
                             className={`btn btn-secondary btn-small ${r.is_archived ? 'code-mrepo-archive-btn--archived' : 'code-mrepo-archive-btn'}`}
                             title={
                               r.is_archived
-                                ? '解除归档，恢复活跃管控'
-                                : '将代码仓归档（自动置为非活跃与隐藏）'
+                                ? '恢复归档（需填写原因，管理员可执行）'
+                                : '发起 R2 归档审批单（不可直接绕过审批）'
                             }
                           >
-                            <Archive size={13} /> {r.is_archived ? '解档' : '归档'}
+                            <Archive size={13} /> {r.is_archived ? '恢复归档' : '发起归档'}
                           </button>
                         )}
                       </div>

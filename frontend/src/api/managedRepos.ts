@@ -130,6 +130,21 @@ export function toggleManagedRepoArchive(
   );
 }
 
+export function restoreManagedRepo(
+  repoId: number,
+  reason: string,
+  ctx?: ApiContext,
+): Promise<MessageResponse & { sync_warning?: string }> {
+  return request<MessageResponse & { sync_warning?: string }>(
+    `/managed-repos/${repoId}/restore`,
+    {
+      method: 'POST',
+      body: { reason },
+      ...ctx,
+    },
+  );
+}
+
 export function offboardManagedReposFromBench(
   repoIds: number[],
   ctx?: ApiContext,

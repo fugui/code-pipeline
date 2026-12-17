@@ -10,7 +10,12 @@ import {
 } from '@code/common';
 
 import type { User } from './types';
-import { configureApiClient, getApprovalCapabilities, getCurrentUser } from './api';
+import {
+  configureApiClient,
+  getApprovalCapabilities,
+  getCurrentUser,
+  getUnreadNotificationCount,
+} from './api';
 import { PipelineSchemeProvider, usePipelineScheme } from './contexts/PipelineSchemeContext';
 import { AppSidebar } from './components/AppSidebar';
 import { PipelineRoutes, type RouteContextProps } from './routes/PipelineRoutes';
@@ -27,10 +32,16 @@ interface AppProps {
 }
 
 const PipelineAppShell: React.FC<
-  RouteContextProps & { user: User; pendingReviewCount: number; onLogout: () => void }
+  RouteContextProps & {
+    user: User;
+    pendingReviewCount: number;
+    unreadNotificationCount: number;
+    onLogout: () => void;
+  }
 > = ({
   user,
   pendingReviewCount,
+  unreadNotificationCount,
   onLogout,
   ...routeProps
 }) => {
@@ -42,6 +53,7 @@ const PipelineAppShell: React.FC<
           <AppSidebar
             user={user}
             pendingReviewCount={pendingReviewCount}
+            unreadNotificationCount={unreadNotificationCount}
             onNavigate={() => setActiveExec(null)}
             onLogout={onLogout}
           />
@@ -63,6 +75,7 @@ const PipelineAppContent: React.FC<AppProps> = ({ isEmbedded = false }) => {
   const [user, setUser] = useState<User | null>(null);
   const [meLoading, setMeLoading] = useState(true);
   const [pendingReviewCount, setPendingReviewCount] = useState(0);
+  const [unreadNotificationCount, setUnreadNotificationCount] = useState(0);
 
   const handleLogout = useCallback(() => {
     localStorage.removeItem(AUTH_TOKEN_KEY);
@@ -89,6 +102,7 @@ const PipelineAppContent: React.FC<AppProps> = ({ isEmbedded = false }) => {
   useEffect(() => {
     if (!token || !user || effectiveEmbedded) {
       setPendingReviewCount(0);
+      setUnreadNotificationCount(0);
       return;
     }
     const loadCaps = () => {
@@ -96,9 +110,21 @@ const PipelineAppContent: React.FC<AppProps> = ({ isEmbedded = false }) => {
         .then(caps => setPendingReviewCount(caps.pending_review_count || 0))
         .catch(() => setPendingReviewCount(0));
     };
+    const loadUnread = () => {
+      getUnreadNotificationCount({ apiBase, token })
+        .then(res => setUnreadNotificationCount(res.unread_count || 0))
+        .catch(() => setUnreadNotificationCount(0));
+    };
     loadCaps();
+    loadUnread();
     window.addEventListener('pipeline:approval-updated', loadCaps);
-    return () => window.removeEventListener('pipeline:approval-updated', loadCaps);
+    window.addEventListener('pipeline:notification-updated', loadUnread);
+    const timer = setInterval(loadUnread, 60000);
+    return () => {
+      window.removeEventListener('pipeline:approval-updated', loadCaps);
+      window.removeEventListener('pipeline:notification-updated', loadUnread);
+      clearInterval(timer);
+    };
   }, [token, user, effectiveEmbedded, apiBase]);
 
   if (meLoading) {
@@ -151,6 +177,7 @@ const PipelineAppContent: React.FC<AppProps> = ({ isEmbedded = false }) => {
         token={token}
         user={user}
         pendingReviewCount={pendingReviewCount}
+        unreadNotificationCount={unreadNotificationCount}
         onLogout={handleLogout}
       />
     </PipelineSchemeProvider>

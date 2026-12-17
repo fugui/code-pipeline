@@ -21,7 +21,7 @@ export interface ListApprovalReviewersParams {
 
 export interface ApprovalReviewerPayload {
   user_id?: number;
-  approval_type?: 'all' | 'repo_create' | 'protected_branch' | 'arch_bind';
+  approval_type?: 'all' | 'repo_create' | 'protected_branch' | 'arch_bind' | 'archive';
   scope_type?: 'global' | 'product' | 'subsystem' | 'managed_group';
   scope_id?: number;
   is_active?: boolean;

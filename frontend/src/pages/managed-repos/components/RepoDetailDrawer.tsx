@@ -5,6 +5,7 @@ import type { ManagedDrawerTab, ManagedRepoLinkageItem } from '../../../utils/ma
 import type {
   ApprovalArchBindingItem,
   ArchTreeNodeOption,
+  ComplianceExemption,
   ComplianceRemediationLog,
   RepoComplianceReport,
 } from '../../../types'
@@ -36,6 +37,7 @@ export interface RepoDetailDrawerProps {
   complianceReport: RepoComplianceReport | null
   complianceHistory: RepoComplianceReport[]
   remediationLogs: ComplianceRemediationLog[]
+  complianceExemptions: ComplianceExemption[]
   isLoadingCompliance: boolean
   isAuditingCompliance: boolean
   rollingBackLogId: number | null
@@ -58,6 +60,9 @@ export interface RepoDetailDrawerProps {
   onTriggerComplianceAudit: (repoId: number) => void
   onOpenRemediationModal: (repoId: number) => void
   onRollbackRemediation: (repoId: number, log: ComplianceRemediationLog) => void
+  onCreateComplianceExemption: (repoId: number, payload: { check_key: string; reason: string; expires_at: string }) => Promise<void>
+  onRenewComplianceExemption: (repoId: number, exemptionId: number, payload: { expires_at: string; reason: string }) => Promise<void>
+  onRevokeComplianceExemption: (repoId: number, exemptionId: number) => Promise<void>
   onNotifyOwner: (repoId: number, branchName: string, author: string) => void
   onOpenAddAcl: () => void
   onNavigateBenchRepo: (benchRepoId: number) => void
@@ -90,6 +95,7 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
   complianceReport,
   complianceHistory,
   remediationLogs,
+  complianceExemptions,
   isLoadingCompliance,
   isAuditingCompliance,
   rollingBackLogId,
@@ -112,6 +118,9 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
   onTriggerComplianceAudit,
   onOpenRemediationModal,
   onRollbackRemediation,
+  onCreateComplianceExemption,
+  onRenewComplianceExemption,
+  onRevokeComplianceExemption,
   onNotifyOwner,
   onOpenAddAcl,
   onNavigateBenchRepo,
@@ -280,15 +289,20 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
               report={complianceReport}
               history={complianceHistory}
               remediationLogs={remediationLogs}
+              exemptions={complianceExemptions}
               isLoading={isLoadingCompliance}
               isAuditing={isAuditingCompliance}
               rollingBackLogId={rollingBackLogId}
+              isAdmin={isAdmin}
               canOperate={
                 isAdmin || (!!currentUserId && activeRepo.owner_id > 0 && activeRepo.owner_id === currentUserId)
               }
               onTriggerComplianceAudit={onTriggerComplianceAudit}
               onOpenRemediationModal={onOpenRemediationModal}
               onRollbackRemediation={onRollbackRemediation}
+              onCreateExemption={onCreateComplianceExemption}
+              onRenewExemption={onRenewComplianceExemption}
+              onRevokeExemption={onRevokeComplianceExemption}
               onOpenEditDrawer={onOpenEditDrawer}
               onSwitchTab={onTabChange}
             />

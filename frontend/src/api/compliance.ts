@@ -251,6 +251,22 @@ export function deleteRepoComplianceExemption(
   });
 }
 
+export function renewRepoComplianceExemption(
+  repoId: number,
+  exemptionId: number,
+  payload: { expires_at: string; reason: string },
+  ctx?: ApiContext,
+): Promise<ComplianceExemption> {
+  return request<ComplianceExemption>(
+    `/managed-repos/${repoId}/compliance/exemptions/${exemptionId}/renew`,
+    {
+      method: 'POST',
+      body: payload,
+      ...ctx,
+    },
+  );
+}
+
 export function batchPlanComplianceRemediation(
   payload: BatchRemediationPlanRequest,
   ctx?: ApiContext,

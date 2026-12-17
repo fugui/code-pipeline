@@ -2,6 +2,8 @@ import React from 'react';
 import { useLocation } from 'react-router-dom';
 import {
   Activity,
+  BarChart3,
+  Bell,
   LayoutDashboard,
   GitBranch,
   LogOut,
@@ -16,6 +18,7 @@ import { usePipelineNavigate } from '../utils/routing';
 interface AppSidebarProps {
   user: User;
   pendingReviewCount?: number;
+  unreadNotificationCount?: number;
   onNavigate?: () => void;
   onLogout: () => void;
 }
@@ -23,6 +26,7 @@ interface AppSidebarProps {
 export const AppSidebar: React.FC<AppSidebarProps> = ({
   user,
   pendingReviewCount = 0,
+  unreadNotificationCount = 0,
   onNavigate,
   onLogout,
 }) => {
@@ -99,6 +103,13 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => goTo('/managed-repos/governance')}
+            className={`btn code-pipeline-sidebar__nav-btn--compact ${isActive('/managed-repos/governance') ? 'btn-primary' : 'btn-secondary'}`}
+          >
+            <BarChart3 size={15} /> 治理大盘与周报
+          </button>
+          <button
+            type="button"
             onClick={() => goTo('/managed-repos/hub')}
             className={`btn code-pipeline-sidebar__nav-btn--compact ${isActive('/managed-repos/hub') ? 'btn-primary' : 'btn-secondary'}`}
           >
@@ -121,6 +132,17 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
             className={`btn code-pipeline-sidebar__nav-btn--compact ${isActive('/managed-repos/branch-health') ? 'btn-primary' : 'btn-secondary'}`}
           >
             <Activity size={15} /> 分支健康与清理
+          </button>
+          <button
+            type="button"
+            onClick={() => goTo('/managed-repos/notifications')}
+            className={`btn code-pipeline-sidebar__nav-btn--compact ${isActive('/managed-repos/notifications') ? 'btn-primary' : 'btn-secondary'}`}
+          >
+            <Bell size={15} />
+            <span className="code-pipeline-sidebar__nav-label">站内通知中心</span>
+            {unreadNotificationCount > 0 && (
+              <span className="code-pipeline-sidebar__badge">{unreadNotificationCount}</span>
+            )}
           </button>
 
           <div className="code-pipeline-sidebar__divider" />

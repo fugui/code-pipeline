@@ -25,6 +25,7 @@ import {
   type ManagedGroup,
   type SystemUserOption,
 } from '../types'
+import { STANDARD_EXEMPT_TAGS } from '../../../utils/governanceHelpers'
 import { ArchBindingPanel } from './ArchBindingPanel'
 
 export interface CreateRepoModalProps {
@@ -45,6 +46,8 @@ export interface CreateRepoModalProps {
   newRepoTags: string
   newRepoDescription: string
   newRepoDefaultBranch: string
+  archBindMode: 'existing' | 'exempt'
+  exemptReason: string
   archBindings: ApprovalArchBindingItem[]
   isSubmitting: boolean
   onClose: () => void
@@ -62,6 +65,8 @@ export interface CreateRepoModalProps {
   onRepoTagsChange: (val: string) => void
   onRepoDescriptionChange: (val: string) => void
   onRepoDefaultBranchChange: (val: string) => void
+  onArchBindModeChange: (val: 'existing' | 'exempt') => void
+  onExemptReasonChange: (val: string) => void
   onArchBindingsChange: React.Dispatch<React.SetStateAction<ApprovalArchBindingItem[]>>
   onRefreshArchTree: () => void
 }
@@ -84,6 +89,8 @@ export const CreateRepoModal: React.FC<CreateRepoModalProps> = ({
   newRepoTags,
   newRepoDescription,
   newRepoDefaultBranch,
+  archBindMode,
+  exemptReason,
   archBindings,
   isSubmitting,
   onClose,
@@ -101,9 +108,23 @@ export const CreateRepoModal: React.FC<CreateRepoModalProps> = ({
   onRepoTagsChange,
   onRepoDescriptionChange,
   onRepoDefaultBranchChange,
+  onArchBindModeChange,
+  onExemptReasonChange,
   onArchBindingsChange,
   onRefreshArchTree,
 }) => {
+  const currentTagsList = newRepoTags
+    .split(',')
+    .map(t => t.trim())
+    .filter(Boolean)
+
+  const toggleExemptTag = (tag: string) => {
+    const exists = currentTagsList.some(t => t.toLowerCase() === tag.toLowerCase())
+    const next = exists
+      ? currentTagsList.filter(t => t.toLowerCase() !== tag.toLowerCase())
+      : [...currentTagsList, tag]
+    onRepoTagsChange(next.join(', '))
+  }
   const ownerPickerRef = useRef<HTMLDivElement>(null)
   useOutsideClick(ownerPickerRef, () => onShowOwnerDropdownChange(false))
 
@@ -359,20 +380,86 @@ export const CreateRepoModal: React.FC<CreateRepoModalProps> = ({
               </div>
             </div>
 
-            {/* 架构元素强制绑定面板（树状选择父级 + 直接下级单表行内编辑 Path） */}
-            <ArchBindingPanel
-              archTree={archTree}
-              archBindings={archBindings}
-              onArchBindingsChange={onArchBindingsChange}
-              onRefreshArchTree={onRefreshArchTree}
-              showArchManageLink
-              clearBindingsOnParentChange
-              resetKey={open}
-              onParentChange={(_parentId, node) => {
-                onRepoProductIDChange(node?.product_id ?? '')
-                onRepoSubsystemIDChange(node?.subsystem_id ?? '')
-              }}
-            />
+            <div className="code-mrepo-field-group">
+              <label className="code-mrepo-label">架构绑定策略</label>
+              <div className="code-mrepo-radio-row">
+                <label className="code-mrepo-radio-label">
+                  <input
+                    type="radio"
+                    name="archBindMode"
+                    value="existing"
+                    checked={archBindMode === 'existing'}
+                    onChange={() => onArchBindModeChange('existing')}
+                  />
+                  <span className="code-mrepo-radio-main">绑定已有架构元素</span>
+                  <span className="code-mrepo-radio-sub">(标准业务仓推荐)</span>
+                </label>
+                <label className="code-mrepo-radio-label">
+                  <input
+                    type="radio"
+                    name="archBindMode"
+                    value="exempt"
+                    checked={archBindMode === 'exempt'}
+                    onChange={() => onArchBindModeChange('exempt')}
+                  />
+                  <span className="code-mrepo-radio-main">工具 / 验证仓豁免绑定</span>
+                  <span className="code-mrepo-radio-sub">(免同步 CodeBench)</span>
+                </label>
+              </div>
+            </div>
+
+            {archBindMode === 'exempt' ? (
+              <div className="code-mrepo-drawer-card">
+                <div className="code-mrepo-field-group">
+                  <label className="code-mrepo-label">
+                    选择标准豁免标签（至少选 1 项，同步写入 TAG） <span className="code-mrepo-required">*</span>
+                  </label>
+                  <div className="code-mrepo-machine-box">
+                    {STANDARD_EXEMPT_TAGS.map(tag => {
+                      const active = currentTagsList.some(t => t.toLowerCase() === tag.toLowerCase())
+                      return (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={() => toggleExemptTag(tag)}
+                          className={`btn btn-small ${active ? 'btn-primary' : 'btn-secondary'}`}
+                        >
+                          {tag}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+                <div className="code-mrepo-field-group">
+                  <label className="code-mrepo-label">
+                    工具/验证仓豁免理由 <span className="code-mrepo-required">*</span>
+                  </label>
+                  <textarea
+                    rows={2}
+                    required
+                    placeholder="请说明仓库用途（例如：内部压测工具/架构验证 PoC 仓，不承载生产交付模块）"
+                    value={exemptReason}
+                    onChange={e => onExemptReasonChange(e.target.value)}
+                    className="code-mrepo-textarea"
+                  />
+                </div>
+              </div>
+            ) : (
+              /* 架构元素强制绑定面板（树状选择父级 + 直接下级单表行内编辑 Path） */
+              <ArchBindingPanel
+                archTree={archTree}
+                archBindings={archBindings}
+                onArchBindingsChange={onArchBindingsChange}
+                onRefreshArchTree={onRefreshArchTree}
+                showArchManageLink
+                clearBindingsOnParentChange
+                resetKey={open}
+                onParentChange={(_parentId, node) => {
+                  onRepoProductIDChange(node?.product_id ?? '')
+                  onRepoSubsystemIDChange(node?.subsystem_id ?? '')
+                }}
+              />
+            )}
 
             {/* 3. 技术规格与分类 */}
             <div className="code-mrepo-create-section code-mrepo-create-section--spaced">
@@ -450,10 +537,14 @@ export const CreateRepoModal: React.FC<CreateRepoModalProps> = ({
               <Lock size={16} className="code-mrepo-sync-lock-icon" />
               <div className="code-mrepo-sync-card-text">
                 <span className="code-mrepo-sync-card-title">
-                  强制同步纳管至 CodeBench 共享台账并绑定所选架构元素
+                  {archBindMode === 'exempt'
+                    ? '工具/验证仓豁免绑定模式：免除 CodeBench 架构绑定'
+                    : '强制同步纳管至 CodeBench 共享台账并绑定所选架构元素'}
                 </span>
                 <span className="code-mrepo-sync-card-desc">
-                  审核核准后将自动完成远程仓库创建、CodeBench 纳管与架构元素原子绑定，不可关闭
+                  {archBindMode === 'exempt'
+                    ? '审核核准后将自动创建远程代码仓并保留合规基线看护，后续可随时在详情中发起架构补绑'
+                    : '审核核准后将自动完成远程仓库创建、CodeBench 纳管与架构元素原子绑定，不可关闭'}
                 </span>
               </div>
             </div>

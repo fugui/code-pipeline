@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { Drawer, Pagination, getDepartmentDisplayPath, useConfirm, usePagination, useToast } from '@code/common'
 import {
   AlertTriangle,
+  Archive,
   CheckCircle2,
   Clock,
   Eye,
@@ -15,7 +16,7 @@ import {
   Undo2,
   XCircle,
 } from 'lucide-react'
-import type { ApprovalCapabilities, ManagedRepoApproval } from '../types'
+import type { ApprovalCapabilities, ArchiveEvidenceSnapshot, ManagedRepoApproval } from '../types'
 import {
   getApprovalCapabilities,
   getErrorMessage,
@@ -29,9 +30,22 @@ import { usePipelineNavigate } from '../utils/routing'
 import './ManagedApprovals.css'
 
 type ApprovalStatusFilter = 'pending' | 'approved' | 'rejected' | 'withdrawn' | 'all'
-type ApprovalTypeFilter = 'repo_create' | 'arch_bind' | 'protected_branch' | 'all'
+type ApprovalTypeFilter = 'repo_create' | 'arch_bind' | 'protected_branch' | 'archive' | 'all'
 type ApprovalViewMode = 'pending_my_review' | 'mine' | 'all'
 type ActivePageTab = 'approvals' | 'reviewers'
+
+function parseArchiveEvidence(raw: ManagedRepoApproval['archive_evidence']): ArchiveEvidenceSnapshot | null {
+  if (!raw) return null
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw) as unknown
+      return parsed && typeof parsed === 'object' ? (parsed as ArchiveEvidenceSnapshot) : null
+    } catch {
+      return null
+    }
+  }
+  return typeof raw === 'object' ? raw : null
+}
 
 interface ManagedApprovalsProps {
   isAdmin?: boolean
@@ -146,7 +160,9 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
         showToast(
           selectedApproval.type === 'arch_bind'
             ? '审批已通过，但同步至 CodeBench 或绑定架构元素失败，请在详情中点击重试补偿'
-            : '代码仓已创建，但同步至 CodeBench 或绑定架构元素失败，请在详情中点击重试补偿',
+            : selectedApproval.type === 'archive'
+              ? '归档审批已通过，但同步外部归档或台账状态部分失败，请在详情中点击重试补偿'
+              : '代码仓已创建，但同步至 CodeBench 或绑定架构元素失败，请在详情中点击重试补偿',
           'warning',
         )
         setSelectedApproval(updated)
@@ -154,9 +170,11 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
         const approveMsg =
           selectedApproval.type === 'arch_bind'
             ? '已核准通过，自动完成架构元素绑定与 CodeBench 台账纳管'
-            : selectedApproval.type === 'repo_create'
-              ? '已核准通过，自动完成物理创建与架构绑定'
-              : '已核准通过，已自动下发保护分支规则'
+            : selectedApproval.type === 'archive'
+              ? '已核准通过，已完成代码仓软归档与同步联动'
+              : selectedApproval.type === 'repo_create'
+                ? '已核准通过，自动完成物理创建与相关台账配置'
+                : '已核准通过，已自动下发保护分支规则'
         showToast(targetAction === 'approve' ? approveMsg : '已成功驳回申请单', 'success')
         closeModal()
       }
@@ -219,6 +237,13 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
 
   const renderArchSummaryBadges = (app: ManagedRepoApproval) => {
     if (app.type !== 'repo_create' && app.type !== 'arch_bind') return null
+    if (app.arch_bind_mode === 'exempt') {
+      return (
+        <span className="badge code-approvals-pill code-approvals-pill--lang">
+          <ShieldCheck size={11} /> 工具/验证仓豁免绑定
+        </span>
+      )
+    }
     if (app.arch_bind_mode === 'existing' && Array.isArray(app.arch_bindings) && app.arch_bindings.length > 0) {
       return (
         <span className="badge code-approvals-pill code-approvals-pill--arch">
@@ -337,6 +362,7 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
                 <option value="all">全部类型</option>
                 <option value="repo_create">新建代码仓申请</option>
                 <option value="arch_bind">架构绑定申请</option>
+                <option value="archive">代码仓归档申请</option>
                 <option value="protected_branch">保护分支申请</option>
               </select>
             </div>
@@ -380,6 +406,10 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
                             <span className="badge badge-success code-approvals-badge--inline">
                               <Layers size={12} /> 架构绑定
                             </span>
+                          ) : app.type === 'archive' ? (
+                            <span className="badge badge-danger code-approvals-badge--inline">
+                              <Archive size={12} /> 归档审批
+                            </span>
                           ) : (
                             <span className="badge badge-warning code-approvals-badge--inline">
                               <GitBranch size={12} /> 保护分支
@@ -391,7 +421,7 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
                             <span>
                               {app.type === 'repo_create'
                                 ? app.repo_name
-                                : app.type === 'arch_bind'
+                                : app.type === 'arch_bind' || app.type === 'archive'
                                   ? app.repo?.name || app.repo_name || `仓库 #${app.repo_id}`
                                   : `${app.repo?.name || app.repo_name || '仓库'} (${app.target_branch})`}
                             </span>
@@ -521,6 +551,10 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
               <span className="badge badge-success code-approvals-drawer-badge">
                 <Layers size={13} /> 架构绑定
               </span>
+            ) : selectedApproval.type === 'archive' ? (
+              <span className="badge badge-danger code-approvals-drawer-badge">
+                <Archive size={13} /> 归档审批
+              </span>
             ) : (
               <span className="badge badge-warning code-approvals-drawer-badge">
                 <GitBranch size={13} /> 保护分支
@@ -542,7 +576,9 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
                     ? '代码仓核心元数据'
                     : selectedApproval.type === 'arch_bind'
                       ? '代码仓架构绑定信息'
-                      : '分支与仓库配置'}
+                      : selectedApproval.type === 'archive'
+                        ? '代码仓归档评估与核准证据'
+                        : '分支与仓库配置'}
                 </div>
 
                 {selectedApproval.type === 'repo_create' ? (
@@ -563,11 +599,54 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
                     </div>
                     <div className="code-approvals-kv">
                       <span className="code-approvals-kv-label">4. 同步纳管策略:</span>
-                      <span className="code-badge code-badge--success">
-                        强制同步至 CodeBench 并绑定架构元素
-                      </span>
+                      {selectedApproval.arch_bind_mode === 'exempt' ? (
+                        <span className="code-badge code-badge--warning">
+                          工具/验证仓豁免模式（不同步 CodeBench 架构树）
+                        </span>
+                      ) : (
+                        <span className="code-badge code-badge--success">
+                          强制同步至 CodeBench 并绑定架构元素
+                        </span>
+                      )}
                     </div>
                   </>
+                ) : selectedApproval.type === 'archive' ? (
+                  (() => {
+                    const ev = parseArchiveEvidence(selectedApproval.archive_evidence)
+                    return (
+                      <>
+                        <div className="code-approvals-kv">
+                          <span className="code-approvals-kv-label">1. 归属代码组:</span>
+                          <span className="code-approvals-kv-value">{selectedApproval.group?.full_path || '-'}</span>
+                        </div>
+                        <div className="code-approvals-kv">
+                          <span className="code-approvals-kv-label">2. 目标代码仓:</span>
+                          <span className="code-approvals-kv-repo">
+                            {selectedApproval.repo?.name || selectedApproval.repo_name || `仓库 #${selectedApproval.repo_id}`}
+                          </span>
+                        </div>
+                        <div className="code-approvals-kv">
+                          <span className="code-approvals-kv-label">3. 四象限评估:</span>
+                          <span className="code-approvals-kv-value">
+                            {ev?.quadrant_label || ev?.quadrant || '-'} ({ev?.activity_label || ev?.activity_tier || '无活跃快照'})
+                          </span>
+                        </div>
+                        <div className="code-approvals-kv">
+                          <span className="code-approvals-kv-label">4. 关联状态:</span>
+                          <span className="code-approvals-kv-value">
+                            分支 {ev?.branch_count ?? '-'} · 架构 {ev?.arch_bound ? '已绑' : '未绑'} · CI {ev?.ci_connected ? '已接' : '未接'}
+                          </span>
+                        </div>
+                        <div className="code-approvals-kv">
+                          <span className="code-approvals-kv-label">5. Owner 确认:</span>
+                          <span className="code-approvals-kv-value">
+                            {ev?.owner_confirm_mode === 'timeout_30d' ? '静默公告满 30 天兜底确认' : 'Owner 确认归档'}
+                            {ev?.owner_confirm_note ? `（${ev.owner_confirm_note}）` : ''}
+                          </span>
+                        </div>
+                      </>
+                    )
+                  })()
                 ) : selectedApproval.type === 'arch_bind' ? (
                   <>
                     <div className="code-approvals-kv">
@@ -630,7 +709,7 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
                   </span>
                 </div>
 
-                {(selectedApproval.type === 'repo_create' || selectedApproval.type === 'arch_bind') && selectedApproval.owner && (
+                {(selectedApproval.type === 'repo_create' || selectedApproval.type === 'arch_bind' || selectedApproval.type === 'archive') && selectedApproval.owner && (
                   <div className="code-approvals-kv--top">
                     <span className="code-approvals-kv-label">仓库责任人:</span>
                     <span className="code-approvals-kv-value">
@@ -666,13 +745,20 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
               </div>
             </div>
 
-            {/* 架构元素绑定信息面板 */}
+            {/* 架构元素绑定或豁免说明面板 */}
             {(selectedApproval.type === 'repo_create' || selectedApproval.type === 'arch_bind') && (
               <div className="code-approvals-panel">
                 <div className="code-approvals-panel-heading code-approvals-panel-heading--tight">
-                  架构元素绑定信息
+                  {selectedApproval.arch_bind_mode === 'exempt' ? '工具/验证仓豁免绑定说明' : '架构元素绑定信息'}
                 </div>
-                {selectedApproval.arch_bind_mode === 'existing' &&
+                {selectedApproval.arch_bind_mode === 'exempt' ? (
+                  <div className="code-approvals-reason-box">
+                    <strong>豁免理由：</strong>{selectedApproval.exempt_reason || '（未填写）'}
+                    <div className="code-approvals-subtext code-approvals-subtext--mt">
+                      仓库标签：{selectedApproval.tags || '-'}（审核通过后将创建被管仓并免除 CodeBench 架构绑定）
+                    </div>
+                  </div>
+                ) : selectedApproval.arch_bind_mode === 'existing' &&
                 Array.isArray(selectedApproval.arch_bindings) &&
                 selectedApproval.arch_bindings.length > 0 ? (
                   <div className="code-approvals-arch-table-wrap">
@@ -738,7 +824,9 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
                           <CheckCircle2 size={12} />{' '}
                           {selectedApproval.type === 'arch_bind'
                             ? '已完成架构绑定与 CodeBench 自动纳管'
-                            : '已完成远端建仓与架构绑定'}
+                            : selectedApproval.arch_bind_mode === 'exempt'
+                              ? '已完成远端建仓（豁免架构绑定）'
+                              : '已完成远端建仓与架构绑定'}
                         </span>
                       )}
                       {selectedApproval.bench_repo_id && (
@@ -768,6 +856,43 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
                     )}
                   </div>
                 )}
+              </div>
+            )}
+
+            {/* 归档审批落地状态（含部分失败重试） */}
+            {selectedApproval.type === 'archive' && selectedApproval.status === 'approved' && (
+              <div className="code-approvals-panel">
+                <div className="code-approvals-provision-box">
+                  <div className="code-approvals-provision-row">
+                    <span>归档联动状态:</span>
+                    {selectedApproval.provision_status === 'partial_failed' ? (
+                      <span className="badge badge-danger code-approvals-badge--inline">
+                        <AlertTriangle size={12} /> 平台已软归档，远端/台账联动部分失败
+                      </span>
+                    ) : (
+                      <span className="badge badge-success code-approvals-badge--inline">
+                        <CheckCircle2 size={12} /> 已完成平台软归档与联动停用
+                      </span>
+                    )}
+                  </div>
+                  {selectedApproval.provision_error && (
+                    <div className="code-approvals-provision-error">
+                      失败详情: {selectedApproval.provision_error}
+                    </div>
+                  )}
+                  {selectedApproval.can_retry_provision && (
+                    <div className="code-approvals-provision-actions">
+                      <button
+                        type="button"
+                        disabled={isProcessing}
+                        onClick={() => handleRetryProvision(selectedApproval)}
+                        className="btn btn-primary btn-small"
+                      >
+                        <RotateCcw size={13} /> {isProcessing ? '正在重试...' : '重试归档同步联动'}
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 

@@ -9,3 +9,4 @@ export * from './approvals';
 export * from './compliance';
 export * from './codehubOAuth';
 export * from './committers';
+export * from './governance';

@@ -1,0 +1,330 @@
+/* ==========================================================================
+   ManagedGovernance 页面样式 (BEM: .code-gov-*)
+   复用 @code/common theme.css 语义变量，支持亮暗双模主题
+   ========================================================================== */
+
+.code-gov-page {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.code-gov-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.code-gov-title-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.code-gov-title-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-md);
+  background: var(--color-primary-subtle);
+  color: var(--color-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.code-gov-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+.code-gov-subtitle {
+  margin: 4px 0 0;
+  font-size: 13.5px;
+  color: var(--color-text-secondary);
+}
+
+.code-gov-header-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.code-gov-tabs {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* ── Summary Cards ── */
+.code-gov-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 14px;
+}
+
+.code-gov-summary-card {
+  padding: 16px 18px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-primary);
+  background: var(--color-bg-surface);
+  border-left-width: 4px;
+  border-left-style: solid;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: pointer;
+  transition: var(--transition-normal);
+  text-align: left;
+}
+
+.code-gov-summary-card--active {
+  box-shadow: var(--shadow-md);
+  border-color: var(--color-primary);
+}
+
+.code-gov-summary-card--success { border-left-color: var(--color-success); }
+.code-gov-summary-card--warning { border-left-color: var(--color-warning); }
+.code-gov-summary-card--danger { border-left-color: var(--color-danger); }
+.code-gov-summary-card--info { border-left-color: var(--color-info); }
+.code-gov-summary-card--neutral { border-left-color: var(--color-text-muted); }
+
+.code-gov-summary-label {
+  font-size: 13px;
+  color: var(--color-text-secondary);
+  font-weight: 500;
+}
+
+.code-gov-summary-value {
+  font-size: 26px;
+  font-weight: 700;
+  color: var(--color-text-primary);
+  line-height: 1.2;
+}
+
+.code-gov-summary-hint {
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+/* ── Filters & Banners ── */
+.code-gov-banner {
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-primary);
+  background: var(--color-info-subtle);
+  color: var(--color-text-primary);
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.code-gov-filter-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.code-gov-filter-select {
+  min-width: 145px;
+  width: auto;
+}
+
+.code-gov-filter-search {
+  min-width: 210px;
+  flex: 1;
+  max-width: 300px;
+}
+
+/* ── Badges ── */
+.code-gov-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.code-gov-badge--success { background: var(--color-success-subtle); color: var(--color-success); }
+.code-gov-badge--warning { background: var(--color-warning-subtle); color: var(--color-warning); }
+.code-gov-badge--danger { background: var(--color-danger-subtle); color: var(--color-danger); }
+.code-gov-badge--info { background: var(--color-info-subtle); color: var(--color-info); }
+.code-gov-badge--neutral { background: var(--color-bg-muted); color: var(--color-text-secondary); }
+
+.code-gov-delta--positive { color: var(--color-success); font-weight: 600; font-size: 12px; }
+.code-gov-delta--negative { color: var(--color-danger); font-weight: 600; font-size: 12px; }
+.code-gov-delta--neutral { color: var(--color-text-muted); font-size: 12px; }
+
+.code-gov-subtext {
+  display: block;
+  font-size: 12px;
+  color: var(--color-text-muted);
+  margin-top: 2px;
+}
+
+/* ── Table & Trend Chart ── */
+.code-gov-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.code-gov-table {
+  width: 100%;
+  font-size: 13.5px;
+}
+
+.code-gov-row--clickable {
+  cursor: pointer;
+}
+
+.code-gov-row--clickable:hover {
+  background: var(--color-bg-muted);
+}
+
+.code-gov-progress-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 14px;
+}
+
+.code-gov-progress-card {
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-primary);
+  background: var(--color-bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.code-gov-progress-title {
+  font-size: 12.5px;
+  color: var(--color-text-secondary);
+}
+
+.code-gov-progress-main {
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+.code-gov-progress-detail {
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+.code-gov-chart-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.code-gov-chart-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.code-gov-chart-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  font-size: 12.5px;
+  color: var(--color-text-secondary);
+}
+
+.code-gov-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.code-gov-legend-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+}
+
+.code-gov-legend-dot--primary { background: var(--color-primary); }
+.code-gov-legend-dot--success { background: var(--color-success); }
+.code-gov-legend-dot--warning { background: var(--color-warning); }
+.code-gov-legend-dot--danger { background: var(--color-danger); }
+
+.code-gov-svg {
+  width: 100%;
+  height: 220px;
+  display: block;
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-surface);
+}
+
+.code-gov-chart-axis {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+.code-gov-markdown-pre {
+  background: var(--color-bg-muted);
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--radius-sm);
+  padding: 14px 16px;
+  font-family: var(--font-family-mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  max-height: 440px;
+  overflow-y: auto;
+  color: var(--color-text-primary);
+}
+
+.code-gov-modal-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.code-gov-form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.code-gov-form-label {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.code-gov-modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+@media print {
+  .code-pipeline-sidebar,
+  .code-gov-header-actions,
+  .code-gov-tabs,
+  .code-gov-filter-bar {
+    display: none;
+  }
+}

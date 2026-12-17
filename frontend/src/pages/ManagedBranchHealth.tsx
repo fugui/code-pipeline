@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import {
   AlertTriangle,
   ArrowDownAZ,
@@ -7,6 +8,8 @@ import {
   Filter,
   FolderGit2,
   GitBranch,
+  Hand,
+  Layers,
   RefreshCw,
   RotateCcw,
   Search,
@@ -25,6 +28,8 @@ import {
   notifyManagedRepoBranchOwner,
 } from '../api'
 import { usePipelineNavigate } from '../utils/routing'
+import { BatchCleanupPanel } from './managed-branch-health/BatchCleanupPanel'
+import { BranchClaimsPanel } from './managed-branch-health/BranchClaimsPanel'
 import './ManagedBranchHealth.css'
 
 interface ManagedBranchHealthProps {
@@ -36,6 +41,7 @@ interface ManagedBranchHealthProps {
 
 type BranchStatusFilter = 'all' | 'unmerged_stale' | 'merged_stale' | 'active'
 type RepoSortMode = 'stale_desc' | 'name_asc'
+type BranchHealthTab = 'audit' | 'cleanup' | 'claims'
 
 function getRepoStaleCount(repo: ManagedRepository): number {
   return (repo.stale_unmerged_count || 0) + (repo.stale_merged_count || 0)
@@ -56,6 +62,32 @@ export const ManagedBranchHealth: React.FC<ManagedBranchHealthProps> = ({
   const { navigateModule } = usePipelineNavigate()
   const { showToast } = useToast()
   const confirmDialog = useConfirm()
+  const [searchParams, setSearchParams] = useSearchParams()
+
+  const rawTab = searchParams.get('tab')
+  const claimTokenParam = searchParams.get('claim_token') || ''
+  const resolveTab = (raw: string | null): BranchHealthTab => {
+    if (raw === 'claims') return 'claims'
+    if (raw === 'cleanup' && isAdmin) return 'cleanup'
+    return 'audit'
+  }
+  const [pageTab, setPageTab] = useState<BranchHealthTab>(() => resolveTab(rawTab))
+
+  useEffect(() => {
+    if (rawTab === 'claims' || (rawTab === 'cleanup' && isAdmin) || rawTab === 'audit') {
+      setPageTab(rawTab)
+    }
+  }, [rawTab, isAdmin])
+
+  const switchPageTab = (nextTab: BranchHealthTab) => {
+    setPageTab(nextTab)
+    const next = new URLSearchParams(searchParams)
+    next.set('tab', nextTab)
+    if (nextTab !== 'claims') {
+      next.delete('claim_token')
+    }
+    setSearchParams(next, { replace: true })
+  }
 
   const [repos, setRepos] = useState<ManagedRepository[]>([])
   const [loading, setLoading] = useState(false)
@@ -284,9 +316,48 @@ export const ManagedBranchHealth: React.FC<ManagedBranchHealthProps> = ({
   const tableColCount = isAdmin ? 6 : 5
 
   return (
-    <div
-      className={`code-split-layout${isEmbedded ? ' code-split-layout--embedded' : ''} code-branch-health-layout`}
-    >
+    <div className="code-branch-health-shell">
+      <div className="code-card code-branch-health-top-tabs">
+        <div className="code-branch-health-top-tab-group">
+          <button
+            type="button"
+            onClick={() => switchPageTab('audit')}
+            className={`btn btn-small ${pageTab === 'audit' ? 'btn-primary' : 'btn-secondary'}`}
+          >
+            <GitBranch size={14} /> 单仓分支审计
+          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => switchPageTab('cleanup')}
+              className={`btn btn-small ${pageTab === 'cleanup' ? 'btn-primary' : 'btn-secondary'}`}
+            >
+              <Layers size={14} /> 跨仓批量清理编排 (R3)
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => switchPageTab('claims')}
+            className={`btn btn-small ${pageTab === 'claims' ? 'btn-primary' : 'btn-secondary'}`}
+          >
+            <Hand size={14} /> 未合并分支认领台账 (R4)
+          </button>
+        </div>
+      </div>
+
+      {pageTab === 'cleanup' && isAdmin ? (
+        <BatchCleanupPanel apiBase={apiBase} token={token} />
+      ) : pageTab === 'claims' ? (
+        <BranchClaimsPanel
+          isAdmin={isAdmin}
+          apiBase={apiBase}
+          token={token}
+          initialClaimToken={claimTokenParam}
+        />
+      ) : (
+        <div
+          className={`code-split-layout${isEmbedded ? ' code-split-layout--embedded' : ''} code-branch-health-layout code-branch-health-split-body`}
+        >
       {/* 左侧代码仓导航栏 */}
       <aside className="code-card code-split-sidebar code-branch-health-sidebar">
         <div className="flex-between code-branch-health-sidebar-header">
@@ -752,7 +823,12 @@ export const ManagedBranchHealth: React.FC<ManagedBranchHealthProps> = ({
                             ? new Date(b.last_commit_time).toLocaleString('zh-CN', { hour12: false })
                             : '-'}
                         </td>
-                        <td className="code-branch-health-author-cell">{commitAuthor}</td>
+                        <td className="code-branch-health-author-cell">
+                          <div>{commitAuthor}</div>
+                          {b.last_author_email && (
+                            <div className="code-branch-health-subtext">{b.last_author_email}</div>
+                          )}
+                        </td>
                         <td>
                           {normalizedStatus === 'merged_stale' && (
                             <span className="code-badge code-badge--warning code-branch-health-status-badge">
@@ -779,6 +855,8 @@ export const ManagedBranchHealth: React.FC<ManagedBranchHealthProps> = ({
           </div>
         </div>
       </div>
+        </div>
+      )}
     </div>
   )
 }
