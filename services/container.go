@@ -183,9 +183,13 @@ func NewContainer(db *gorm.DB, cfg *models.Config, opts *ContainerOptions) *Cont
 	approvalsSvc := reposvc.NewApprovalService(store.Approvals, store.ApprovalReviewers, store.Users, store.ManagedGroups, store.ManagedRepos, chClient, bClient)
 	approvalsSvc.SetBaselineInitializer(remediationSvc)
 	approvalsSvc.SetCodeRepoRepo(store.CodeRepos)
+	approvalsSvc.SetConfig(cfg)
+	approvalsSvc.SetQuadrantEvidenceProvider(governanceSvc)
+	approvalsSvc.SetNotifier(governanceSvc)
 
 	managedReposSvc := reposvc.NewRepoService(store.ManagedRepos, store.ManagedGroups, store.Users, store.CodeRepos, chClient, bClient, branchAuditor)
 	managedReposSvc.SetApprovalRepo(store.Approvals)
+	managedReposSvc.SetConfig(cfg)
 
 	return &Container{
 		Store:           store,

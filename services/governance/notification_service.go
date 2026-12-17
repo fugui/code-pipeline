@@ -202,6 +202,25 @@ func (s *Service) MarkMyNotificationRead(ctx context.Context, userID, notificati
 	return n, nil
 }
 
+// NotifyApprovalEvent 实现 repo.ApprovalEventNotifier 最小接口，用于归档/审批生效时投递站内通知
+func (s *Service) NotifyApprovalEvent(ctx context.Context, recipientID uint, category, severity, title, content, linkPath, resourceType, resourceID string) {
+	if recipientID == 0 {
+		return
+	}
+	if _, _, err := s.SendNotification(ctx, SendNotificationInput{
+		RecipientID:  recipientID,
+		Category:     category,
+		Severity:     severity,
+		Title:        title,
+		Content:      content,
+		LinkPath:     linkPath,
+		ResourceType: resourceType,
+		ResourceID:   resourceID,
+	}); err != nil {
+		log.Printf("[ApprovalNotifier] 发送通知失败 (user=%d): %v", recipientID, err)
+	}
+}
+
 // MarkAllMyNotificationsRead 将当前用户全部未读通知标记为已读
 func (s *Service) MarkAllMyNotificationsRead(ctx context.Context, userID uint) (int64, error) {
 	if userID == 0 {

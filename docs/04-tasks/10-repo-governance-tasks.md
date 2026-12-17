@@ -9,7 +9,7 @@
 - [x] **M0**：SDD 全套规范文档、R1/R6 SQL 脚本、R7 服务账号与权限矩阵文档
 - [x] **M1**：R0 巡检调度加固（分布式锁 + `PostCycleHook` + `is_hidden` 过滤 + `last_author_email`）、5 张 `pipeline_` 模型与仓储底座
 - [x] **M2**：站内通知基础设施 + 可插拔 Webhook + R1 四象限评估服务 + R5 豁免到期提醒与续期 + 每日快照采集
-- [ ] **M3**：R2 归档审批流 + 可逆恢复 + 封堵绕过入口 + R7 工具/验证仓建仓豁免
+- [x] **M3**：R2 归档审批流 + 可逆恢复 + 封堵绕过入口 + R7 工具/验证仓建仓豁免
 - [ ] **M4**：R3 跨仓批量分支清理编排（Dry-Run / Worker 池 / 恢复）+ R4 未合并分支认领与超期分级升级
 - [ ] **M5**：R6 治理看板后端聚合（排行榜、周环比、趋势、进度、周报导出）
 - [ ] **M6**：全链路前端页面与交互闭环（通知中心、治理中心、审批/大盘/分支健康/合规升级）+ 终验交付
@@ -39,10 +39,10 @@
 - [x] M2.5 完成 M2 表驱动 + 隔离库单测与全量门禁
 
 ## M3：R2 归档审批与恢复 + R7 工具仓豁免
-- [ ] M3.1 `ApprovalReviewerService` 支持 `archive` 类型；`ApprovalService` 实现 `archive` 审批创建/证据采集/批准/远端归档灰度开关/重试
-- [ ] M3.2 封堵 `ToggleArchive` 直接归档入口；新增 `RepoService.RestoreArchive` + `POST /managed-repos/:id/restore`
-- [ ] M3.3 `ApprovalService` 支持 `repo_create` 的 `arch_bind_mode="exempt"`（工具/验证仓标准标签与理由校验）
-- [ ] M3.4 完成 M3 隔离库单测（同步审视既有归档/审批单测）与全量门禁
+- [x] M3.1 `ApprovalReviewerService` 支持 `archive` 类型；`ApprovalService` 实现 `archive` 审批创建/证据采集/批准/远端归档灰度开关/重试
+- [x] M3.2 封堵 `ToggleArchive` 直接归档入口；新增 `RepoService.RestoreArchive` + `POST /managed-repos/:id/restore`
+- [x] M3.3 `ApprovalService` 支持 `repo_create` 的 `arch_bind_mode="exempt"`（工具/验证仓标准标签与理由校验）
+- [x] M3.4 完成 M3 隔离库单测（同步审视既有归档/审批单测）与全量门禁
 
 ## M4：R3 批量分支清理 + R4 未合并分支认领
 - [ ] M4.1 实现 `BranchCleanupService`（安全白名单 Fail-Closed、Dry-Run、有界 Worker 池、限流联动、取消/重试、按 `commit_hash` 恢复、优雅停机）

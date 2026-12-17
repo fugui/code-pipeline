@@ -47,25 +47,28 @@ type ArchTreeNodeVO struct {
 
 // CreateApprovalInput 提交代码仓或保护分支创建申请入参
 type CreateApprovalInput struct {
-	Type           string                           `json:"type" binding:"required"`
-	ManagedGroupID uint                             `json:"managed_group_id"`
-	RepoName       string                           `json:"repo_name"`
-	RepoID         *uint                            `json:"repo_id"`
-	TargetBranch   string                           `json:"target_branch"`
-	BaseBranch     string                           `json:"base_branch"`
-	MultiRepoIDs   []uint                           `json:"multi_repo_ids"`
-	Reason         string                           `json:"reason"`
-	OwnerID        *uint                            `json:"owner_id"`
-	SubsystemID    *uint                            `json:"subsystem_id"`
-	DepartmentID   *uint                            `json:"department_id"`
-	Language       string                           `json:"language"`
-	MachineType    string                           `json:"machine_type"`
-	Tags           string                           `json:"tags"`
-	Description    string                           `json:"description"`
-	DefaultBranch  string                           `json:"default_branch"`
-	SyncToBench    *bool                            `json:"sync_to_bench"`
-	ArchBindMode   string                           `json:"arch_bind_mode"`
-	ArchBindings   []models.ApprovalArchBindingItem `json:"arch_bindings"`
+	Type                    string                           `json:"type" binding:"required"`
+	ManagedGroupID          uint                             `json:"managed_group_id"`
+	RepoName                string                           `json:"repo_name"`
+	RepoID                  *uint                            `json:"repo_id"`
+	TargetBranch            string                           `json:"target_branch"`
+	BaseBranch              string                           `json:"base_branch"`
+	MultiRepoIDs            []uint                           `json:"multi_repo_ids"`
+	Reason                  string                           `json:"reason"`
+	OwnerID                 *uint                            `json:"owner_id"`
+	SubsystemID             *uint                            `json:"subsystem_id"`
+	DepartmentID            *uint                            `json:"department_id"`
+	Language                string                           `json:"language"`
+	MachineType             string                           `json:"machine_type"`
+	Tags                    string                           `json:"tags"`
+	Description             string                           `json:"description"`
+	DefaultBranch           string                           `json:"default_branch"`
+	SyncToBench             *bool                            `json:"sync_to_bench"`
+	ArchBindMode            string                           `json:"arch_bind_mode"`
+	ArchBindings            []models.ApprovalArchBindingItem `json:"arch_bindings"`
+	ExemptReason            string                           `json:"exempt_reason"`
+	ArchiveOwnerConfirmMode string                           `json:"archive_owner_confirm_mode"`
+	ArchiveOwnerConfirmNote string                           `json:"archive_owner_confirm_note"`
 }
 
 // BaselineInitializer 为审批建仓与保护分支创建提供解耦的合规初始化契约（消费者定义接口）
@@ -74,17 +77,30 @@ type BaselineInitializer interface {
 	InitializeSafeBaselineForNewRepo(ctx context.Context, repo *models.ManagedRepository, operatorID uint) (string, error)
 }
 
-// ApprovalService 封装代码仓/保护分支审批单流转服务
+// QuadrantEvidenceProvider 为归档审批单采集四象限结构化证据（消费者定义接口，避免与 governance 循环依赖）
+type QuadrantEvidenceProvider interface {
+	GetRepoQuadrantEvidence(ctx context.Context, repoID uint) (map[string]interface{}, error)
+}
+
+// ApprovalEventNotifier 为审批生效事件发送站内通知（消费者定义接口）
+type ApprovalEventNotifier interface {
+	NotifyApprovalEvent(ctx context.Context, recipientID uint, category, severity, title, content, linkPath, resourceType, resourceID string)
+}
+
+// ApprovalService 封装代码仓/保护分支/归档审批单流转服务
 type ApprovalService struct {
-	approvalRepo  repositories.ApprovalRepository
-	reviewerRepo  repositories.ApprovalReviewerRepository
-	userRepo      repositories.UserDeptRepository
-	groupRepo     repositories.ManagedGroupRepository
-	managedRepo   repositories.ManagedRepoRepository
-	codeRepoRepo  repositories.CodeRepoRepository
-	codehubClient codehub.Client
-	benchClient   bench.BenchSyncClient
-	baselineInit  BaselineInitializer
+	approvalRepo     repositories.ApprovalRepository
+	reviewerRepo     repositories.ApprovalReviewerRepository
+	userRepo         repositories.UserDeptRepository
+	groupRepo        repositories.ManagedGroupRepository
+	managedRepo      repositories.ManagedRepoRepository
+	codeRepoRepo     repositories.CodeRepoRepository
+	codehubClient    codehub.Client
+	benchClient      bench.BenchSyncClient
+	baselineInit     BaselineInitializer
+	evidenceProvider QuadrantEvidenceProvider
+	notifier         ApprovalEventNotifier
+	cfg              *models.Config
 }
 
 // SetBaselineInitializer 注入合规基线初始化器（避免容器初始化时的循环依赖）
@@ -95,6 +111,32 @@ func (s *ApprovalService) SetBaselineInitializer(init BaselineInitializer) {
 // SetCodeRepoRepo 注入 CodeBench 代码仓镜像仓储（用于检测存量仓已绑定的架构元素）
 func (s *ApprovalService) SetCodeRepoRepo(r repositories.CodeRepoRepository) {
 	s.codeRepoRepo = r
+}
+
+// SetConfig 注入全局配置（用于读取豁免标签白名单与远端归档灰度开关）
+func (s *ApprovalService) SetConfig(cfg *models.Config) {
+	s.cfg = cfg
+}
+
+// SetQuadrantEvidenceProvider 注入 R1 四象限结构化证据采集器
+func (s *ApprovalService) SetQuadrantEvidenceProvider(p QuadrantEvidenceProvider) {
+	s.evidenceProvider = p
+}
+
+// SetNotifier 注入站内通知回调器
+func (s *ApprovalService) SetNotifier(n ApprovalEventNotifier) {
+	s.notifier = n
+}
+
+func (s *ApprovalService) effectiveExemptTags() []string {
+	if s != nil && s.cfg != nil && len(s.cfg.Governance.ExemptRepoTags) > 0 {
+		return s.cfg.Governance.ExemptRepoTags
+	}
+	return []string{"tool", "verify", "validation", "demo", "sandbox", "工具仓", "验证仓"}
+}
+
+func (s *ApprovalService) remoteArchiveEnabled() bool {
+	return s != nil && s.cfg != nil && s.cfg.Governance.RemoteArchiveEnabled
 }
 
 // NewApprovalService 构造审批领域服务
@@ -326,7 +368,7 @@ func (s *ApprovalService) ListApprovals(ctx context.Context, currentUserID uint,
 		canReview := CanUserReview(user, activeRules, &app, nodeMap)
 		app.CanReview = canReview
 		app.CanWithdraw = app.Status == "pending" && app.ApplicantID == currentUserID
-		app.CanRetryProvision = (app.Type == "repo_create" || app.Type == "arch_bind") &&
+		app.CanRetryProvision = (app.Type == "repo_create" || app.Type == "arch_bind" || app.Type == "archive") &&
 			app.Status == "approved" &&
 			app.ProvisionStatus == "partial_failed" &&
 			app.RepoID != nil &&
@@ -365,7 +407,7 @@ func (s *ApprovalService) CreateApproval(ctx context.Context, applicantID uint, 
 	}
 
 	appType := strings.TrimSpace(req.Type)
-	if appType != "repo_create" && appType != "protected_branch" && appType != "arch_bind" {
+	if appType != "repo_create" && appType != "protected_branch" && appType != "arch_bind" && appType != "archive" {
 		return nil, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("不支持的审批单类型: %s", req.Type))
 	}
 
@@ -424,6 +466,93 @@ func (s *ApprovalService) CreateApproval(ctx context.Context, applicantID uint, 
 		}
 		if err := s.approvalRepo.Create(ctx, approval); err != nil {
 			return nil, svcerr.WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("Failed to create approval request: %v", err), err)
+		}
+		if reloaded, err := s.approvalRepo.FindByIDPreloaded(ctx, approval.ID, true); err == nil && reloaded != nil {
+			reloaded.CanWithdraw = true
+			return reloaded, nil
+		}
+		approval.CanWithdraw = true
+		return approval, nil
+	}
+
+	if appType == "archive" {
+		if req.RepoID == nil || *req.RepoID == 0 {
+			return nil, svcerr.NewServiceError(http.StatusBadRequest, "归档申请必须指定目标代码仓")
+		}
+		repo, err := s.managedRepo.FindByID(ctx, *req.RepoID)
+		if err != nil {
+			if errors.Is(err, repositories.ErrNotFound) {
+				return nil, svcerr.NewServiceError(http.StatusNotFound, "目标代码仓不存在")
+			}
+			return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询目标代码仓失败", err)
+		}
+		if repo.IsArchived {
+			return nil, svcerr.NewServiceError(http.StatusBadRequest, "该代码仓已处于归档状态")
+		}
+		reason := strings.TrimSpace(req.Reason)
+		if reason == "" {
+			return nil, svcerr.NewServiceError(http.StatusBadRequest, "归档申请必须填写归档理由")
+		}
+		confirmMode := strings.TrimSpace(req.ArchiveOwnerConfirmMode)
+		if confirmMode == "" {
+			confirmMode = "owner_confirmed"
+		}
+		if confirmMode != "owner_confirmed" && confirmMode != "timeout_30d" {
+			return nil, svcerr.NewServiceError(http.StatusBadRequest, "Owner 确认方式仅支持 owner_confirmed 或 timeout_30d")
+		}
+
+		activeArchiveApps, err := s.approvalRepo.ListActiveByTypes(ctx, []string{"archive"})
+		if err != nil {
+			return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "校验在途归档审批单失败", err)
+		}
+		for _, act := range activeArchiveApps {
+			if act.RepoID != nil && *act.RepoID == repo.ID {
+				return nil, svcerr.NewServiceError(http.StatusConflict, fmt.Sprintf("该代码仓已存在在途归档审批单 (#%d)，请勿重复提交", act.ID))
+			}
+		}
+
+		evidenceMap := map[string]interface{}{
+			"repo_id":              repo.ID,
+			"repo_name":            repo.Name,
+			"branch_count":         repo.BranchCount,
+			"stale_unmerged_count": repo.StaleUnmergedCount,
+			"stale_merged_count":   repo.StaleMergedCount,
+			"last_commit_time":     repo.LastCommitTime,
+		}
+		if s.evidenceProvider != nil {
+			if ev, evErr := s.evidenceProvider.GetRepoQuadrantEvidence(ctx, repo.ID); evErr == nil && ev != nil {
+				evidenceMap = ev
+			}
+		}
+		evidenceMap["owner_confirm_mode"] = confirmMode
+		evidenceMap["owner_confirm_note"] = strings.TrimSpace(req.ArchiveOwnerConfirmNote)
+		evidenceJSON, mErr := json.Marshal(evidenceMap)
+		if mErr != nil {
+			return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "序列化归档证据失败", mErr)
+		}
+
+		var ownerIDPtr *uint
+		if repo.OwnerID > 0 {
+			oid := repo.OwnerID
+			ownerIDPtr = &oid
+		}
+		approval := &models.ManagedRepoApproval{
+			Type:            "archive",
+			ApplicantID:     applicantID,
+			ManagedGroupID:  repo.ManagedGroupID,
+			RepoName:        repo.Name,
+			RepoID:          &repo.ID,
+			OwnerID:         ownerIDPtr,
+			DepartmentID:    repo.DepartmentID,
+			SubsystemID:     repo.SubsystemID,
+			ArchiveEvidence: datatypes.JSON(evidenceJSON),
+			Reason:          reason,
+			Status:          "pending",
+			CreatedAt:       time.Now(),
+			UpdatedAt:       time.Now(),
+		}
+		if err := s.approvalRepo.Create(ctx, approval); err != nil {
+			return nil, svcerr.WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("Failed to create archive approval request: %v", err), err)
 		}
 		if reloaded, err := s.approvalRepo.FindByIDPreloaded(ctx, approval.ID, true); err == nil && reloaded != nil {
 			reloaded.CanWithdraw = true
@@ -548,8 +677,9 @@ func (s *ApprovalService) CreateApproval(ctx context.Context, applicantID uint, 
 		return nil, svcerr.NewServiceError(http.StatusBadRequest, "仓库名称格式非法（仅允许字母、数字、点、下划线和连字符，且不能包含 '..'）")
 	}
 
-	if req.SyncToBench != nil && !*req.SyncToBench {
-		return nil, svcerr.NewServiceError(http.StatusBadRequest, "新建代码仓必须强制纳管至 CodeBench 并绑定架构元素")
+	isExemptCreate := strings.TrimSpace(req.ArchBindMode) == "exempt"
+	if !isExemptCreate && req.SyncToBench != nil && !*req.SyncToBench {
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "新建代码仓必须强制纳管至 CodeBench 并绑定架构元素（工具/验证仓可选择豁免绑定模式）")
 	}
 
 	if req.DepartmentID == nil || *req.DepartmentID == 0 {
@@ -596,23 +726,46 @@ func (s *ApprovalService) CreateApproval(ctx context.Context, applicantID uint, 
 		}
 	}
 
-	nodeMap, _, err := s.loadArchNodeMap(ctx)
-	if err != nil {
-		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "加载架构元素字典失败", err)
-	}
-	if len(nodeMap) == 0 {
-		return nil, svcerr.NewServiceError(http.StatusBadRequest, "系统尚未初始化架构元素树，无法提交建仓申请")
-	}
-
-	archBindMode, archBindingsJSON, resolvedSubsystemID, err := validateAndBuildRepoArchBinding(
-		req.ArchBindMode,
-		req.ArchBindings,
-		nodeMap,
-		activeApps,
-		0,
+	var (
+		archBindMode        string
+		archBindingsJSON    datatypes.JSON
+		resolvedSubsystemID *uint
+		syncToBench         bool
+		exemptReason        string
 	)
-	if err != nil {
-		return nil, err
+	if isExemptCreate {
+		exemptReason = strings.TrimSpace(req.ExemptReason)
+		if exemptReason == "" {
+			return nil, svcerr.NewServiceError(http.StatusBadRequest, "工具/验证仓豁免建仓必须填写豁免理由 (exempt_reason)")
+		}
+		if !hasAnyExemptTag(req.Tags, s.effectiveExemptTags()) {
+			return nil, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("工具/验证仓豁免建仓必须包含至少一个标准豁免标签（%s）", strings.Join(s.effectiveExemptTags(), ", ")))
+		}
+		archBindMode = "exempt"
+		syncToBench = false
+	} else {
+		nodeMap, _, err := s.loadArchNodeMap(ctx)
+		if err != nil {
+			return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "加载架构元素字典失败", err)
+		}
+		if len(nodeMap) == 0 {
+			return nil, svcerr.NewServiceError(http.StatusBadRequest, "系统尚未初始化架构元素树，无法提交绑定申请")
+		}
+
+		var subID uint
+		var valErr error
+		archBindMode, archBindingsJSON, subID, valErr = validateAndBuildRepoArchBinding(
+			req.ArchBindMode,
+			req.ArchBindings,
+			nodeMap,
+			activeApps,
+			0,
+		)
+		if valErr != nil {
+			return nil, valErr
+		}
+		resolvedSubsystemID = &subID
+		syncToBench = true
 	}
 
 	approval := &models.ManagedRepoApproval{
@@ -626,15 +779,16 @@ func (s *ApprovalService) CreateApproval(ctx context.Context, applicantID uint, 
 		Reason:         strings.TrimSpace(req.Reason),
 		OwnerID:        &ownerID,
 		DepartmentID:   req.DepartmentID,
-		SubsystemID:    &resolvedSubsystemID,
+		SubsystemID:    resolvedSubsystemID,
 		Language:       strings.TrimSpace(req.Language),
 		MachineType:    strings.TrimSpace(req.MachineType),
 		Tags:           strings.TrimSpace(req.Tags),
 		Description:    strings.TrimSpace(req.Description),
 		DefaultBranch:  defaultBranch,
-		SyncToBench:    true,
+		SyncToBench:    syncToBench,
 		ArchBindMode:   archBindMode,
 		ArchBindings:   archBindingsJSON,
+		ExemptReason:   exemptReason,
 		Status:         "pending",
 		CreatedAt:      time.Now(),
 		UpdatedAt:      time.Now(),
@@ -987,7 +1141,7 @@ func (s *ApprovalService) Approve(ctx context.Context, id uint, approverID uint,
 			return nil, nil, svcerr.NewServiceError(http.StatusConflict, fmt.Sprintf("代码组 %s 下已存在同名代码仓 %q", group.FullPath, approval.RepoName))
 		}
 
-		if approval.ArchBindMode != "" {
+		if approval.ArchBindMode != "" && approval.ArchBindMode != "exempt" {
 			var curBindings []models.ApprovalArchBindingItem
 			if len(approval.ArchBindings) > 0 {
 				if uErr := json.Unmarshal(approval.ArchBindings, &curBindings); uErr != nil {
@@ -1041,6 +1195,7 @@ func (s *ApprovalService) Approve(ctx context.Context, id uint, approverID uint,
 			ownerID = *approval.OwnerID
 		}
 
+		syncToBench := approval.ArchBindMode != "exempt"
 		newRepo := models.ManagedRepository{
 			ID:                remoteID,
 			ManagedGroupID:    approval.ManagedGroupID,
@@ -1057,7 +1212,7 @@ func (s *ApprovalService) Approve(ctx context.Context, id uint, approverID uint,
 			DefaultBranch:     defaultBranch,
 			IsActive:          true,
 			WebhookRegistered: webhookRegistered,
-			SyncToBench:       true,
+			SyncToBench:       syncToBench,
 			CreatedAt:         time.Now(),
 		}
 
@@ -1066,39 +1221,44 @@ func (s *ApprovalService) Approve(ctx context.Context, id uint, approverID uint,
 		}
 
 		approval.RepoID = &newRepo.ID
-		approval.SyncToBench = true
+		approval.SyncToBench = syncToBench
 		if updErr := s.approvalRepo.UpdateFields(ctx, approval.ID, map[string]interface{}{
 			"repo_id":          newRepo.ID,
-			"sync_to_bench":    true,
+			"sync_to_bench":    syncToBench,
 			"provision_status": "running",
 			"updated_at":       time.Now(),
 		}); updErr != nil {
 			log.Printf("[ApproveManagedApproval] Warning: failed persisting repo_id for approval %d: %v", approval.ID, updErr)
 		}
 
-		benchBinding, buildErr := buildBenchArchBindingFromApproval(approval)
-		if buildErr != nil {
-			approval.ProvisionStatus = "partial_failed"
-			approval.ProvisionError = buildErr.Error()
-		} else if s.benchClient == nil {
-			approval.ProvisionStatus = "partial_failed"
-			approval.ProvisionError = "CodeBench 同步客户端未初始化"
+		if !syncToBench {
+			approval.ProvisionStatus = "completed"
+			approval.ProvisionError = ""
 		} else {
-			syncRes, syncErr := s.benchClient.SyncManagedRepoWithArchToBench(ctx, newRepo.ID, benchBinding, approverID)
-			if syncErr != nil {
-				log.Printf("[ApproveManagedApproval] Warning: repo %d approved but failed pushing/binding to CodeBench: %v", newRepo.ID, syncErr)
+			benchBinding, buildErr := buildBenchArchBindingFromApproval(approval)
+			if buildErr != nil {
 				approval.ProvisionStatus = "partial_failed"
-				approval.ProvisionError = syncErr.Error()
+				approval.ProvisionError = buildErr.Error()
+			} else if s.benchClient == nil {
+				approval.ProvisionStatus = "partial_failed"
+				approval.ProvisionError = "CodeBench 同步客户端未初始化"
 			} else {
-				approval.ProvisionStatus = "completed"
-				approval.ProvisionError = ""
-				if syncRes != nil && syncRes.BenchRepoID > 0 {
-					bid := syncRes.BenchRepoID
-					approval.BenchRepoID = &bid
-				}
-				if syncRes != nil && len(syncRes.BoundArchElementIDs) > 0 {
-					if rawIDs, mErr := json.Marshal(syncRes.BoundArchElementIDs); mErr == nil {
-						approval.BoundArchElementIDs = datatypes.JSON(rawIDs)
+				syncRes, syncErr := s.benchClient.SyncManagedRepoWithArchToBench(ctx, newRepo.ID, benchBinding, approverID)
+				if syncErr != nil {
+					log.Printf("[ApproveManagedApproval] Warning: repo %d approved but failed pushing/binding to CodeBench: %v", newRepo.ID, syncErr)
+					approval.ProvisionStatus = "partial_failed"
+					approval.ProvisionError = syncErr.Error()
+				} else {
+					approval.ProvisionStatus = "completed"
+					approval.ProvisionError = ""
+					if syncRes != nil && syncRes.BenchRepoID > 0 {
+						bid := syncRes.BenchRepoID
+						approval.BenchRepoID = &bid
+					}
+					if syncRes != nil && len(syncRes.BoundArchElementIDs) > 0 {
+						if rawIDs, mErr := json.Marshal(syncRes.BoundArchElementIDs); mErr == nil {
+							approval.BoundArchElementIDs = datatypes.JSON(rawIDs)
+						}
 					}
 				}
 			}
@@ -1268,6 +1428,73 @@ func (s *ApprovalService) Approve(ctx context.Context, id uint, approverID uint,
 				}
 			}
 		}
+	} else if approval.Type == "archive" {
+		if approval.RepoID == nil || *approval.RepoID == 0 {
+			rollbackToPending()
+			return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, "归档审批单缺少目标代码仓 ID")
+		}
+		repo, repoErr := s.managedRepo.FindByID(ctx, *approval.RepoID)
+		if repoErr != nil {
+			rollbackToPending()
+			if errors.Is(repoErr, repositories.ErrNotFound) {
+				return nil, nil, svcerr.NewServiceError(http.StatusNotFound, "目标代码仓不存在")
+			}
+			return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询目标代码仓失败", repoErr)
+		}
+
+		if updRepoErr := s.managedRepo.UpdateFields(ctx, repo.ID, map[string]interface{}{
+			"is_archived": true,
+			"is_active":   false,
+			"is_hidden":   true,
+		}); updRepoErr != nil {
+			rollbackToPending()
+			return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "更新仓库归档状态失败", updRepoErr)
+		}
+
+		var provWarnings []string
+		if repo.SyncToBench && s.benchClient != nil {
+			if _, syncErr := s.benchClient.SyncManagedRepoIDsToBench(ctx, []uint{repo.ID}, ""); syncErr != nil {
+				log.Printf("[ApproveManagedApproval] Warning: repo %d archived locally but failed syncing to CodeBench: %v", repo.ID, syncErr)
+				provWarnings = append(provWarnings, "CodeBench 同步告警: "+syncErr.Error())
+			}
+		}
+		if s.remoteArchiveEnabled() && s.codehubClient != nil {
+			if remErr := s.codehubClient.ArchiveRemoteRepo(ctx, strconv.FormatUint(uint64(repo.ID), 10)); remErr != nil {
+				log.Printf("[ApproveManagedApproval] Warning: repo %d remote CodeHub archive failed: %v", repo.ID, remErr)
+				provWarnings = append(provWarnings, "CodeHub 远端归档失败: "+remErr.Error())
+			}
+		}
+
+		if len(provWarnings) > 0 {
+			approval.ProvisionStatus = "partial_failed"
+			approval.ProvisionError = strings.Join(provWarnings, "; ")
+		} else {
+			approval.ProvisionStatus = "completed"
+			approval.ProvisionError = ""
+		}
+
+		if s.notifier != nil {
+			recipients := make([]uint, 0, 2)
+			if repo.OwnerID > 0 {
+				recipients = append(recipients, repo.OwnerID)
+			}
+			if approval.ApplicantID > 0 && approval.ApplicantID != repo.OwnerID {
+				recipients = append(recipients, approval.ApplicantID)
+			}
+			for _, uid := range recipients {
+				s.notifier.NotifyApprovalEvent(
+					ctx,
+					uid,
+					models.NotificationCategoryRepoArchive,
+					models.NotificationSeverityInfo,
+					fmt.Sprintf("代码仓已审批归档：%s", repo.Name),
+					fmt.Sprintf("代码仓「%s」归档审批单 #%d 已通过，仓库已设为软归档（非活跃且隐藏）。如需恢复可联系管理员在台账中发起恢复。", repo.Name, approval.ID),
+					fmt.Sprintf("/managed-repos/hub?repo_id=%d", repo.ID),
+					"managed_repository",
+					strconv.FormatUint(uint64(repo.ID), 10),
+				)
+			}
+		}
 	}
 
 	approval.Status = "approved"
@@ -1280,7 +1507,7 @@ func (s *ApprovalService) Approve(ctx context.Context, id uint, approverID uint,
 	}
 
 	if reloaded, reloadErr := s.approvalRepo.FindByIDPreloaded(ctx, approval.ID, true); reloadErr == nil && reloaded != nil {
-		reloaded.CanRetryProvision = (reloaded.Type == "repo_create" || reloaded.Type == "arch_bind") && reloaded.ProvisionStatus == "partial_failed"
+		reloaded.CanRetryProvision = (reloaded.Type == "repo_create" || reloaded.Type == "arch_bind" || reloaded.Type == "archive") && reloaded.ProvisionStatus == "partial_failed"
 		return &before, reloaded, nil
 	}
 	return &before, approval, nil
@@ -1303,8 +1530,8 @@ func (s *ApprovalService) RetryProvision(ctx context.Context, id uint, operatorI
 		}
 		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query approval request", err)
 	}
-	if (approval.Type != "repo_create" && approval.Type != "arch_bind") || approval.Status != "approved" {
-		return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, "仅已核准的新建代码仓或架构绑定审批单支持重试同步与绑定")
+	if (approval.Type != "repo_create" && approval.Type != "arch_bind" && approval.Type != "archive") || approval.Status != "approved" {
+		return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, "仅已核准的新建代码仓、架构绑定或归档审批单支持重试同步与执行")
 	}
 	if approval.ProvisionStatus != "partial_failed" {
 		return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, "该审批单当前无需重试同步与绑定")
@@ -1333,6 +1560,47 @@ func (s *ApprovalService) RetryProvision(ctx context.Context, id uint, operatorI
 	}
 
 	before := *approval
+
+	if approval.Type == "archive" {
+		repo, repoErr := s.managedRepo.FindByID(ctx, *approval.RepoID)
+		if repoErr != nil {
+			return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询目标代码仓失败", repoErr)
+		}
+		if repo.SyncToBench && s.benchClient != nil {
+			if _, syncErr := s.benchClient.SyncManagedRepoIDsToBench(ctx, []uint{repo.ID}, ""); syncErr != nil {
+				if updErr := s.approvalRepo.UpdateFields(ctx, approval.ID, map[string]interface{}{
+					"provision_status": "partial_failed",
+					"provision_error":  "CodeBench 同步失败: " + syncErr.Error(),
+					"updated_at":       time.Now(),
+				}); updErr != nil {
+					log.Printf("[RetryProvision] Warning: failed updating archive bench error for approval %d: %v", approval.ID, updErr)
+				}
+				return nil, nil, svcerr.WrapServiceError(http.StatusBadGateway, fmt.Sprintf("重试归档同步 CodeBench 失败: %v", syncErr), syncErr)
+			}
+		}
+		if s.remoteArchiveEnabled() && s.codehubClient != nil {
+			if remErr := s.codehubClient.ArchiveRemoteRepo(ctx, strconv.FormatUint(uint64(repo.ID), 10)); remErr != nil {
+				if updErr := s.approvalRepo.UpdateFields(ctx, approval.ID, map[string]interface{}{
+					"provision_status": "partial_failed",
+					"provision_error":  "CodeHub 远端归档失败: " + remErr.Error(),
+					"updated_at":       time.Now(),
+				}); updErr != nil {
+					log.Printf("[RetryProvision] Warning: failed updating archive remote error for approval %d: %v", approval.ID, updErr)
+				}
+				return nil, nil, svcerr.WrapServiceError(http.StatusBadGateway, fmt.Sprintf("重试 CodeHub 远端归档失败: %v", remErr), remErr)
+			}
+		}
+		approval.ProvisionStatus = "completed"
+		approval.ProvisionError = ""
+		approval.UpdatedAt = time.Now()
+		if err := s.approvalRepo.Save(ctx, approval); err != nil {
+			return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "保存归档重试结果失败", err)
+		}
+		if reloaded, reloadErr := s.approvalRepo.FindByIDPreloaded(ctx, approval.ID, true); reloadErr == nil && reloaded != nil {
+			return &before, reloaded, nil
+		}
+		return &before, approval, nil
+	}
 
 	benchBinding, buildErr := buildBenchArchBindingFromApproval(approval)
 	if buildErr != nil {
@@ -1446,4 +1714,37 @@ func (s *ApprovalService) Reject(ctx context.Context, id uint, approverID uint, 
 	approval.ApproverID = &approverID
 	approval.ApprovalComment = trimmedComment
 	return &before, approval, nil
+}
+
+func hasAnyExemptTag(rawTags string, exemptTags []string) bool {
+	trimmed := strings.TrimSpace(rawTags)
+	if trimmed == "" || len(exemptTags) == 0 {
+		return false
+	}
+	var items []string
+	if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+		if err := json.Unmarshal([]byte(trimmed), &items); err != nil {
+			trimmed = strings.TrimSuffix(strings.TrimPrefix(trimmed, "["), "]")
+			items = strings.FieldsFunc(trimmed, func(r rune) bool {
+				return r == ',' || r == '，' || r == ';' || r == '；' || r == ' ' || r == '\t' || r == '\n'
+			})
+		}
+	} else {
+		items = strings.FieldsFunc(trimmed, func(r rune) bool {
+			return r == ',' || r == '，' || r == ';' || r == '；' || r == ' ' || r == '\t' || r == '\n'
+		})
+	}
+	allowed := make(map[string]bool, len(exemptTags))
+	for _, t := range exemptTags {
+		if c := strings.TrimSpace(t); c != "" {
+			allowed[strings.ToLower(c)] = true
+		}
+	}
+	for _, it := range items {
+		clean := strings.TrimSpace(strings.Trim(it, "\"'`"))
+		if clean != "" && allowed[strings.ToLower(clean)] {
+			return true
+		}
+	}
+	return false
 }

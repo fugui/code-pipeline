@@ -122,10 +122,12 @@ type CleanupBranchesResult struct {
 
 // ToggleArchiveResult 归档/解档结果
 type ToggleArchiveResult struct {
+	Before     models.ManagedRepository
 	Repo       *models.ManagedRepository
 	IsArchived bool
 	IsActive   bool
 	IsHidden   bool
+	Warning    string
 }
 
 // ManagedRepoArchModuleVO 表示挂载在代码仓下的架构模块轻量信息
@@ -192,11 +194,17 @@ type RepoService struct {
 	codehubClient codehub.Client
 	benchClient   bench.BenchSyncClient
 	branchAuditor BranchAuditor
+	cfg           *models.Config
 }
 
 // SetApprovalRepo 注入审批单仓储（用于在三端关联汇总中标出在途架构绑定审批单）
 func (s *RepoService) SetApprovalRepo(r repositories.ApprovalRepository) {
 	s.approvalRepo = r
+}
+
+// SetConfig 注入全局配置（用于读取远端归档灰度开关）
+func (s *RepoService) SetConfig(cfg *models.Config) {
+	s.cfg = cfg
 }
 
 // NewRepoService 构造被管代码仓领域服务
@@ -332,7 +340,7 @@ func (s *RepoService) CleanupBranches(ctx context.Context, repoID uint, branchNa
 	}, nil
 }
 
-// ToggleArchive 切换被管代码仓归档状态（归档自动非活跃并隐藏；已纳管仓同步推送 Bench）
+// ToggleArchive 已收口为仅允许恢复已归档仓；直接归档必须经由 archive 审批流
 func (s *RepoService) ToggleArchive(ctx context.Context, repoID uint, callerToken string) (*ToggleArchiveResult, error) {
 	repo, err := s.managedRepo.FindByID(ctx, repoID)
 	if err != nil {
@@ -341,31 +349,63 @@ func (s *RepoService) ToggleArchive(ctx context.Context, repoID uint, callerToke
 		}
 		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query repository", err)
 	}
+	if !repo.IsArchived {
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "禁止直接归档代码仓，请前往审批中心发起「归档审批」")
+	}
+	return s.RestoreArchive(ctx, repoID, "管理员手动恢复归档", callerToken)
+}
 
-	newArchived := !repo.IsArchived
-	isActive := !newArchived
-	isHidden := newArchived
+// RestoreArchive 恢复已归档代码仓（需填写恢复理由，并同步 CodeBench 与可选 CodeHub Unarchive API）
+func (s *RepoService) RestoreArchive(ctx context.Context, repoID uint, reason, callerToken string) (*ToggleArchiveResult, error) {
+	trimmedReason := strings.TrimSpace(reason)
+	if trimmedReason == "" {
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "恢复已归档仓库必须填写恢复理由")
+	}
+	repo, err := s.managedRepo.FindByID(ctx, repoID)
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "Repository not found")
+		}
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query repository", err)
+	}
+	if !repo.IsArchived {
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "该代码仓当前未归档，无需恢复")
+	}
+
+	before := *repo
 	updates := map[string]interface{}{
-		"is_archived": newArchived,
-		"is_active":   isActive,
-		"is_hidden":   isHidden,
+		"is_archived": false,
+		"is_active":   true,
+		"is_hidden":   false,
 	}
-
 	if err := s.managedRepo.UpdateFields(ctx, repo.ID, updates); err != nil {
-		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to update repository archived status", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to restore archived repository", err)
 	}
 
+	var warnings []string
 	if repo.SyncToBench && s.benchClient != nil {
 		if _, syncErr := s.benchClient.SyncManagedRepoIDsToBench(ctx, []uint{repo.ID}, callerToken); syncErr != nil {
-			log.Printf("[ToggleRepoArchive] Warning: failed pushing archived status of repo %d to CodeBench: %v", repo.ID, syncErr)
+			log.Printf("[RestoreArchive] Warning: failed pushing restored status of repo %d to CodeBench: %v", repo.ID, syncErr)
+			warnings = append(warnings, "CodeBench 同步告警: "+syncErr.Error())
+		}
+	}
+	if s.cfg != nil && s.cfg.Governance.RemoteArchiveEnabled && s.codehubClient != nil {
+		if remErr := s.codehubClient.UnarchiveRemoteRepo(ctx, strconv.FormatUint(uint64(repo.ID), 10)); remErr != nil {
+			log.Printf("[RestoreArchive] Warning: failed unarchiving repo %d in CodeHub: %v", repo.ID, remErr)
+			warnings = append(warnings, "CodeHub 远端解档告警: "+remErr.Error())
 		}
 	}
 
+	repo.IsArchived = false
+	repo.IsActive = true
+	repo.IsHidden = false
 	return &ToggleArchiveResult{
+		Before:     before,
 		Repo:       repo,
-		IsArchived: newArchived,
-		IsActive:   isActive,
-		IsHidden:   isHidden,
+		IsArchived: false,
+		IsActive:   true,
+		IsHidden:   false,
+		Warning:    strings.Join(warnings, "; "),
 	}, nil
 }
 

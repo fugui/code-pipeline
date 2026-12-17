@@ -312,7 +312,7 @@ func (h *Handler) DeleteManagedGroup(c *gin.Context) {
 	})
 }
 
-// ToggleRepoArchive 切换仓库归档状态
+// ToggleRepoArchive 兼容恢复已归档仓；未归档仓直接归档已被收口禁止
 func (h *Handler) ToggleRepoArchive(c *gin.Context) {
 	repoID, err := strconv.ParseUint(c.Param("id"), 10, 32)
 	if err != nil {
@@ -329,13 +329,50 @@ func (h *Handler) ToggleRepoArchive(c *gin.Context) {
 	commonAudit.SetAuditContext(c, "managed_repo", "toggle_archive", models.AuditLevelP1,
 		fmt.Sprintf("切换被管代码仓归档状态: %s -> is_archived=%v", res.Repo.Name, res.IsArchived),
 		"managed_repository", strconv.FormatUint(uint64(res.Repo.ID), 10), res.Repo.Name,
-		nil, map[string]interface{}{"is_archived": res.IsArchived, "is_active": res.IsActive, "is_hidden": res.IsHidden})
+		&res.Before, res.Repo)
 
 	c.JSON(http.StatusOK, gin.H{
 		"message":     "Repository archive status updated successfully",
 		"is_archived": res.IsArchived,
 		"is_active":   res.IsActive,
 		"is_hidden":   res.IsHidden,
+		"warning":     res.Warning,
+	})
+}
+
+// RestoreManagedRepo 恢复已归档代码仓（需填写恢复理由，P1 字段级 Diff 审计）
+func (h *Handler) RestoreManagedRepo(c *gin.Context) {
+	repoID, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid repository ID"})
+		return
+	}
+
+	var req struct {
+		Reason string `json:"reason" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "恢复已归档仓库必须填写恢复理由"})
+		return
+	}
+
+	res, err := h.repoSvc.RestoreArchive(c.Request.Context(), uint(repoID), req.Reason, httpx.ExtractCallerBearerToken(c))
+	if err != nil {
+		httpx.RespondServiceError(c, err)
+		return
+	}
+
+	commonAudit.SetAuditContext(c, "managed_repo", "restore_archive", models.AuditLevelP1,
+		fmt.Sprintf("恢复已归档代码仓: %s (理由: %s)", res.Repo.Name, strings.TrimSpace(req.Reason)),
+		"managed_repository", strconv.FormatUint(uint64(res.Repo.ID), 10), res.Repo.Name,
+		&res.Before, res.Repo)
+
+	c.JSON(http.StatusOK, gin.H{
+		"message":     "代码仓已恢复为活跃状态",
+		"is_archived": res.IsArchived,
+		"is_active":   res.IsActive,
+		"is_hidden":   res.IsHidden,
+		"warning":     res.Warning,
 	})
 }
 

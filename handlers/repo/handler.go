@@ -78,6 +78,7 @@ func (h *Handler) RegisterRoutes(pub, authed, admin *gin.RouterGroup) {
 	admin.POST("/managed-repos/:id/retry-sync", h.RetrySyncManagedRepoToBench)
 	admin.POST("/managed-repos/:id/branches", h.CreateManagedBranch)
 	admin.POST("/managed-repos/:id/toggle-archive", h.ToggleRepoArchive)
+	admin.POST("/managed-repos/:id/restore", h.RestoreManagedRepo)
 	admin.POST("/managed-repos/:id/toggle-hide", h.ToggleRepoHide)
 	admin.POST("/managed-acl", h.ConfigureManagedACL)
 	admin.POST("/managed-repos/:id/branches_audit/trigger", h.TriggerManagedRepoBranchAudit)
