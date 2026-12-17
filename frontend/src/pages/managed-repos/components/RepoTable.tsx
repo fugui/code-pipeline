@@ -52,7 +52,6 @@ export interface RepoTableProps {
   onToggleSelectRow: (repoId: number, checked: boolean) => void
   onNavigateBenchRepo: (benchRepoId: number) => void
   onRetrySync: (repoId: number) => void
-  onOnboardRepo: (repoId: number) => void
   onOpenControlDrawer: (repo: ManagedRepository, tab: ManagedDrawerTab) => void
   onOpenEditDrawer: (repo: ManagedRepository) => void
   onTriggerAudit: (repoId: number) => void
@@ -81,7 +80,6 @@ export const RepoTable: React.FC<RepoTableProps> = ({
   onToggleSelectRow,
   onNavigateBenchRepo,
   onRetrySync,
-  onOnboardRepo,
   onOpenControlDrawer,
   onOpenEditDrawer,
   onTriggerAudit,
@@ -363,17 +361,12 @@ export const RepoTable: React.FC<RepoTableProps> = ({
                           </div>
                         ) : (
                           <div className="code-mrepo-cell-row">
-                            <span className="code-mrepo-pill code-mrepo-pill--muted">未纳管</span>
-                            {isAdmin && (
-                              <button
-                                type="button"
-                                disabled={isRowBusy}
-                                onClick={() => onOnboardRepo(r.id)}
-                                className="code-mrepo-inline-action"
-                              >
-                                纳管
-                              </button>
-                            )}
+                            <span
+                              className="code-mrepo-pill code-mrepo-pill--muted"
+                              title="请在「台账与架构」中申请绑定架构模块，审批通过后将自动纳管"
+                            >
+                              未纳管
+                            </span>
                           </div>
                         )}
                       </div>
@@ -394,9 +387,19 @@ export const RepoTable: React.FC<RepoTableProps> = ({
                             type="button"
                             onClick={() => onOpenControlDrawer(r, 'links')}
                             className="code-mrepo-pill code-mrepo-pill--muted code-mrepo-pill--clickable"
-                            title="点击查看台账与绑定架构模块"
+                            title="点击申请绑定架构模块"
                           >
                             未绑模块
+                          </button>
+                        )}
+                        {linkage?.pending_arch_bind_approval_id && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenControlDrawer(r, 'links')}
+                            className="code-mrepo-pill code-mrepo-pill--warning code-mrepo-pill--clickable"
+                            title={`架构绑定审批单 #${linkage.pending_arch_bind_approval_id} 待审核`}
+                          >
+                            绑定审批中 #{linkage.pending_arch_bind_approval_id}
                           </button>
                         )}
                       </div>

@@ -174,6 +174,10 @@ func NewContainer(db *gorm.DB, cfg *models.Config, opts *ContainerOptions) *Cont
 
 	approvalsSvc := reposvc.NewApprovalService(store.Approvals, store.ApprovalReviewers, store.Users, store.ManagedGroups, store.ManagedRepos, chClient, bClient)
 	approvalsSvc.SetBaselineInitializer(remediationSvc)
+	approvalsSvc.SetCodeRepoRepo(store.CodeRepos)
+
+	managedReposSvc := reposvc.NewRepoService(store.ManagedRepos, store.ManagedGroups, store.Users, store.CodeRepos, chClient, bClient, branchAuditor)
+	managedReposSvc.SetApprovalRepo(store.Approvals)
 
 	return &Container{
 		Store:           store,
@@ -198,7 +202,7 @@ func NewContainer(db *gorm.DB, cfg *models.Config, opts *ContainerOptions) *Cont
 		Schemes:               pipelinesvc.NewExecutionSchemeService(store.Pipelines, store.CodeRepos, pClient, langService, cfg),
 		PipelineSync:          pipelinesvc.NewPipelineSyncService(store.Pipelines, store.CodeRepos, store, pClient),
 		ManagedGroups:         reposvc.NewGroupService(store.ManagedGroups, store.ManagedRepos, store.Compliance, store, chClient, syncQueue),
-		ManagedRepos:          reposvc.NewRepoService(store.ManagedRepos, store.ManagedGroups, store.Users, store.CodeRepos, chClient, bClient, branchAuditor),
+		ManagedRepos:          managedReposSvc,
 		Approvals:             approvalsSvc,
 		ApprovalReviewers:     reposvc.NewApprovalReviewerService(store.ApprovalReviewers, store.Approvals, store.Users, store.ManagedGroups),
 		Compliance:            complianceSvc,

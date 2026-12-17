@@ -20,7 +20,7 @@ type ApprovalArchBindingItem struct {
 // ManagedRepoApproval 被管代码仓与保护分支审批单
 type ManagedRepoApproval struct {
 	ID                  uint               `gorm:"primaryKey" json:"id"`
-	Type                string             `gorm:"size:30;not null" json:"type"` // "repo_create" | "protected_branch" | "batch_branch"
+	Type                string             `gorm:"size:30;not null" json:"type"` // "repo_create" | "protected_branch" | "arch_bind" | "batch_branch"
 	ApplicantID         uint               `gorm:"not null" json:"applicant_id"`
 	Applicant           User               `gorm:"foreignKey:ApplicantID" json:"applicant"`
 	ManagedGroupID      uint               `json:"managed_group_id"`
@@ -71,7 +71,7 @@ type ApprovalReviewer struct {
 	ID           uint      `gorm:"primaryKey" json:"id"`
 	UserID       uint      `gorm:"not null;uniqueIndex:idx_reviewer_scope" json:"user_id"`
 	User         *User     `gorm:"foreignKey:UserID" json:"user,omitempty"`
-	ApprovalType string    `gorm:"size:30;not null;default:'all';uniqueIndex:idx_reviewer_scope" json:"approval_type"` // "all" | "repo_create" | "protected_branch"
+	ApprovalType string    `gorm:"size:30;not null;default:'all';uniqueIndex:idx_reviewer_scope" json:"approval_type"` // "all" | "repo_create" | "protected_branch" | "arch_bind"
 	ScopeType    string    `gorm:"size:30;not null;default:'global';uniqueIndex:idx_reviewer_scope" json:"scope_type"` // "global" | "product" | "subsystem" | "managed_group"
 	ScopeID      uint      `gorm:"not null;default:0;uniqueIndex:idx_reviewer_scope" json:"scope_id"`
 	ScopeName    string    `gorm:"-" json:"scope_name,omitempty"`

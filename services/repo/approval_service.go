@@ -15,6 +15,7 @@ import (
 	"code-pipeline/models"
 	"code-pipeline/repositories"
 	"code-pipeline/services/clients/codehub"
+	"code-pipeline/utils"
 
 	"code-pipeline/services/clients/bench"
 	"code-pipeline/services/svcerr"
@@ -22,7 +23,8 @@ import (
 )
 
 var (
-	managedRepoNameRegex = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
+	managedRepoNameRegex   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
+	archBindOccupyingTypes = []string{"repo_create", "arch_bind"}
 )
 
 // ArchTreeNodeVO 表示供代码仓申请与审批展示的四级架构树节点视图
@@ -79,6 +81,7 @@ type ApprovalService struct {
 	userRepo      repositories.UserDeptRepository
 	groupRepo     repositories.ManagedGroupRepository
 	managedRepo   repositories.ManagedRepoRepository
+	codeRepoRepo  repositories.CodeRepoRepository
 	codehubClient codehub.Client
 	benchClient   bench.BenchSyncClient
 	baselineInit  BaselineInitializer
@@ -87,6 +90,11 @@ type ApprovalService struct {
 // SetBaselineInitializer 注入合规基线初始化器（避免容器初始化时的循环依赖）
 func (s *ApprovalService) SetBaselineInitializer(init BaselineInitializer) {
 	s.baselineInit = init
+}
+
+// SetCodeRepoRepo 注入 CodeBench 代码仓镜像仓储（用于检测存量仓已绑定的架构元素）
+func (s *ApprovalService) SetCodeRepoRepo(r repositories.CodeRepoRepository) {
+	s.codeRepoRepo = r
 }
 
 // NewApprovalService 构造审批领域服务
@@ -196,7 +204,7 @@ func (s *ApprovalService) ListArchTreeForApproval(ctx context.Context) ([]ArchTr
 	}
 
 	pendingOccupied := make(map[uint]uint)
-	activeApps, appErr := s.approvalRepo.ListActiveByType(ctx, "repo_create")
+	activeApps, appErr := s.approvalRepo.ListActiveByTypes(ctx, archBindOccupyingTypes)
 	if appErr == nil {
 		for _, app := range activeApps {
 			if app.ArchBindMode == "existing" && len(app.ArchBindings) > 0 {
@@ -318,7 +326,7 @@ func (s *ApprovalService) ListApprovals(ctx context.Context, currentUserID uint,
 		canReview := CanUserReview(user, activeRules, &app, nodeMap)
 		app.CanReview = canReview
 		app.CanWithdraw = app.Status == "pending" && app.ApplicantID == currentUserID
-		app.CanRetryProvision = app.Type == "repo_create" &&
+		app.CanRetryProvision = (app.Type == "repo_create" || app.Type == "arch_bind") &&
 			app.Status == "approved" &&
 			app.ProvisionStatus == "partial_failed" &&
 			app.RepoID != nil &&
@@ -357,7 +365,7 @@ func (s *ApprovalService) CreateApproval(ctx context.Context, applicantID uint, 
 	}
 
 	appType := strings.TrimSpace(req.Type)
-	if appType != "repo_create" && appType != "protected_branch" {
+	if appType != "repo_create" && appType != "protected_branch" && appType != "arch_bind" {
 		return nil, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("不支持的审批单类型: %s", req.Type))
 	}
 
@@ -409,6 +417,104 @@ func (s *ApprovalService) CreateApproval(ctx context.Context, applicantID uint, 
 			BaseBranch:     baseBranch,
 			MultiRepoIDs:   multiRepoJSON,
 			SubsystemID:    subsystemID,
+			Reason:         strings.TrimSpace(req.Reason),
+			Status:         "pending",
+			CreatedAt:      time.Now(),
+			UpdatedAt:      time.Now(),
+		}
+		if err := s.approvalRepo.Create(ctx, approval); err != nil {
+			return nil, svcerr.WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("Failed to create approval request: %v", err), err)
+		}
+		if reloaded, err := s.approvalRepo.FindByIDPreloaded(ctx, approval.ID, true); err == nil && reloaded != nil {
+			reloaded.CanWithdraw = true
+			return reloaded, nil
+		}
+		approval.CanWithdraw = true
+		return approval, nil
+	}
+
+	if appType == "arch_bind" {
+		if req.RepoID == nil || *req.RepoID == 0 {
+			return nil, svcerr.NewServiceError(http.StatusBadRequest, "架构绑定申请必须指定目标代码仓")
+		}
+		repo, err := s.managedRepo.FindByID(ctx, *req.RepoID)
+		if err != nil {
+			if errors.Is(err, repositories.ErrNotFound) {
+				return nil, svcerr.NewServiceError(http.StatusNotFound, "目标代码仓不存在")
+			}
+			return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询目标代码仓失败", err)
+		}
+		if repo.IsArchived {
+			return nil, svcerr.NewServiceError(http.StatusBadRequest, "已归档代码仓不支持申请绑定架构模块")
+		}
+
+		activeApps, err := s.approvalRepo.ListActiveByTypes(ctx, archBindOccupyingTypes)
+		if err != nil {
+			return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "校验在途审批单失败", err)
+		}
+		for _, act := range activeApps {
+			if act.Type == "arch_bind" && act.RepoID != nil && *act.RepoID == repo.ID {
+				return nil, svcerr.NewServiceError(http.StatusConflict, fmt.Sprintf("该代码仓已存在在途的架构绑定审批单 (#%d)，请等待处理或撤回后再提交", act.ID))
+			}
+		}
+
+		nodeMap, _, err := s.loadArchNodeMap(ctx)
+		if err != nil {
+			return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "加载架构元素字典失败", err)
+		}
+		if len(nodeMap) == 0 {
+			return nil, svcerr.NewServiceError(http.StatusBadRequest, "系统尚未初始化架构元素树，无法提交绑定申请")
+		}
+
+		existingBoundNodes := s.loadExistingBoundArchNodes(ctx, repo, nodeMap)
+		archBindMode, archBindingsJSON, resolvedSubsystemID, err := validateAndBuildRepoArchBindingWithExisting(
+			req.ArchBindMode,
+			req.ArchBindings,
+			nodeMap,
+			activeApps,
+			0,
+			existingBoundNodes,
+		)
+		if err != nil {
+			return nil, err
+		}
+
+		var ownerIDPtr *uint
+		if req.OwnerID != nil && *req.OwnerID > 0 {
+			if _, err := s.userRepo.FindUserByID(ctx, *req.OwnerID); err != nil {
+				return nil, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("责任人用户 ID %d 不存在", *req.OwnerID))
+			}
+			oid := *req.OwnerID
+			ownerIDPtr = &oid
+		} else if repo.OwnerID > 0 {
+			oid := repo.OwnerID
+			ownerIDPtr = &oid
+		}
+
+		var deptIDPtr *uint
+		if req.DepartmentID != nil && *req.DepartmentID > 0 {
+			if _, err := s.userRepo.FindDepartmentByID(ctx, *req.DepartmentID); err != nil {
+				return nil, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("部门 ID %d 不存在", *req.DepartmentID))
+			}
+			did := *req.DepartmentID
+			deptIDPtr = &did
+		} else if repo.DepartmentID != nil && *repo.DepartmentID > 0 {
+			did := *repo.DepartmentID
+			deptIDPtr = &did
+		}
+
+		approval := &models.ManagedRepoApproval{
+			Type:           "arch_bind",
+			ApplicantID:    applicantID,
+			ManagedGroupID: repo.ManagedGroupID,
+			RepoName:       repo.Name,
+			RepoID:         &repo.ID,
+			OwnerID:        ownerIDPtr,
+			DepartmentID:   deptIDPtr,
+			SubsystemID:    &resolvedSubsystemID,
+			SyncToBench:    true,
+			ArchBindMode:   archBindMode,
+			ArchBindings:   archBindingsJSON,
 			Reason:         strings.TrimSpace(req.Reason),
 			Status:         "pending",
 			CreatedAt:      time.Now(),
@@ -480,12 +586,12 @@ func (s *ApprovalService) CreateApproval(ctx context.Context, applicantID uint, 
 		return nil, svcerr.NewServiceError(http.StatusConflict, fmt.Sprintf("代码组 %s 下已存在同名代码仓 %q", group.FullPath, repoName))
 	}
 
-	activeApps, err := s.approvalRepo.ListActiveByType(ctx, "repo_create")
+	activeApps, err := s.approvalRepo.ListActiveByTypes(ctx, archBindOccupyingTypes)
 	if err != nil {
 		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "校验在途审批单失败", err)
 	}
 	for _, act := range activeApps {
-		if act.ManagedGroupID == req.ManagedGroupID && strings.EqualFold(strings.TrimSpace(act.RepoName), repoName) {
+		if act.Type == "repo_create" && act.ManagedGroupID == req.ManagedGroupID && strings.EqualFold(strings.TrimSpace(act.RepoName), repoName) {
 			return nil, svcerr.NewServiceError(http.StatusConflict, fmt.Sprintf("代码组 %s 下已存在同名在途建仓申请单 (#%d)", group.FullPath, act.ID))
 		}
 	}
@@ -546,6 +652,47 @@ func (s *ApprovalService) CreateApproval(ctx context.Context, applicantID uint, 
 	return approval, nil
 }
 
+func (s *ApprovalService) loadExistingBoundArchNodes(ctx context.Context, repo *models.ManagedRepository, nodeMap map[uint]models.Subsystem) []models.Subsystem {
+	if repo == nil || s.codeRepoRepo == nil || !s.codeRepoRepo.HasRepoTable(ctx) || len(nodeMap) == 0 {
+		return nil
+	}
+	benchRepos, err := s.codeRepoRepo.ListForLinkage(ctx)
+	if err != nil || len(benchRepos) == 0 {
+		return nil
+	}
+
+	pid := strconv.FormatUint(uint64(repo.ID), 10)
+	var matchedBenchRepoID uint
+	for _, br := range benchRepos {
+		if strings.TrimSpace(br.ProjectID) == pid {
+			matchedBenchRepoID = br.ID
+			break
+		}
+	}
+	if matchedBenchRepoID == 0 {
+		sshNorm := utils.ExtractRepoPath(repo.SSHURL)
+		httpNorm := utils.ExtractRepoPath(repo.HTTPURL)
+		for _, br := range benchRepos {
+			if (sshNorm != "" && (utils.ExtractRepoPath(br.URL) == sshNorm || utils.ExtractRepoPath(br.HTTPURL) == sshNorm)) ||
+				(httpNorm != "" && (utils.ExtractRepoPath(br.URL) == httpNorm || utils.ExtractRepoPath(br.HTTPURL) == httpNorm)) {
+				matchedBenchRepoID = br.ID
+				break
+			}
+		}
+	}
+	if matchedBenchRepoID == 0 {
+		return nil
+	}
+
+	var existing []models.Subsystem
+	for _, node := range nodeMap {
+		if node.RepoID != nil && *node.RepoID == matchedBenchRepoID {
+			existing = append(existing, node)
+		}
+	}
+	return existing
+}
+
 func validateAndBuildRepoArchBinding(
 	rawMode string,
 	rawBindings []models.ApprovalArchBindingItem,
@@ -553,12 +700,23 @@ func validateAndBuildRepoArchBinding(
 	activeApps []models.ManagedRepoApproval,
 	excludeApprovalID uint,
 ) (string, datatypes.JSON, uint, error) {
+	return validateAndBuildRepoArchBindingWithExisting(rawMode, rawBindings, nodeMap, activeApps, excludeApprovalID, nil)
+}
+
+func validateAndBuildRepoArchBindingWithExisting(
+	rawMode string,
+	rawBindings []models.ApprovalArchBindingItem,
+	nodeMap map[uint]models.Subsystem,
+	activeApps []models.ManagedRepoApproval,
+	excludeApprovalID uint,
+	existingBoundNodes []models.Subsystem,
+) (string, datatypes.JSON, uint, error) {
 	mode := strings.TrimSpace(rawMode)
 	if mode == "" {
 		mode = "existing"
 	}
 	if mode == "create" {
-		return "", nil, 0, svcerr.NewServiceError(http.StatusBadRequest, "不允许在建仓申请时同步新建架构元素，请先在「架构元素管理」中创建节点后再申请建仓")
+		return "", nil, 0, svcerr.NewServiceError(http.StatusBadRequest, "架构元素由架构师统一维护，不允许在申请时同步新建，请先在「架构元素管理」中创建节点后再绑定")
 	}
 	if mode != "existing" {
 		return "", nil, 0, svcerr.NewServiceError(http.StatusBadRequest, "仅支持绑定已有架构元素（arch_bind_mode=existing）")
@@ -583,13 +741,22 @@ func validateAndBuildRepoArchBinding(
 		return "", nil, 0, svcerr.NewServiceError(http.StatusBadRequest, "请至少选择一个未绑定的架构功能组或功能模块")
 	}
 	if len(rawBindings) > 20 {
-		return "", nil, 0, svcerr.NewServiceError(http.StatusBadRequest, "单次建仓最多绑定 20 个架构元素")
+		return "", nil, 0, svcerr.NewServiceError(http.StatusBadRequest, "单仓最多绑定 20 个架构元素")
+	}
+
+	existingIDSet := make(map[uint]bool, len(existingBoundNodes))
+	var commonSubsystemID uint
+	for _, ex := range existingBoundNodes {
+		existingIDSet[ex.ID] = true
+		_, subID := resolveArchAncestors(ex.ID, nodeMap)
+		if subID > 0 && commonSubsystemID == 0 {
+			commonSubsystemID = subID
+		}
 	}
 
 	seen := make(map[uint]bool, len(rawBindings))
 	selectedNodes := make(map[uint]models.Subsystem, len(rawBindings))
 	normalized := make([]models.ApprovalArchBindingItem, 0, len(rawBindings))
-	var commonSubsystemID uint
 
 	for _, item := range rawBindings {
 		if item.ElementID == 0 {
@@ -606,6 +773,9 @@ func validateAndBuildRepoArchBinding(
 		}
 		if node.Type != "group" && node.Type != "module" {
 			return "", nil, 0, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("架构元素 %s [%s] 类型为 %s，仅允许绑定功能组或功能模块", archNodeLabel(node), node.Identifier, node.Type))
+		}
+		if existingIDSet[node.ID] {
+			return "", nil, 0, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("架构元素 %s [%s] 已绑定当前代码仓", archNodeLabel(node), node.Identifier))
 		}
 		if node.RepoID != nil && *node.RepoID != 0 {
 			return "", nil, 0, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("架构元素 %s [%s] 已绑定其他代码仓", archNodeLabel(node), node.Identifier))
@@ -641,13 +811,24 @@ func validateAndBuildRepoArchBinding(
 		})
 	}
 
-	// 父子互斥校验：同一代码仓不允许同时勾选功能组及其下属节点
-	for _, node := range selectedNodes {
+	if len(existingBoundNodes)+len(normalized) > 20 {
+		return "", nil, 0, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("单仓累计最多绑定 20 个架构元素（当前已绑 %d 个，本次新增 %d 个）", len(existingBoundNodes), len(normalized)))
+	}
+
+	// 父子互斥校验：同一代码仓不允许同时存在功能组及其下属节点（含存量已绑节点与本次新增节点）
+	combinedNodes := make(map[uint]models.Subsystem, len(existingBoundNodes)+len(selectedNodes))
+	for _, ex := range existingBoundNodes {
+		combinedNodes[ex.ID] = ex
+	}
+	for id, node := range selectedNodes {
+		combinedNodes[id] = node
+	}
+	for _, node := range combinedNodes {
 		visited := map[uint]bool{node.ID: true}
 		curr := node.ParentID
 		for curr != nil && *curr > 0 && !visited[*curr] {
 			visited[*curr] = true
-			if ancestor, ok := selectedNodes[*curr]; ok {
+			if ancestor, ok := combinedNodes[*curr]; ok {
 				return "", nil, 0, svcerr.NewServiceError(
 					http.StatusBadRequest,
 					fmt.Sprintf("架构元素 %s [%s] 与其父级功能组 %s [%s] 不能同时绑定到同一代码仓",
@@ -814,7 +995,7 @@ func (s *ApprovalService) Approve(ctx context.Context, id uint, approverID uint,
 					return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, "架构绑定明细数据损坏")
 				}
 			}
-			activeApps, actErr := s.approvalRepo.ListActiveByType(ctx, "repo_create")
+			activeApps, actErr := s.approvalRepo.ListActiveByTypes(ctx, archBindOccupyingTypes)
 			if actErr != nil {
 				rollbackToPending()
 				return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "复检在途架构占位失败", actErr)
@@ -977,6 +1158,116 @@ func (s *ApprovalService) Approve(ctx context.Context, id uint, approverID uint,
 		}
 		approval.ProvisionStatus = "completed"
 		approval.ProvisionError = ""
+	} else if approval.Type == "arch_bind" {
+		if approval.RepoID == nil || *approval.RepoID == 0 {
+			rollbackToPending()
+			return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, "架构绑定申请缺少目标代码仓 ID")
+		}
+		repo, repoErr := s.managedRepo.FindByID(ctx, *approval.RepoID)
+		if repoErr != nil {
+			rollbackToPending()
+			if errors.Is(repoErr, repositories.ErrNotFound) {
+				return nil, nil, svcerr.NewServiceError(http.StatusNotFound, "目标代码仓不存在")
+			}
+			return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询目标代码仓失败", repoErr)
+		}
+		if repo.IsArchived {
+			rollbackToPending()
+			return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, "已归档代码仓不支持绑定架构模块")
+		}
+
+		var curBindings []models.ApprovalArchBindingItem
+		if len(approval.ArchBindings) > 0 {
+			if uErr := json.Unmarshal(approval.ArchBindings, &curBindings); uErr != nil {
+				rollbackToPending()
+				return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, "架构绑定明细数据损坏")
+			}
+		}
+		activeApps, actErr := s.approvalRepo.ListActiveByTypes(ctx, archBindOccupyingTypes)
+		if actErr != nil {
+			rollbackToPending()
+			return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "复检在途架构占位失败", actErr)
+		}
+		existingBoundNodes := s.loadExistingBoundArchNodes(ctx, repo, nodeMap)
+		if _, _, _, valErr := validateAndBuildRepoArchBindingWithExisting(
+			approval.ArchBindMode, curBindings, nodeMap, activeApps, approval.ID, existingBoundNodes,
+		); valErr != nil {
+			rollbackToPending()
+			return nil, nil, valErr
+		}
+
+		benchBinding, buildErr := buildBenchArchBindingFromApproval(approval)
+		if buildErr != nil {
+			rollbackToPending()
+			return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, buildErr.Error())
+		}
+
+		beforeRepo := *repo
+		repoUpdates := map[string]interface{}{
+			"sync_to_bench": true,
+		}
+		if approval.SubsystemID != nil && *approval.SubsystemID > 0 {
+			repoUpdates["subsystem_id"] = *approval.SubsystemID
+		}
+		if repo.OwnerID == 0 && approval.OwnerID != nil && *approval.OwnerID > 0 {
+			repoUpdates["owner_id"] = *approval.OwnerID
+		}
+		if (repo.DepartmentID == nil || *repo.DepartmentID == 0) && approval.DepartmentID != nil && *approval.DepartmentID > 0 {
+			repoUpdates["department_id"] = *approval.DepartmentID
+		}
+		if updRepoErr := s.managedRepo.UpdateFields(ctx, repo.ID, repoUpdates); updRepoErr != nil {
+			rollbackToPending()
+			return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "更新代码仓纳管与归属状态失败", updRepoErr)
+		}
+
+		approval.SyncToBench = true
+		if updErr := s.approvalRepo.UpdateFields(ctx, approval.ID, map[string]interface{}{
+			"sync_to_bench":    true,
+			"provision_status": "running",
+			"updated_at":       time.Now(),
+		}); updErr != nil {
+			log.Printf("[ApproveManagedApproval] Warning: failed persisting provision_status for arch_bind approval %d: %v", approval.ID, updErr)
+		}
+
+		if s.benchClient == nil {
+			approval.ProvisionStatus = "partial_failed"
+			approval.ProvisionError = "CodeBench 同步客户端未初始化"
+		} else {
+			syncRes, syncErr := s.benchClient.SyncManagedRepoWithArchToBench(ctx, repo.ID, benchBinding, approverID)
+			if syncErr != nil {
+				if syncRes != nil && syncRes.Action == "conflict" {
+					rollbackUpdates := map[string]interface{}{
+						"sync_to_bench":     beforeRepo.SyncToBench,
+						"subsystem_id":      beforeRepo.SubsystemID,
+						"owner_id":          beforeRepo.OwnerID,
+						"department_id":     beforeRepo.DepartmentID,
+						"bench_sync_status": beforeRepo.BenchSyncStatus,
+						"bench_sync_error":  beforeRepo.BenchSyncError,
+						"bench_synced_at":   beforeRepo.BenchSyncedAt,
+					}
+					if rbRepoErr := s.managedRepo.UpdateFields(ctx, repo.ID, rollbackUpdates); rbRepoErr != nil {
+						log.Printf("[ApproveManagedApproval] Warning: failed rolling back repo %d fields after bench conflict: %v", repo.ID, rbRepoErr)
+					}
+					rollbackToPending()
+					return nil, nil, svcerr.NewServiceError(http.StatusConflict, syncErr.Error())
+				}
+				log.Printf("[ApproveManagedApproval] Warning: arch_bind approval %d approved but failed pushing/binding to CodeBench for repo %d: %v", approval.ID, repo.ID, syncErr)
+				approval.ProvisionStatus = "partial_failed"
+				approval.ProvisionError = syncErr.Error()
+			} else {
+				approval.ProvisionStatus = "completed"
+				approval.ProvisionError = ""
+				if syncRes != nil && syncRes.BenchRepoID > 0 {
+					bid := syncRes.BenchRepoID
+					approval.BenchRepoID = &bid
+				}
+				if syncRes != nil && len(syncRes.BoundArchElementIDs) > 0 {
+					if rawIDs, mErr := json.Marshal(syncRes.BoundArchElementIDs); mErr == nil {
+						approval.BoundArchElementIDs = datatypes.JSON(rawIDs)
+					}
+				}
+			}
+		}
 	}
 
 	approval.Status = "approved"
@@ -989,7 +1280,7 @@ func (s *ApprovalService) Approve(ctx context.Context, id uint, approverID uint,
 	}
 
 	if reloaded, reloadErr := s.approvalRepo.FindByIDPreloaded(ctx, approval.ID, true); reloadErr == nil && reloaded != nil {
-		reloaded.CanRetryProvision = reloaded.Type == "repo_create" && reloaded.ProvisionStatus == "partial_failed"
+		reloaded.CanRetryProvision = (reloaded.Type == "repo_create" || reloaded.Type == "arch_bind") && reloaded.ProvisionStatus == "partial_failed"
 		return &before, reloaded, nil
 	}
 	return &before, approval, nil
@@ -1012,8 +1303,8 @@ func (s *ApprovalService) RetryProvision(ctx context.Context, id uint, operatorI
 		}
 		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query approval request", err)
 	}
-	if approval.Type != "repo_create" || approval.Status != "approved" {
-		return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, "仅已核准的新建代码仓审批单支持重试同步与绑定")
+	if (approval.Type != "repo_create" && approval.Type != "arch_bind") || approval.Status != "approved" {
+		return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, "仅已核准的新建代码仓或架构绑定审批单支持重试同步与绑定")
 	}
 	if approval.ProvisionStatus != "partial_failed" {
 		return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, "该审批单当前无需重试同步与绑定")
@@ -1049,6 +1340,16 @@ func (s *ApprovalService) RetryProvision(ctx context.Context, id uint, operatorI
 	}
 	if s.benchClient == nil {
 		return nil, nil, svcerr.NewServiceError(http.StatusServiceUnavailable, "CodeBench 同步客户端未初始化")
+	}
+
+	if approval.Type == "arch_bind" {
+		updates := map[string]interface{}{"sync_to_bench": true}
+		if approval.SubsystemID != nil && *approval.SubsystemID > 0 {
+			updates["subsystem_id"] = *approval.SubsystemID
+		}
+		if updErr := s.managedRepo.UpdateFields(ctx, *approval.RepoID, updates); updErr != nil {
+			return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "更新代码仓纳管状态失败", updErr)
+		}
 	}
 
 	syncRes, syncErr := s.benchClient.SyncManagedRepoWithArchToBench(ctx, *approval.RepoID, benchBinding, operatorID)

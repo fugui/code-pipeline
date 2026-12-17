@@ -78,11 +78,11 @@
 | :--- | :--- | :--- | :--- | :--- |
 | `GET` | `/api/managed-approvals/capabilities` | 登录全员 | 只读 | 返回 `{is_reviewer, is_super_admin, can_manage_reviewers, pending_review_count, review_rules}` |
 | `GET` | `/api/managed-approvals` | 登录全员 | 只读 | 支持 `?status=&type=&view=pending_my_review\|mine\|all`；每条单据附带 `can_review`、`can_withdraw`、`can_retry_provision` |
-| `POST` | `/api/managed-approvals` | 登录全员 | P1 | 提交建仓或保护分支审批；`repo_create` 强制校验 `sync_to_bench!=false`、部门/责任人、已有架构绑定（仅允许 `existing`，拒收 `create`）、同子系统、父子互斥与占位冲突 |
+| `POST` | `/api/managed-approvals` | 登录全员 | P1 | 提交建仓（`repo_create`）、存量仓架构绑定（`arch_bind`）或保护分支（`protected_branch`）审批；`repo_create` 与 `arch_bind` 均强制校验仅允许 `existing` 已有节点（拒收 `create`）、同子系统、父子互斥、累计 ≤ 20 与跨单据占位冲突 |
 | `POST` | `/api/managed-approvals/:id/withdraw` | 申请人本人 | P1 | 撤回 `pending` 申请单，状态转为 `withdrawn`，释放占位 |
-| `POST` | `/api/managed-approvals/:id/approve` | 独立审核人或 `super_admin`（禁自审） | P1 | 乐观锁流转并自动建仓/Sync+绑定架构元素；`code-bench` 同步失败时进入 `approved + partial_failed` |
+| `POST` | `/api/managed-approvals/:id/approve` | 独立审核人或 `super_admin`（禁自审） | P1 | 乐观锁流转并自动建仓/Sync+绑定架构元素（`arch_bind` 自动置 `sync_to_bench=true`、回填 `subsystem_id`/缺失元数据并同步 CodeBench 绑定）；`code-bench` 同步失败时进入 `approved + partial_failed` |
 | `POST` | `/api/managed-approvals/:id/reject` | 独立审核人或 `super_admin`（禁自审） | P1 | 必须提供非空 `comment` 驳回理由 |
-| `POST` | `/api/managed-approvals/:id/retry-provision` | 审核人 / `pipeline_admin` / `super_admin` | P1 | 对 `partial_failed` 建仓单跳过远程建仓，幂等重试 `code-bench` 同步与架构绑定 |
+| `POST` | `/api/managed-approvals/:id/retry-provision` | 审核人 / `pipeline_admin` / `super_admin` | P1 | 对 `partial_failed` 的已核准 `repo_create` / `arch_bind` 单据跳过远程建仓，幂等重试 `code-bench` 同步与架构绑定 |
 
 ### 2.3 审核人员配置接口（管理员专属）
 
@@ -102,3 +102,6 @@
 | 方法 | 路径 | 变更说明 |
 | :--- | :--- | :--- |
 | `POST` | `/api/managed-repos` | **已下线（返回 404）**。代码仓创建统一收口至 `POST /api/managed-approvals` 审批流 |
+| `POST` | `/api/managed-repos/onboard-bench` | **已下线（返回 404）**。存量代码仓取消裸纳管入口，统一通过 `arch_bind` 审批流绑定架构模块后自动纳管 |
+
+补充说明：`GET /api/managed-repos/linkage-summary` 每项返回新增可选字段 `pending_arch_bind_approval_id`，用于标识该仓当前在途 `arch_bind` 审批单 ID。

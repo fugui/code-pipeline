@@ -19,6 +19,7 @@ type ApprovalListFilter struct {
 type ApprovalRepository interface {
 	List(ctx context.Context, filter ApprovalListFilter) ([]models.ManagedRepoApproval, error)
 	ListActiveByType(ctx context.Context, appType string) ([]models.ManagedRepoApproval, error)
+	ListActiveByTypes(ctx context.Context, appTypes []string) ([]models.ManagedRepoApproval, error)
 	FindByID(ctx context.Context, id uint) (*models.ManagedRepoApproval, error)
 	FindByIDPreloaded(ctx context.Context, id uint, full bool) (*models.ManagedRepoApproval, error)
 	Create(ctx context.Context, approval *models.ManagedRepoApproval) error
@@ -98,11 +99,18 @@ func (r *GormApprovalRepository) Save(ctx context.Context, approval *models.Mana
 }
 
 func (r *GormApprovalRepository) ListActiveByType(ctx context.Context, appType string) ([]models.ManagedRepoApproval, error) {
+	if appType == "" {
+		return r.ListActiveByTypes(ctx, nil)
+	}
+	return r.ListActiveByTypes(ctx, []string{appType})
+}
+
+func (r *GormApprovalRepository) ListActiveByTypes(ctx context.Context, appTypes []string) ([]models.ManagedRepoApproval, error) {
 	query := r.db.WithContext(ctx).Model(&models.ManagedRepoApproval{}).
 		Where("status IN ? OR (status = ? AND provision_status = ?)",
 			[]string{"pending", "approving"}, "approved", "partial_failed")
-	if appType != "" {
-		query = query.Where("type = ?", appType)
+	if len(appTypes) > 0 {
+		query = query.Where("type IN ?", appTypes)
 	}
 	var items []models.ManagedRepoApproval
 	if err := query.Order("id ASC").Find(&items).Error; err != nil {

@@ -17,7 +17,6 @@ import {
   getManagedLinkageSummary,
   getManagedRepoArchTree,
   getSystemOptions,
-  listArchElements,
   listComplianceReports,
   listManagedGroups,
   listManagedRepos,
@@ -27,7 +26,6 @@ import {
   getCurrentUser,
   isAnyAncestorHidden,
   sortGroupsAsTree,
-  type ArchElementOption,
   type ManagedGroup,
   type ManagedRepository,
   type RepoSortField,
@@ -40,7 +38,6 @@ import {
 export interface UseManagedReposDataParams {
   apiBase: string
   token: string
-  isEmbedded: boolean
   showToast: (type: 'success' | 'error' | 'warning', text: string) => void
   onDeepLinkOpenRef: React.MutableRefObject<((repo: ManagedRepository, tab: ManagedDrawerTab) => void) | null>
 }
@@ -48,7 +45,6 @@ export interface UseManagedReposDataParams {
 export function useManagedReposData({
   apiBase,
   token,
-  isEmbedded,
   showToast,
   onDeepLinkOpenRef,
 }: UseManagedReposDataParams) {
@@ -59,7 +55,6 @@ export function useManagedReposData({
   const [linkageFilter, setLinkageFilter] = useState<LinkageFilterKey>('all')
   const [complianceMap, setComplianceMap] = useState<Record<string, RepoComplianceReport>>({})
   const [complianceRules, setComplianceRules] = useState<ComplianceRule[]>([])
-  const [archElements, setArchElements] = useState<ArchElementOption[]>([])
   const [archTree, setArchTree] = useState<ArchTreeNodeOption[]>([])
 
   const [systemUsers, setSystemUsers] = useState<SystemUserOption[]>([])
@@ -205,15 +200,6 @@ export function useManagedReposData({
     },
     [apiBase, token, showArchived, showToast, fetchLinkageSummary, fetchComplianceReports],
   )
-
-  const fetchArchElementsForDrawer = useCallback(() => {
-    if (!isEmbedded) return
-    listArchElements({ token })
-      .then(data => {
-        setArchElements(Array.isArray(data) ? (data as unknown as ArchElementOption[]) : [])
-      })
-      .catch(err => console.error('Failed to fetch arch elements:', err))
-  }, [isEmbedded, token])
 
   const fetchArchTree = useCallback(() => {
     getManagedRepoArchTree({ apiBase, token })
@@ -507,7 +493,6 @@ export function useManagedReposData({
     filterFailedKey,
     handleComplianceFilterChange,
     updateComplianceReportInMap,
-    archElements,
     archTree,
     systemUsers,
     systemDepartments,
@@ -540,7 +525,6 @@ export function useManagedReposData({
     fetchGroups,
     fetchRepos,
     fetchLinkageSummary,
-    fetchArchElementsForDrawer,
     fetchArchTree,
     handleGroupSelect,
     clearDeepLinkParams,

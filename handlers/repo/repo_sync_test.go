@@ -53,7 +53,6 @@ func buildManagedSyncRouter(db *gorm.DB, cfg *models.Config) *gin.Engine {
 		{
 			admin.PATCH("/managed-repos/:id", h.UpdateManagedRepo)
 			admin.PATCH("/managed-repos/batch", h.BatchUpdateManagedRepos)
-			admin.POST("/managed-repos/onboard-bench", h.OnboardManagedReposToBench)
 			admin.POST("/managed-repos/offboard-bench", h.OffboardManagedReposFromBench)
 			admin.POST("/managed-repos/:id/retry-sync", h.RetrySyncManagedRepoToBench)
 		}
@@ -269,15 +268,25 @@ func TestBatchUpdateAndOnboardOffboard(t *testing.T) {
 
 	r := buildManagedSyncRouter(db, cfg)
 	admTok := signPipelineTestToken(t, cfg.Auth.JWTSecret, admin, []string{commonAuth.RolePipelineAdmin})
-	usrTok := signPipelineTestToken(t, cfg.Auth.JWTSecret, normal, []string{})
 
-	w403 := httptest.NewRecorder()
-	req403, _ := http.NewRequest("POST", "/api/managed-repos/onboard-bench", bytes.NewBufferString(`{"repo_ids":[2001]}`))
-	req403.Header.Set("Content-Type", "application/json")
-	req403.Header.Set("Authorization", "Bearer "+usrTok)
-	r.ServeHTTP(w403, req403)
-	if w403.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for normal user, got %d", w403.Code)
+	// 1. 原手工纳管路由已彻底下线，返回 404
+	w404 := httptest.NewRecorder()
+	req404, _ := http.NewRequest("POST", "/api/managed-repos/onboard-bench", bytes.NewBufferString(`{"repo_ids":[2001]}`))
+	req404.Header.Set("Content-Type", "application/json")
+	req404.Header.Set("Authorization", "Bearer "+admTok)
+	r.ServeHTTP(w404, req404)
+	if w404.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for removed onboard-bench route, got %d", w404.Code)
+	}
+
+	// 2. 通过 PATCH /api/managed-repos/:id 尝试将未纳管仓开启 sync_to_bench=true 被拒绝（400）
+	wDeny := httptest.NewRecorder()
+	reqDeny, _ := http.NewRequest("PATCH", "/api/managed-repos/2001", bytes.NewBufferString(`{"sync_to_bench":true}`))
+	reqDeny.Header.Set("Content-Type", "application/json")
+	reqDeny.Header.Set("Authorization", "Bearer "+admTok)
+	r.ServeHTTP(wDeny, reqDeny)
+	if wDeny.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when trying to enable sync_to_bench via UpdateRepo, got %d: %s", wDeny.Code, wDeny.Body.String())
 	}
 
 	batchBody, _ := json.Marshal(map[string]interface{}{
@@ -296,22 +305,8 @@ func TestBatchUpdateAndOnboardOffboard(t *testing.T) {
 		t.Fatalf("expected only 2002 pushed during batch update, got %+v", syncedProjectIDs)
 	}
 
-	syncedProjectIDs = nil
-	wOn := httptest.NewRecorder()
-	reqOn, _ := http.NewRequest("POST", "/api/managed-repos/onboard-bench", bytes.NewBufferString(`{"repo_ids":[2001]}`))
-	reqOn.Header.Set("Content-Type", "application/json")
-	reqOn.Header.Set("Authorization", "Bearer "+admTok)
-	r.ServeHTTP(wOn, reqOn)
-	if wOn.Code != http.StatusOK {
-		t.Fatalf("onboard failed: %d %s", wOn.Code, wOn.Body.String())
-	}
-	db.First(&r1, 2001)
-	if !r1.SyncToBench || r1.BenchSyncStatus != "synced" {
-		t.Fatalf("expected r1 onboarded and synced, got %+v", r1)
-	}
-
 	wOff := httptest.NewRecorder()
-	reqOff, _ := http.NewRequest("POST", "/api/managed-repos/offboard-bench", bytes.NewBufferString(`{"repo_ids":[2001]}`))
+	reqOff, _ := http.NewRequest("POST", "/api/managed-repos/offboard-bench", bytes.NewBufferString(`{"repo_ids":[2002]}`))
 	reqOff.Header.Set("Content-Type", "application/json")
 	reqOff.Header.Set("Authorization", "Bearer "+admTok)
 	r.ServeHTTP(wOff, reqOff)
@@ -321,9 +316,9 @@ func TestBatchUpdateAndOnboardOffboard(t *testing.T) {
 	if !strings.Contains(wOff.Body.String(), `"affected_arch_count":2`) {
 		t.Fatalf("expected affected_arch_count in offboard response, got %s", wOff.Body.String())
 	}
-	db.First(&r1, 2001)
-	if r1.SyncToBench {
-		t.Fatalf("expected r1 SyncToBench=false after offboard")
+	db.First(&r2, 2002)
+	if r2.SyncToBench {
+		t.Fatalf("expected r2 SyncToBench=false after offboard")
 	}
 }
 

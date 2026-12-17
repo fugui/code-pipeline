@@ -37,6 +37,7 @@ interface ReviewerConfigPanelProps {
 const APPROVAL_TYPE_LABELS: Record<string, string> = {
   all: '全部类型',
   repo_create: '仅新建代码仓',
+  arch_bind: '仅架构绑定',
   protected_branch: '仅保护分支',
 }
 
@@ -48,10 +49,11 @@ const SCOPE_TYPE_LABELS: Record<string, string> = {
 }
 
 const APPROVAL_TYPE_OPTIONS: Array<
-  RadioCardOption<'all' | 'repo_create' | 'protected_branch'>
+  RadioCardOption<'all' | 'repo_create' | 'arch_bind' | 'protected_branch'>
 > = [
-  { value: 'all', title: '全部类型', description: '新建仓 + 保护分支' },
+  { value: 'all', title: '全部类型', description: '新建仓 + 架构绑定 + 保护分支' },
   { value: 'repo_create', title: '仅新建代码仓', description: '新建仓库申请' },
+  { value: 'arch_bind', title: '仅架构绑定', description: '存量仓绑定架构模块申请' },
   { value: 'protected_branch', title: '仅保护分支', description: '保护分支申请' },
 ]
 
@@ -81,7 +83,9 @@ export const ReviewerConfigPanel: React.FC<ReviewerConfigPanelProps> = ({
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [editingItem, setEditingItem] = useState<ApprovalReviewer | null>(null)
   const [formUserID, setFormUserID] = useState<number | ''>('')
-  const [formApprovalType, setFormApprovalType] = useState<'all' | 'repo_create' | 'protected_branch'>('all')
+  const [formApprovalType, setFormApprovalType] = useState<
+    'all' | 'repo_create' | 'arch_bind' | 'protected_branch'
+  >('all')
   const [formScopeType, setFormScopeType] = useState<'global' | 'product' | 'subsystem' | 'managed_group'>('global')
   const [formScopeID, setFormScopeID] = useState<number | ''>('')
   const [formIsActive, setFormIsActive] = useState(true)
@@ -410,7 +414,7 @@ export const ReviewerConfigPanel: React.FC<ReviewerConfigPanelProps> = ({
                 </label>
                 <RadioCardGroup
                   name="approvalType"
-                  columns={3}
+                  columns={2}
                   value={formApprovalType}
                   onChange={setFormApprovalType}
                   options={APPROVAL_TYPE_OPTIONS}

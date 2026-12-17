@@ -1,44 +1,41 @@
 import React from 'react'
-import { Edit3, ExternalLink, Layers, RotateCcw } from 'lucide-react'
+import { DepartmentTreeSelect, type Department } from '@code/common'
+import { CheckCircle2, Clock, Edit3, ExternalLink, RotateCcw, Send } from 'lucide-react'
+import type { ApprovalArchBindingItem, ArchTreeNodeOption } from '../../../types'
 import type { ManagedRepoLinkageItem } from '../../../utils/managedRepoLinkage'
 import {
   formatLastCommitTime,
-  type ArchElementOption,
   type ManagedRepository,
+  type SystemUserOption,
 } from '../types'
+import { ArchBindingPanel } from './ArchBindingPanel'
 
 export interface DrawerLinksTabProps {
   activeRepo: ManagedRepository
   linkage?: ManagedRepoLinkageItem
   isAdmin: boolean
   isEmbedded: boolean
-  canManageArch: boolean
   busyActionRepoId: number | null
-  archElements: ArchElementOption[]
-  archBindMode: 'existing' | 'create'
-  archBindTargetId: number | ''
-  archBindSubdir: string
-  archNewParentId: number | ''
-  archNewIdentifier: string
-  archNewNameCn: string
-  archNewNameEn: string
-  archNewFdCode: string
-  isBindingArch: boolean
+  archTree: ArchTreeNodeOption[]
+  systemUsers: SystemUserOption[]
+  systemDepartments: Department[]
+  bindArchBindings: ApprovalArchBindingItem[]
+  bindOwnerId: number | ''
+  bindDepartmentId: number | ''
+  bindReason: string
+  isSubmittingArchBind: boolean
   onNavigateBenchRepo: (benchRepoId: number) => void
   onNavigateArchTree: (elementId?: number) => void
+  onNavigateApprovals: () => void
   onOpenEditDrawer: (repo: ManagedRepository) => void
   onRetrySync: (repoId: number) => void
-  onOnboardRepo: (repoId: number) => void
   onOffboardRepo: (repoId: number) => void
-  onArchBindModeChange: (mode: 'existing' | 'create') => void
-  onArchBindTargetIdChange: (id: number | '') => void
-  onArchBindSubdirChange: (val: string) => void
-  onArchNewParentIdChange: (id: number | '') => void
-  onArchNewIdentifierChange: (val: string) => void
-  onArchNewNameCnChange: (val: string) => void
-  onArchNewNameEnChange: (val: string) => void
-  onArchNewFdCodeChange: (val: string) => void
-  onQuickBindArchModule: (e: React.FormEvent, benchRepoId: number) => void
+  onRefreshArchTree: () => void
+  onBindArchBindingsChange: React.Dispatch<React.SetStateAction<ApprovalArchBindingItem[]>>
+  onBindOwnerIdChange: (val: number | '') => void
+  onBindDepartmentIdChange: (val: number | '') => void
+  onBindReasonChange: (val: string) => void
+  onSubmitArchBindApproval: (e: React.FormEvent) => void
 }
 
 export const DrawerLinksTab: React.FC<DrawerLinksTabProps> = ({
@@ -46,38 +43,39 @@ export const DrawerLinksTab: React.FC<DrawerLinksTabProps> = ({
   linkage,
   isAdmin,
   isEmbedded,
-  canManageArch,
   busyActionRepoId,
-  archElements,
-  archBindMode,
-  archBindTargetId,
-  archBindSubdir,
-  archNewParentId,
-  archNewIdentifier,
-  archNewNameCn,
-  archNewNameEn,
-  archNewFdCode,
-  isBindingArch,
+  archTree,
+  systemUsers,
+  systemDepartments,
+  bindArchBindings,
+  bindOwnerId,
+  bindDepartmentId,
+  bindReason,
+  isSubmittingArchBind,
   onNavigateBenchRepo,
   onNavigateArchTree,
+  onNavigateApprovals,
   onOpenEditDrawer,
   onRetrySync,
-  onOnboardRepo,
   onOffboardRepo,
-  onArchBindModeChange,
-  onArchBindTargetIdChange,
-  onArchBindSubdirChange,
-  onArchNewParentIdChange,
-  onArchNewIdentifierChange,
-  onArchNewNameCnChange,
-  onArchNewNameEnChange,
-  onArchNewFdCodeChange,
-  onQuickBindArchModule,
+  onRefreshArchTree,
+  onBindArchBindingsChange,
+  onBindOwnerIdChange,
+  onBindDepartmentIdChange,
+  onBindReasonChange,
+  onSubmitArchBindApproval,
 }) => {
   const benchRepo = linkage?.bench_repo || null
   const archModules = linkage?.arch_modules || []
-  const bindableArchNodes = archElements.filter(el => el.type === 'group' || el.type === 'module')
-  const parentCandidates = archElements.filter(el => el.type === 'subsystem' || el.type === 'group')
+  const pendingApprovalId = linkage?.pending_arch_bind_approval_id
+  const existingBoundIds = archModules.map(m => m.id)
+  const lockedSubsystemId =
+    archModules.length > 0
+      ? (archTree.find(n => n.id === archModules[0].id)?.subsystem_id ??
+        activeRepo.subsystem_id ??
+        null)
+      : null
+  const showMissingMetaFields = !activeRepo.owner_id || !activeRepo.department_id
 
   return (
     <div className="code-mrepo-tab-panel--scroll">
@@ -119,18 +117,15 @@ export const DrawerLinksTab: React.FC<DrawerLinksTabProps> = ({
               </button>
             )}
             {isAdmin &&
+              activeRepo.sync_to_bench &&
               (!benchRepo || activeRepo.bench_sync_status === 'failed' || linkage?.metadata_drift) && (
                 <button
                   type="button"
                   disabled={busyActionRepoId === activeRepo.id}
-                  onClick={() =>
-                    activeRepo.sync_to_bench
-                      ? onRetrySync(activeRepo.id)
-                      : onOnboardRepo(activeRepo.id)
-                  }
+                  onClick={() => onRetrySync(activeRepo.id)}
                   className="btn btn-secondary btn-small"
                 >
-                  <RotateCcw size={12} /> {activeRepo.sync_to_bench ? '重试同步' : '立即纳管'}
+                  <RotateCcw size={12} /> 重试同步
                 </button>
               )}
             {isAdmin && activeRepo.sync_to_bench && (
@@ -173,6 +168,12 @@ export const DrawerLinksTab: React.FC<DrawerLinksTabProps> = ({
           </div>
         </div>
 
+        {!activeRepo.sync_to_bench && !benchRepo && (
+          <div className="code-mrepo-hint-text">
+            当前尚未纳管；请在下方申请绑定架构模块，审批通过后将自动纳管至 CodeBench 共享台账。
+          </div>
+        )}
+
         {activeRepo.bench_sync_error && (
           <div className="code-mrepo-pill code-mrepo-pill--danger code-mrepo-pill--start">
             最近错误: {activeRepo.bench_sync_error}
@@ -180,21 +181,12 @@ export const DrawerLinksTab: React.FC<DrawerLinksTabProps> = ({
         )}
       </div>
 
-      {/* 区块 B：已绑定的架构模块 */}
+      {/* 区块 B：已关联架构元素 */}
       <div className="code-mrepo-drawer-card">
         <div className="code-mrepo-drawer-card-header">
           <strong className="code-mrepo-card-heading">
             已关联架构元素 ({archModules.length})
           </strong>
-          {isEmbedded && (
-            <button
-              type="button"
-              onClick={() => onNavigateArchTree()}
-              className="btn btn-secondary btn-small"
-            >
-              <Layers size={12} /> 前往架构元素树
-            </button>
-          )}
         </div>
 
         {archModules.length === 0 ? (
@@ -233,165 +225,106 @@ export const DrawerLinksTab: React.FC<DrawerLinksTabProps> = ({
         )}
       </div>
 
-      {/* 区块 C：快捷绑定架构模块 */}
+      {/* 区块 C：申请绑定架构模块（走审批管理中心，审批通过后自动纳管） */}
       <div className="code-mrepo-drawer-card">
         <div className="code-mrepo-drawer-card-header">
-          <strong className="code-mrepo-card-heading">快捷绑定架构模块</strong>
-          {isEmbedded && canManageArch && benchRepo && (
-            <div className="code-mrepo-mode-switch">
-              <button
-                type="button"
-                onClick={() => onArchBindModeChange('existing')}
-                className={`btn btn-small ${archBindMode === 'existing' ? 'btn-primary' : 'btn-secondary'}`}
-              >
-                绑定已有节点
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onArchBindModeChange('create')
-                  if (!archNewParentId && activeRepo.subsystem_id) {
-                    onArchNewParentIdChange(activeRepo.subsystem_id)
-                  }
-                }}
-                className={`btn btn-small ${archBindMode === 'create' ? 'btn-primary' : 'btn-secondary'}`}
-              >
-                新建模块并绑定
-              </button>
-            </div>
-          )}
+          <strong className="code-mrepo-card-heading">申请绑定架构模块</strong>
+          <span className="code-mrepo-pill code-mrepo-pill--success">
+            <CheckCircle2 size={11} /> 审批通过后自动纳管至 CodeBench
+          </span>
         </div>
 
-        {!isEmbedded ? (
+        {activeRepo.is_archived ? (
           <div className="code-mrepo-hint-text">
-            当前为独立运行模式，请在 CodeBench 门户中打开以快捷维护架构模块绑定。
+            已归档代码仓不支持申请绑定架构模块。
           </div>
-        ) : !benchRepo ? (
-          <div className="code-mrepo-hint-text">
-            请先将该代码仓纳管至 CodeBench 台账，然后即可在此直接绑定架构功能组或模块。
-          </div>
-        ) : !canManageArch ? (
-          <div className="code-mrepo-hint-text">
-            当前账号无 CodeBench 架构维护权限（需 bench_admin 或 super_admin），仅支持只读查看与跳转架构树。
+        ) : pendingApprovalId ? (
+          <div className="code-mrepo-drawer-card-header">
+            <div className="code-mrepo-hint-text">
+              <Clock size={13} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 6 }} />
+              该代码仓当前存在在途架构绑定审批单 <strong>#{pendingApprovalId}</strong>，请等待审核人员核准或前往审批管理中心撤回后再提交。
+            </div>
+            <button
+              type="button"
+              onClick={onNavigateApprovals}
+              className="btn btn-secondary btn-small"
+            >
+              前往审批管理中心
+            </button>
           </div>
         ) : (
-          <form
-            onSubmit={(e) => onQuickBindArchModule(e, benchRepo.id)}
-            className="code-mrepo-form--compact"
-          >
-            {archBindMode === 'existing' ? (
-              <div className="code-mrepo-field-group">
-                <label className="code-mrepo-field-label">选择功能组或功能模块 *</label>
-                <select
-                  required
-                  value={archBindTargetId}
-                  onChange={(e) => {
-                    const val = e.target.value ? Number(e.target.value) : ''
-                    onArchBindTargetIdChange(val)
-                    const found = bindableArchNodes.find(n => n.id === val)
-                    if (found) {
-                      onArchBindSubdirChange(found.subdirectory || '')
-                    }
-                  }}
-                  className="code-select w-full"
-                >
-                  <option value="">请选择架构元素（功能组 / 功能模块）...</option>
-                  {bindableArchNodes.map(n => (
-                    <option key={n.id} value={n.id}>
-                      {n.name_cn} [{n.identifier}] ({n.type === 'group' ? '功能组' : '功能模块'})
-                      {n.repo_id
-                        ? n.repo_id === benchRepo.id
-                          ? ' [已绑本仓]'
-                          : ' [已绑其他仓]'
-                        : ' [未绑仓]'}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            ) : (
-              <div className="code-mrepo-form-grid-2--tight">
-                <div className="code-mrepo-field-group">
-                  <label className="code-mrepo-field-label">父级节点（子系统/功能组） *</label>
-                  <select
-                    required
-                    value={archNewParentId}
-                    onChange={(e) =>
-                      onArchNewParentIdChange(e.target.value ? Number(e.target.value) : '')
-                    }
-                    className="code-select w-full"
-                  >
-                    <option value="">请选择父级节点...</option>
-                    {parentCandidates.map(p => (
-                      <option key={p.id} value={p.id}>
-                        {p.name_cn} [{p.identifier}] ({p.type === 'subsystem' ? '子系统' : '功能组'})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="code-mrepo-field-group">
-                  <label className="code-mrepo-field-label">模块标识 (Identifier) *</label>
-                  <input
-                    required
-                    type="text"
-                    placeholder="如 MOD_AUTH"
-                    value={archNewIdentifier}
-                    onChange={(e) => onArchNewIdentifierChange(e.target.value)}
-                    className="code-input w-full"
-                  />
-                </div>
-                <div className="code-mrepo-field-group">
-                  <label className="code-mrepo-field-label">中文名称 *</label>
-                  <input
-                    required
-                    type="text"
-                    placeholder="如 认证模块"
-                    value={archNewNameCn}
-                    onChange={(e) => onArchNewNameCnChange(e.target.value)}
-                    className="code-input w-full"
-                  />
-                </div>
-                <div className="code-mrepo-field-group">
-                  <label className="code-mrepo-field-label">英文名称 *</label>
-                  <input
-                    required
-                    type="text"
-                    placeholder="如 Auth Module"
-                    value={archNewNameEn}
-                    onChange={(e) => onArchNewNameEnChange(e.target.value)}
-                    className="code-input w-full"
-                  />
-                </div>
-                <div className="code-mrepo-field-group">
-                  <label className="code-mrepo-field-label">所属 FD（可选，如 FD0102）</label>
-                  <input
-                    type="text"
-                    placeholder="FD0102"
-                    value={archNewFdCode}
-                    onChange={(e) => onArchNewFdCodeChange(e.target.value)}
-                    className="code-input w-full"
-                  />
-                </div>
+          <form onSubmit={onSubmitArchBindApproval} className="code-mrepo-form--compact">
+            <div className="code-mrepo-hint-text">
+              仅支持绑定架构师已创建的架构元素；提交后将进入审批管理中心，审核通过后自动完成绑定与 CodeBench 台账纳管。
+            </div>
+
+            <ArchBindingPanel
+              archTree={archTree}
+              archBindings={bindArchBindings}
+              onArchBindingsChange={onBindArchBindingsChange}
+              onRefreshArchTree={onRefreshArchTree}
+              existingBoundIds={existingBoundIds}
+              lockedSubsystemId={lockedSubsystemId}
+              title="选择要绑定的架构元素"
+              hint="仅支持绑定已有节点；同仓累计最多 20 项且须归属同一子系统"
+              showArchManageLink={false}
+              resetKey={activeRepo.id}
+            />
+
+            {showMissingMetaFields && (
+              <div className="code-mrepo-form-grid-2">
+                {!activeRepo.owner_id && (
+                  <div className="code-mrepo-field-group">
+                    <label className="code-mrepo-field-label">补全责任人（可选）</label>
+                    <select
+                      value={bindOwnerId}
+                      onChange={(e) =>
+                        onBindOwnerIdChange(e.target.value ? Number(e.target.value) : '')
+                      }
+                      className="code-select w-full"
+                    >
+                      <option value="">暂不补全责任人...</option>
+                      {systemUsers.map(u => (
+                        <option key={u.id} value={u.id}>
+                          {u.name} ({u.employee_id || u.username || u.id})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                {!activeRepo.department_id && (
+                  <div className="code-mrepo-field-group">
+                    <label className="code-mrepo-field-label">补全所属部门（可选）</label>
+                    <DepartmentTreeSelect
+                      departments={systemDepartments}
+                      value={bindDepartmentId === '' ? null : bindDepartmentId}
+                      onChange={(val) => onBindDepartmentIdChange(val ?? '')}
+                      placeholder="可选补全所属部门..."
+                      allowClear
+                    />
+                  </div>
+                )}
               </div>
             )}
 
             <div className="code-mrepo-field-group">
-              <label className="code-mrepo-field-label">代码子目录（可选）</label>
-              <input
-                type="text"
-                placeholder="如 src/auth"
-                value={archBindSubdir}
-                onChange={(e) => onArchBindSubdirChange(e.target.value)}
-                className="code-input w-full"
+              <label className="code-mrepo-field-label">申请原因说明（可选）</label>
+              <textarea
+                rows={2}
+                placeholder="请简述绑定架构模块的业务背景或子目录分工..."
+                value={bindReason}
+                onChange={(e) => onBindReasonChange(e.target.value)}
+                className="code-textarea w-full"
               />
             </div>
 
             <div className="code-mrepo-form-actions--end">
-              <button type="submit" disabled={isBindingArch} className="btn btn-primary btn-small">
-                {isBindingArch
-                  ? '提交中...'
-                  : archBindMode === 'existing'
-                    ? '确认绑定'
-                    : '创建并绑定'}
+              <button
+                type="submit"
+                disabled={isSubmittingArchBind || bindArchBindings.length === 0}
+                className="btn btn-primary btn-small"
+              >
+                <Send size={12} /> {isSubmittingArchBind ? '提交中...' : '提交绑定申请'}
               </button>
             </div>
           </form>

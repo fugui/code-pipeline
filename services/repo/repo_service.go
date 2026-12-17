@@ -93,13 +93,6 @@ type BatchUpdateManagedReposResult struct {
 	Updates      map[string]interface{}
 }
 
-// OnboardResult 批量纳管至 CodeBench 结果
-type OnboardResult struct {
-	OnboardedCount int
-	SyncResults    []bench.BenchSyncResult
-	SyncWarning    string
-}
-
 // OffboardResult 批量取消纳管结果
 type OffboardResult struct {
 	OffboardedCount   int
@@ -164,10 +157,11 @@ type ManagedRepoBenchBriefVO struct {
 
 // ManagedRepoLinkageItemVO 表示单个被管仓的三端关联汇总视图
 type ManagedRepoLinkageItemVO struct {
-	BenchRepo     *ManagedRepoBenchBriefVO  `json:"bench_repo"`
-	MatchType     string                    `json:"match_type"`
-	MetadataDrift bool                      `json:"metadata_drift"`
-	ArchModules   []ManagedRepoArchModuleVO `json:"arch_modules"`
+	BenchRepo                 *ManagedRepoBenchBriefVO  `json:"bench_repo"`
+	MatchType                 string                    `json:"match_type"`
+	MetadataDrift             bool                      `json:"metadata_drift"`
+	ArchModules               []ManagedRepoArchModuleVO `json:"arch_modules"`
+	PendingArchBindApprovalID *uint                     `json:"pending_arch_bind_approval_id,omitempty"`
 }
 
 // ManagedRepoLinkageStatsVO 汇总大盘顶部的覆盖率与异常指标
@@ -194,9 +188,15 @@ type RepoService struct {
 	groupRepo     repositories.ManagedGroupRepository
 	userRepo      repositories.UserDeptRepository
 	codeRepoRepo  repositories.CodeRepoRepository
+	approvalRepo  repositories.ApprovalRepository
 	codehubClient codehub.Client
 	benchClient   bench.BenchSyncClient
 	branchAuditor BranchAuditor
+}
+
+// SetApprovalRepo 注入审批单仓储（用于在三端关联汇总中标出在途架构绑定审批单）
+func (s *RepoService) SetApprovalRepo(r repositories.ApprovalRepository) {
+	s.approvalRepo = r
 }
 
 // NewRepoService 构造被管代码仓领域服务
@@ -463,6 +463,9 @@ func (s *RepoService) UpdateRepo(ctx context.Context, repoID uint, req UpdateMan
 	wasSyncToBench := repo.SyncToBench
 	targetSyncToBench := wasSyncToBench
 	if req.SyncToBench != nil {
+		if !wasSyncToBench && *req.SyncToBench {
+			return nil, svcerr.NewServiceError(http.StatusBadRequest, "不允许直接开启 CodeBench 纳管，请在「台账与架构」中申请绑定架构模块，审批通过后将自动纳管")
+		}
 		targetSyncToBench = *req.SyncToBench
 		updates["sync_to_bench"] = targetSyncToBench
 	}
@@ -595,33 +598,6 @@ func (s *RepoService) BatchUpdateRepos(ctx context.Context, req BatchUpdateManag
 		SyncResults:  syncResults,
 		SyncWarning:  syncWarning,
 		Updates:      updates,
-	}, nil
-}
-
-// OnboardToBench 批量纳管代码仓至 CodeBench
-func (s *RepoService) OnboardToBench(ctx context.Context, repoIDs []uint, callerToken string) (*OnboardResult, error) {
-	if len(repoIDs) == 0 || len(repoIDs) > 200 {
-		return nil, svcerr.NewServiceError(http.StatusBadRequest, "repo_ids 数量必须在 1 到 200 之间")
-	}
-
-	if err := s.managedRepo.BatchUpdateFields(ctx, repoIDs, map[string]interface{}{"sync_to_bench": true}); err != nil {
-		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("Failed to mark sync_to_bench: %v", err), err)
-	}
-
-	var res []bench.BenchSyncResult
-	var syncWarning string
-	if s.benchClient != nil {
-		var syncErr error
-		res, syncErr = s.benchClient.SyncManagedRepoIDsToBench(ctx, repoIDs, callerToken)
-		if syncErr != nil {
-			syncWarning = fmt.Sprintf("已标记纳管，但推送 CodeBench 失败: %v", syncErr)
-		}
-	}
-
-	return &OnboardResult{
-		OnboardedCount: len(repoIDs),
-		SyncResults:    res,
-		SyncWarning:    syncWarning,
 	}, nil
 }
 
@@ -793,6 +769,17 @@ func (s *RepoService) GetLinkageSummary(ctx context.Context, filter repositories
 		}
 	}
 
+	pendingArchBindByRepoID := make(map[uint]uint)
+	if s.approvalRepo != nil && len(managedRepos) > 0 {
+		if activeApps, appErr := s.approvalRepo.ListActiveByType(ctx, "arch_bind"); appErr == nil {
+			for _, app := range activeApps {
+				if app.RepoID != nil && *app.RepoID > 0 {
+					pendingArchBindByRepoID[*app.RepoID] = app.ID
+				}
+			}
+		}
+	}
+
 	items := make(map[string]ManagedRepoLinkageItemVO, len(managedRepos))
 	var stats ManagedRepoLinkageStatsVO
 
@@ -829,6 +816,10 @@ func (s *RepoService) GetLinkageSummary(ctx context.Context, filter repositories
 		item := ManagedRepoLinkageItemVO{
 			MatchType:   matchType,
 			ArchModules: []ManagedRepoArchModuleVO{},
+		}
+		if aid, ok := pendingArchBindByRepoID[m.ID]; ok && aid > 0 {
+			a := aid
+			item.PendingArchBindApprovalID = &a
 		}
 
 		if matched != nil {

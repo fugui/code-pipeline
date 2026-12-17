@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react'
 import type React from 'react'
 import { useConfirm } from '@code/common'
 import {
+  buildArchBindApprovalPayload,
   buildRepoCreateApprovalPayload,
   type RepoCreateDraft,
 } from '../../../utils/approvalHelpers'
@@ -27,7 +28,6 @@ import {
   applyRepoRemediation,
   batchUpdateManagedRepos,
   cleanupManagedRepoBranches,
-  createArchElement,
   createManagedApproval,
   createManagedGroup,
   createManagedRepoBranch,
@@ -43,7 +43,6 @@ import {
   grantManagedAcl,
   notifyManagedRepoBranchOwner,
   offboardManagedReposFromBench,
-  onboardManagedReposToBench,
   planRepoRemediation,
   retryManagedRepoSync,
   rollbackRepoRemediation,
@@ -52,7 +51,6 @@ import {
   toggleManagedRepoArchive,
   triggerManagedRepoBranchAudit,
   triggerSingleRepoComplianceAudit,
-  updateArchElement,
   updateManagedRepo,
 } from '../../../api'
 import type {
@@ -68,7 +66,6 @@ import type {
 export interface UseManagedRepoActionsParams {
   apiBase: string
   token: string
-  isEmbedded: boolean
   groups: ManagedGroup[]
   setGroups: React.Dispatch<React.SetStateAction<ManagedGroup[]>>
   repos: ManagedRepository[]
@@ -81,7 +78,6 @@ export interface UseManagedRepoActionsParams {
   fetchGroups: () => void
   fetchRepos: (groupId?: number, includeArchivedOverride?: boolean) => void
   fetchLinkageSummary: () => void
-  fetchArchElementsForDrawer: () => void
   archTree: ArchTreeNodeOption[]
   fetchArchTree: () => void
   clearDeepLinkParams: () => void
@@ -122,7 +118,6 @@ const INITIAL_BATCH_EDIT_FORM: BatchEditManagedRepoForm = {
 export function useManagedRepoActions({
   apiBase,
   token,
-  isEmbedded,
   groups,
   setGroups,
   repos,
@@ -135,7 +130,6 @@ export function useManagedRepoActions({
   fetchGroups,
   fetchRepos,
   fetchLinkageSummary,
-  fetchArchElementsForDrawer,
   archTree,
   fetchArchTree,
   clearDeepLinkParams,
@@ -186,16 +180,12 @@ export function useManagedRepoActions({
   const [batchEditForm, setBatchEditForm] = useState<BatchEditManagedRepoForm>(INITIAL_BATCH_EDIT_FORM)
   const [isSavingBatchEdit, setIsSavingBatchEdit] = useState(false)
 
-  // 架构快捷绑定状态
-  const [archBindMode, setArchBindMode] = useState<'existing' | 'create'>('existing')
-  const [archBindTargetId, setArchBindTargetId] = useState<number | ''>('')
-  const [archBindSubdir, setArchBindSubdir] = useState('')
-  const [archNewParentId, setArchNewParentId] = useState<number | ''>('')
-  const [archNewIdentifier, setArchNewIdentifier] = useState('')
-  const [archNewNameCn, setArchNewNameCn] = useState('')
-  const [archNewNameEn, setArchNewNameEn] = useState('')
-  const [archNewFdCode, setArchNewFdCode] = useState('')
-  const [isBindingArch, setIsBindingArch] = useState(false)
+  // 存量仓架构绑定申请表单状态
+  const [bindArchBindings, setBindArchBindings] = useState<ApprovalArchBindingItem[]>([])
+  const [bindOwnerId, setBindOwnerId] = useState<number | ''>('')
+  const [bindDepartmentId, setBindDepartmentId] = useState<number | ''>('')
+  const [bindReason, setBindReason] = useState('')
+  const [isSubmittingArchBind, setIsSubmittingArchBind] = useState(false)
 
   // ACL 状态
   const [acls, setAcls] = useState<AclRecord[]>([])
@@ -270,10 +260,10 @@ export function useManagedRepoActions({
   }, [repos, activeRepo])
 
   useEffect(() => {
-    if (activeTab === 'links' && activeRepo && isEmbedded) {
-      fetchArchElementsForDrawer()
+    if (activeTab === 'links' && activeRepo) {
+      fetchArchTree()
     }
-  }, [activeTab, activeRepo, isEmbedded, fetchArchElementsForDrawer])
+  }, [activeTab, activeRepo, fetchArchTree])
 
   const fetchBranchAudits = useCallback(
     (repoId: number, status = 'all') => {
@@ -357,6 +347,10 @@ export function useManagedRepoActions({
   const handleOpenControlDrawer = useCallback(
     (repo: ManagedRepository, targetTab: ManagedDrawerTab = 'branches') => {
       setActiveRepo(repo)
+      setBindArchBindings([])
+      setBindOwnerId('')
+      setBindDepartmentId('')
+      setBindReason('')
       setComplianceReport(null)
       setComplianceHistory([])
       setRemediationLogs([])
@@ -364,13 +358,13 @@ export function useManagedRepoActions({
       handleOpenAclManager('repository', repo.id)
       setActiveTab(targetTab)
       if (targetTab === 'links') {
-        fetchArchElementsForDrawer()
+        fetchArchTree()
       }
       if (targetTab === 'compliance') {
         void fetchRepoComplianceData(repo.id)
       }
     },
-    [fetchBranchAudits, handleOpenAclManager, fetchArchElementsForDrawer, fetchRepoComplianceData],
+    [fetchBranchAudits, handleOpenAclManager, fetchArchTree, fetchRepoComplianceData],
   )
 
   const handleDrawerTabChange = useCallback(
@@ -378,12 +372,12 @@ export function useManagedRepoActions({
       setActiveTab(tab)
       if (!activeRepo) return
       if (tab === 'links') {
-        fetchArchElementsForDrawer()
+        fetchArchTree()
       } else if (tab === 'compliance' && !complianceReport && !isLoadingCompliance) {
         void fetchRepoComplianceData(activeRepo.id)
       }
     },
-    [activeRepo, complianceReport, isLoadingCompliance, fetchArchElementsForDrawer, fetchRepoComplianceData],
+    [activeRepo, complianceReport, isLoadingCompliance, fetchArchTree, fetchRepoComplianceData],
   )
 
   const handleTriggerComplianceAudit = useCallback(
@@ -554,6 +548,10 @@ export function useManagedRepoActions({
 
   const handleCloseControlDrawer = useCallback(() => {
     setActiveRepo(null)
+    setBindArchBindings([])
+    setBindOwnerId('')
+    setBindDepartmentId('')
+    setBindReason('')
     setComplianceReport(null)
     setComplianceHistory([])
     setRemediationLogs([])
@@ -664,35 +662,6 @@ export function useManagedRepoActions({
     [apiBase, token, showToast, fetchRepos, selectedGroup?.id],
   )
 
-  const handleOnboardRepos = useCallback(
-    async (repoIds: number[]) => {
-      if (repoIds.length === 0) return
-      const isSingle = repoIds.length === 1
-      if (isSingle) setBusyActionRepoId(repoIds[0])
-      else setIsBatchProcessing(true)
-
-      try {
-        const data = await onboardManagedReposToBench(repoIds, { apiBase, token })
-        if (data.sync_warning) {
-          showToast('warning', data.sync_warning)
-        } else {
-          showToast(
-            'success',
-            `已成功将 ${data.onboarded_count || repoIds.length} 个代码仓纳管至 CodeBench`,
-          )
-        }
-        if (!isSingle) setSelectedRepoIds([])
-        fetchRepos(selectedGroup?.id)
-      } catch (err) {
-        showToast('error', getErrorMessage(err, '纳管同步失败'))
-      } finally {
-        if (isSingle) setBusyActionRepoId(null)
-        else setIsBatchProcessing(false)
-      }
-    },
-    [apiBase, token, showToast, fetchRepos, selectedGroup?.id],
-  )
-
   const handleOffboardRepos = useCallback(
     async (repoIds: number[]) => {
       if (repoIds.length === 0) return
@@ -785,10 +754,14 @@ export function useManagedRepoActions({
       if (!editingRepo) return
       setIsSavingEdit(true)
       try {
-        const data = await updateManagedRepo(editingRepo.id, buildEditRepoPayload(editForm), {
-          apiBase,
-          token,
-        })
+        const data = await updateManagedRepo(
+          editingRepo.id,
+          buildEditRepoPayload(editForm, Boolean(editingRepo.sync_to_bench)),
+          {
+            apiBase,
+            token,
+          },
+        )
         if (data.sync_warning) {
           showToast('warning', `本地已保存，但同步 CodeBench 失败：${data.sync_warning}`)
         } else {
@@ -841,75 +814,62 @@ export function useManagedRepoActions({
     [selectedRepoIds, batchEditForm, apiBase, token, showToast, fetchRepos, selectedGroup?.id],
   )
 
-  const handleQuickBindArchModule = useCallback(
-    async (e: React.FormEvent, benchRepoId: number) => {
+  const handleSubmitArchBindApproval = useCallback(
+    async (e: React.FormEvent) => {
       e.preventDefault()
-      setIsBindingArch(true)
+      if (!activeRepo) return
+      const existingBoundIds = (linkageMap[String(activeRepo.id)]?.arch_modules || []).map(
+        m => m.id,
+      )
+      const built = buildArchBindApprovalPayload(
+        {
+          repo_id: activeRepo.id,
+          arch_bindings: bindArchBindings,
+          existing_bound_ids: existingBoundIds,
+          owner_id: !activeRepo.owner_id ? bindOwnerId : undefined,
+          department_id: !activeRepo.department_id ? bindDepartmentId : undefined,
+          reason: bindReason,
+        },
+        archTree,
+      )
+      if (built.error || !built.payload) {
+        showToast('error', built.error || '表单校验失败')
+        return
+      }
+
+      setIsSubmittingArchBind(true)
       try {
-        if (archBindMode === 'existing') {
-          if (!archBindTargetId) {
-            throw new Error('请选择要绑定的架构功能组或模块')
-          }
-          await updateArchElement(
-            Number(archBindTargetId),
-            {
-              repo_id: benchRepoId,
-              subdirectory: archBindSubdir.trim(),
-            },
-            { token },
-          )
-          showToast('success', '已成功将架构元素绑定至当前代码仓')
-          setArchBindTargetId('')
-          setArchBindSubdir('')
-        } else {
-          const cleanIdentifier = archNewIdentifier.trim().toUpperCase()
-          if (!/^[A-Z0-9_-]+$/.test(cleanIdentifier)) {
-            throw new Error('模块标识必须由大写英文字母、数字、下划线或连字符组成')
-          }
-          if (!archNewParentId || !archNewNameCn.trim() || !archNewNameEn.trim()) {
-            throw new Error('请填写父级节点与模块中英文名称')
-          }
-          await createArchElement(
-            {
-              identifier: cleanIdentifier,
-              name_cn: archNewNameCn.trim(),
-              name_en: archNewNameEn.trim(),
-              type: 'module',
-              parent_id: Number(archNewParentId),
-              repo_id: benchRepoId,
-              fd_code: archNewFdCode.trim().toUpperCase(),
-              subdirectory: archBindSubdir.trim(),
-            },
-            { token },
-          )
-          showToast('success', `已创建模块 "${cleanIdentifier}" 并绑定至当前代码仓`)
-          setArchNewIdentifier('')
-          setArchNewNameCn('')
-          setArchNewNameEn('')
-          setArchNewFdCode('')
-          setArchBindSubdir('')
-        }
+        await createManagedApproval(built.payload, { apiBase, token })
+        showToast(
+          'success',
+          `已提交「${activeRepo.name}」架构绑定申请，审核通过后将自动纳管至 CodeBench`,
+        )
+        setBindArchBindings([])
+        setBindOwnerId('')
+        setBindDepartmentId('')
+        setBindReason('')
         fetchLinkageSummary()
-        fetchArchElementsForDrawer()
+        fetchArchTree()
+        window.dispatchEvent(new CustomEvent('pipeline:approval-updated'))
       } catch (err) {
-        showToast('error', getErrorMessage(err, '架构绑定操作失败'))
+        showToast('error', getErrorMessage(err, '提交绑定申请失败'))
       } finally {
-        setIsBindingArch(false)
+        setIsSubmittingArchBind(false)
       }
     },
     [
-      archBindMode,
-      archBindTargetId,
-      archBindSubdir,
-      archNewIdentifier,
-      archNewParentId,
-      archNewNameCn,
-      archNewNameEn,
-      archNewFdCode,
+      activeRepo,
+      linkageMap,
+      bindArchBindings,
+      bindOwnerId,
+      bindDepartmentId,
+      bindReason,
+      archTree,
+      apiBase,
       token,
       showToast,
       fetchLinkageSummary,
-      fetchArchElementsForDrawer,
+      fetchArchTree,
     ],
   )
 
@@ -1232,23 +1192,15 @@ export function useManagedRepoActions({
     batchEditForm,
     setBatchEditForm,
     isSavingBatchEdit,
-    archBindMode,
-    setArchBindMode,
-    archBindTargetId,
-    setArchBindTargetId,
-    archBindSubdir,
-    setArchBindSubdir,
-    archNewParentId,
-    setArchNewParentId,
-    archNewIdentifier,
-    setArchNewIdentifier,
-    archNewNameCn,
-    setArchNewNameCn,
-    archNewNameEn,
-    setArchNewNameEn,
-    archNewFdCode,
-    setArchNewFdCode,
-    isBindingArch,
+    bindArchBindings,
+    setBindArchBindings,
+    bindOwnerId,
+    setBindOwnerId,
+    bindDepartmentId,
+    setBindDepartmentId,
+    bindReason,
+    setBindReason,
+    isSubmittingArchBind,
     showAddAclModal,
     setShowAddAclModal,
     newAclPrincipalType,
@@ -1326,14 +1278,13 @@ export function useManagedRepoActions({
     handleCleanupBranches,
     handleConfirmUnmergedCleanup,
     handleToggleRepoArchive,
-    handleOnboardRepos,
     handleOffboardRepos,
     handleRetrySync,
     openEditDrawer,
     handleSaveEditRepo,
     openBatchEditDrawer,
     handleSaveBatchEdit,
-    handleQuickBindArchModule,
+    handleSubmitArchBindApproval,
     handleSyncGroup,
     handleToggleGroupHide,
     handleDeleteGroup,

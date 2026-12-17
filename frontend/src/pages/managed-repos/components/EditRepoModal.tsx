@@ -1,6 +1,6 @@
 import React from 'react'
 import { DepartmentTreeSelect, Drawer, type Department } from '@code/common'
-import { X } from 'lucide-react'
+import { Lock, X } from 'lucide-react'
 import type { EditManagedRepoForm } from '../../../utils/managedRepoLinkage'
 import {
   EDIT_LANGUAGE_OPTIONS,
@@ -324,22 +324,34 @@ export const EditRepoModal: React.FC<EditRepoModalProps> = ({
             />
           </div>
 
-          <label className="code-mrepo-drawer-card code-mrepo-sync-card">
-            <input
-              type="checkbox"
-              checked={editForm.sync_to_bench}
-              onChange={(e) =>
-                onEditFormChange(prev => ({ ...prev, sync_to_bench: e.target.checked }))
-              }
-              className="code-mrepo-checkbox-auto"
-            />
-            <div className="code-mrepo-sync-card-text">
-              <span className="code-mrepo-sync-card-title">同步纳管至 CodeBench 共享台账</span>
-              <span className="code-mrepo-sync-card-desc">
-                取消勾选后保存将在 CodeBench 台账中软停用该代码仓（保留历史关联记录）
-              </span>
+          {editingRepo.sync_to_bench ? (
+            <label className="code-mrepo-drawer-card code-mrepo-sync-card">
+              <input
+                type="checkbox"
+                checked={editForm.sync_to_bench}
+                onChange={(e) =>
+                  onEditFormChange(prev => ({ ...prev, sync_to_bench: e.target.checked }))
+                }
+                className="code-mrepo-checkbox-auto"
+              />
+              <div className="code-mrepo-sync-card-text">
+                <span className="code-mrepo-sync-card-title">同步纳管至 CodeBench 共享台账</span>
+                <span className="code-mrepo-sync-card-desc">
+                  取消勾选后保存将在 CodeBench 台账中软停用该代码仓（保留历史关联记录）
+                </span>
+              </div>
+            </label>
+          ) : (
+            <div className="code-mrepo-drawer-card code-mrepo-sync-card code-mrepo-sync-card--locked">
+              <Lock size={16} className="code-mrepo-sync-lock-icon" />
+              <div className="code-mrepo-sync-card-text">
+                <span className="code-mrepo-sync-card-title">尚未纳管至 CodeBench 共享台账</span>
+                <span className="code-mrepo-sync-card-desc">
+                  请在仓库管控抽屉「台账与架构」中申请绑定架构模块，审批通过后将自动纳管
+                </span>
+              </div>
             </div>
-          </label>
+          )}
         </form>
       )}
     </Drawer>

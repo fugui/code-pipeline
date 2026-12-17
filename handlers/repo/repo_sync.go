@@ -74,34 +74,6 @@ func (h *Handler) BatchUpdateManagedRepos(c *gin.Context) {
 	})
 }
 
-// OnboardManagedReposToBench 将选中的被管代码仓标记为纳管并单向同步至 code-bench
-func (h *Handler) OnboardManagedReposToBench(c *gin.Context) {
-	var req struct {
-		RepoIDs []uint `json:"repo_ids" binding:"required"`
-	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "repo_ids 数量必须在 1 到 200 之间"})
-		return
-	}
-
-	res, err := h.repoSvc.OnboardToBench(c.Request.Context(), req.RepoIDs, httpx.ExtractCallerBearerToken(c))
-	if err != nil {
-		httpx.RespondServiceError(c, err)
-		return
-	}
-
-	commonAudit.SetAuditContext(c, "managed_repo", "onboard", models.AuditLevelP1,
-		fmt.Sprintf("纳管 %d 个被管代码仓至 CodeBench", res.OnboardedCount),
-		"managed_repository", fmt.Sprintf("batch=%d", res.OnboardedCount), "纳管至 CodeBench",
-		nil, map[string]interface{}{"repo_ids": req.RepoIDs, "sync_results": res.SyncResults})
-
-	c.JSON(http.StatusOK, gin.H{
-		"onboarded_count": res.OnboardedCount,
-		"sync_results":    res.SyncResults,
-		"sync_warning":    res.SyncWarning,
-	})
-}
-
 // OffboardManagedReposFromBench 取消纳管并通知 code-bench 执行软停用
 func (h *Handler) OffboardManagedReposFromBench(c *gin.Context) {
 	var req struct {

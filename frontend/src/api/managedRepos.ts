@@ -30,7 +30,6 @@ export interface ListManagedReposParams {
 export interface BenchActionResponse {
   message?: string;
   sync_warning?: string;
-  onboarded_count?: number;
   offboarded_count?: number;
   succeeded?: number;
   failed?: number;
@@ -129,17 +128,6 @@ export function toggleManagedRepoArchive(
       ...ctx,
     },
   );
-}
-
-export function onboardManagedReposToBench(
-  repoIds: number[],
-  ctx?: ApiContext,
-): Promise<BenchActionResponse> {
-  return request<BenchActionResponse>('/managed-repos/onboard-bench', {
-    method: 'POST',
-    body: { repo_ids: repoIds },
-    ...ctx,
-  });
 }
 
 export function offboardManagedReposFromBench(

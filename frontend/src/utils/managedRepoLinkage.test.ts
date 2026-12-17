@@ -273,6 +273,24 @@ describe('buildEditRepoPayload & buildBatchEditPayload', () => {
       sync_to_bench: false,
     });
     assert.equal('owner_id' in payload, false);
+
+    // 未纳管仓编辑时不传 sync_to_bench 字段，避免触发裸纳管拦截
+    const unlinkedPayload = buildEditRepoPayload(
+      {
+        owner_id: '',
+        department_id: 8,
+        subsystem_id: 15,
+        default_branch: 'master',
+        language: 'C++',
+        machine_types: [],
+        tags: '',
+        related_members: [],
+        description: '',
+        sync_to_bench: false,
+      },
+      false,
+    );
+    assert.equal('sync_to_bench' in unlinkedPayload, false);
   });
 
   it('批量编辑仅包含勾选启用的字段', () => {

@@ -592,3 +592,154 @@ func TestRepoApproval_ProtectedBranch_And_Reject(t *testing.T) {
 		t.Fatalf("expected 200 on protected_branch approve by scoped reviewer, got %d: %s", wApp.Code, wApp.Body.String())
 	}
 }
+
+func TestRepoApproval_ArchBind_AutoOnboard_Monorepo_And_Retry(t *testing.T) {
+	env := setupApprovalWorkflowEnv(t)
+	adminTok := env.tokenFor(t, env.pipelineAdmin, []string{commonAuth.RolePipelineAdmin})
+	appTok := env.tokenFor(t, env.applicant, nil)
+	subRevTok := env.tokenFor(t, env.subReviewer, nil)
+
+	// 配置子系统级 arch_bind 独立审核人
+	wRev := testutil.PerformJSONRequest(env.r, http.MethodPost, "/api/managed-approvals/reviewers", adminTok,
+		[]byte(`{"user_id":`+strconv.Itoa(int(env.subReviewer.ID))+`,"approval_type":"arch_bind","scope_type":"subsystem","scope_id":`+strconv.Itoa(int(env.sub1.ID))+`}`))
+	if wRev.Code != http.StatusCreated {
+		t.Fatalf("create arch_bind reviewer failed: %d %s", wRev.Code, wRev.Body.String())
+	}
+
+	// 准备未纳管且缺少责任人/部门/子系统的存量代码仓，以及一个已归档仓
+	unlinkedRepo := models.ManagedRepository{
+		ID:             8901,
+		ManagedGroupID: env.group1.ID,
+		Name:           "legacy-unlinked-repo",
+		SSHURL:         "git@example.com:org/infra/legacy-unlinked-repo.git",
+		SyncToBench:    false,
+		IsActive:       true,
+	}
+	archivedRepo := models.ManagedRepository{
+		ID:             8902,
+		ManagedGroupID: env.group1.ID,
+		Name:           "legacy-archived-repo",
+		SSHURL:         "git@example.com:org/infra/legacy-archived-repo.git",
+		SyncToBench:    false,
+		IsArchived:     true,
+		IsActive:       false,
+	}
+	monorepoManaged := models.ManagedRepository{
+		ID:             9001,
+		ManagedGroupID: env.group1.ID,
+		Name:           "occupied-repo",
+		SSHURL:         "git@example.com:o/occ.git",
+		OwnerID:        env.applicant.ID,
+		SubsystemID:    &env.sub1.ID,
+		SyncToBench:    true,
+		IsActive:       true,
+	}
+	env.db.Create(&unlinkedRepo)
+	env.db.Create(&archivedRepo)
+	env.db.Create(&monorepoManaged)
+
+	// 1. 已归档仓禁止申请架构绑定
+	wArch := testutil.PerformJSONRequest(env.r, http.MethodPost, "/api/managed-approvals", appTok,
+		[]byte(`{"type":"arch_bind","repo_id":8902,"arch_bind_mode":"existing","arch_bindings":[{"element_id":`+strconv.Itoa(int(env.modFree1.ID))+`}]}`))
+	if wArch.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for archived repo arch_bind, got %d", wArch.Code)
+	}
+
+	// 2. 禁止同步新建架构节点 (arch_bind_mode=create)
+	wCreateMode := testutil.PerformJSONRequest(env.r, http.MethodPost, "/api/managed-approvals", appTok,
+		[]byte(`{"type":"arch_bind","repo_id":8901,"arch_bind_mode":"create","arch_bindings":[{"element_id":`+strconv.Itoa(int(env.modFree1.ID))+`}]}`))
+	if wCreateMode.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for create mode arch_bind, got %d", wCreateMode.Code)
+	}
+
+	// 3. 普通用户提交架构绑定申请（同时可选补全 owner_id 与 department_id）
+	wBind := testutil.PerformJSONRequest(env.r, http.MethodPost, "/api/managed-approvals", appTok,
+		[]byte(`{"type":"arch_bind","repo_id":8901,"owner_id":`+strconv.Itoa(int(env.applicant.ID))+`,"department_id":`+strconv.Itoa(int(env.dept.ID))+`,"arch_bind_mode":"existing","arch_bindings":[{"element_id":`+strconv.Itoa(int(env.modFree1.ID))+`,"subdirectory":"svc/f1"}],"reason":"存量仓补绑架构模块"}`))
+	if wBind.Code != http.StatusCreated {
+		t.Fatalf("create arch_bind approval failed: %d %s", wBind.Code, wBind.Body.String())
+	}
+	var bindApp models.ManagedRepoApproval
+	_ = json.Unmarshal(wBind.Body.Bytes(), &bindApp)
+	if bindApp.SubsystemID == nil || *bindApp.SubsystemID != env.sub1.ID || !bindApp.SyncToBench {
+		t.Fatalf("expected subsystem_id=%d and sync_to_bench=true, got %+v", env.sub1.ID, bindApp)
+	}
+
+	// 4. 验证 linkage-summary 标出 pending_arch_bind_approval_id，arch-tree 标出 pending_approval_id
+	wLink := testutil.PerformJSONRequest(env.r, http.MethodGet, "/api/managed-repos/linkage-summary?repo_ids=8901", appTok, nil)
+	if wLink.Code != http.StatusOK || !strings.Contains(wLink.Body.String(), `"pending_arch_bind_approval_id":`+strconv.Itoa(int(bindApp.ID))) {
+		t.Fatalf("expected pending_arch_bind_approval_id in linkage-summary, got %d %s", wLink.Code, wLink.Body.String())
+	}
+	wTree := testutil.PerformJSONRequest(env.r, http.MethodGet, "/api/managed-repos/arch-tree", appTok, nil)
+	if wTree.Code != http.StatusOK || !strings.Contains(wTree.Body.String(), `"pending_approval_id":`+strconv.Itoa(int(bindApp.ID))) {
+		t.Fatalf("expected pending_approval_id in arch-tree, got %d %s", wTree.Code, wTree.Body.String())
+	}
+
+	// 5. 同仓重复提交在途 arch_bind 拦截 (409) & 建仓审批占用同一节点拦截 (409)
+	wDupRepo := testutil.PerformJSONRequest(env.r, http.MethodPost, "/api/managed-approvals", appTok,
+		[]byte(`{"type":"arch_bind","repo_id":8901,"arch_bind_mode":"existing","arch_bindings":[{"element_id":`+strconv.Itoa(int(env.modFree2.ID))+`}]}`))
+	if wDupRepo.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for duplicate in-flight arch_bind on same repo, got %d", wDupRepo.Code)
+	}
+	wCrossOcc := testutil.PerformJSONRequest(env.r, http.MethodPost, "/api/managed-approvals", appTok,
+		[]byte(`{"type":"repo_create","managed_group_id":`+strconv.Itoa(int(env.group1.ID))+`,"repo_name":"conflict-with-arch-bind","department_id":`+strconv.Itoa(int(env.dept.ID))+`,"arch_bind_mode":"existing","arch_bindings":[{"element_id":`+strconv.Itoa(int(env.modFree1.ID))+`}]}`))
+	if wCrossOcc.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for repo_create occupying arch_bind node, got %d", wCrossOcc.Code)
+	}
+
+	// 6. 禁止自审
+	wSelf := testutil.PerformJSONRequest(env.r, http.MethodPost, "/api/managed-approvals/"+strconv.Itoa(int(bindApp.ID))+"/approve", appTok, nil)
+	if wSelf.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for self-approve on arch_bind, got %d", wSelf.Code)
+	}
+
+	// 7. 模拟 Bench 临时失败 -> partial_failed，并验证本地自动开启纳管与元数据回填；随后 retry-provision 完成补偿
+	atomic.StoreInt32(env.benchFail, 1)
+	wFailApp := testutil.PerformJSONRequest(env.r, http.MethodPost, "/api/managed-approvals/"+strconv.Itoa(int(bindApp.ID))+"/approve", subRevTok, []byte(`{"comment":"同意绑定"}`))
+	if wFailApp.Code != http.StatusOK {
+		t.Fatalf("expected 200 partial_failed on bench error, got %d: %s", wFailApp.Code, wFailApp.Body.String())
+	}
+	var partialBind models.ManagedRepoApproval
+	_ = json.Unmarshal(wFailApp.Body.Bytes(), &partialBind)
+	if partialBind.Status != "approved" || partialBind.ProvisionStatus != "partial_failed" {
+		t.Fatalf("expected approved + partial_failed, got %+v", partialBind)
+	}
+	var updatedRepo models.ManagedRepository
+	env.db.First(&updatedRepo, 8901)
+	if !updatedRepo.SyncToBench || updatedRepo.SubsystemID == nil || *updatedRepo.SubsystemID != env.sub1.ID || updatedRepo.OwnerID != env.applicant.ID || updatedRepo.DepartmentID == nil || *updatedRepo.DepartmentID != env.dept.ID {
+		t.Fatalf("expected auto-onboard and metadata backfill on managed_repository, got %+v", updatedRepo)
+	}
+
+	atomic.StoreInt32(env.benchFail, 0)
+	wRetry := testutil.PerformJSONRequest(env.r, http.MethodPost, "/api/managed-approvals/"+strconv.Itoa(int(bindApp.ID))+"/retry-provision", subRevTok, nil)
+	if wRetry.Code != http.StatusOK {
+		t.Fatalf("expected 200 on arch_bind retry-provision, got %d: %s", wRetry.Code, wRetry.Body.String())
+	}
+	var retriedBind models.ManagedRepoApproval
+	_ = json.Unmarshal(wRetry.Body.Bytes(), &retriedBind)
+	if retriedBind.ProvisionStatus != "completed" || retriedBind.BenchRepoID == nil || *retriedBind.BenchRepoID != 501 {
+		t.Fatalf("expected completed provision after arch_bind retry, got %+v", retriedBind)
+	}
+
+	// 8. Monorepo 存量仓追加绑定校验：跨子系统 (sub2) 拒绝、重复绑本仓节点拒绝、同子系统追加成功且可撤回释放
+	wCrossSub := testutil.PerformJSONRequest(env.r, http.MethodPost, "/api/managed-approvals", appTok,
+		[]byte(`{"type":"arch_bind","repo_id":9001,"arch_bind_mode":"existing","arch_bindings":[{"element_id":`+strconv.Itoa(int(env.modSub2.ID))+`}]}`))
+	if wCrossSub.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for cross-subsystem append on monorepo, got %d: %s", wCrossSub.Code, wCrossSub.Body.String())
+	}
+	wSameNode := testutil.PerformJSONRequest(env.r, http.MethodPost, "/api/managed-approvals", appTok,
+		[]byte(`{"type":"arch_bind","repo_id":9001,"arch_bind_mode":"existing","arch_bindings":[{"element_id":`+strconv.Itoa(int(env.modOccupied.ID))+`}]}`))
+	if wSameNode.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for re-binding already bound node on same repo, got %d: %s", wSameNode.Code, wSameNode.Body.String())
+	}
+	wAppend := testutil.PerformJSONRequest(env.r, http.MethodPost, "/api/managed-approvals", appTok,
+		[]byte(`{"type":"arch_bind","repo_id":9001,"arch_bind_mode":"existing","arch_bindings":[{"element_id":`+strconv.Itoa(int(env.modFree2.ID))+`,"subdirectory":"svc/f2"}]}`))
+	if wAppend.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for valid monorepo append arch_bind, got %d: %s", wAppend.Code, wAppend.Body.String())
+	}
+	var appendApp models.ManagedRepoApproval
+	_ = json.Unmarshal(wAppend.Body.Bytes(), &appendApp)
+	wWd := testutil.PerformJSONRequest(env.r, http.MethodPost, "/api/managed-approvals/"+strconv.Itoa(int(appendApp.ID))+"/withdraw", appTok, nil)
+	if wWd.Code != http.StatusOK {
+		t.Fatalf("expected 200 on withdraw arch_bind, got %d", wWd.Code)
+	}
+}

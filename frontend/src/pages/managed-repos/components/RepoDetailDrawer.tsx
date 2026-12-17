@@ -2,12 +2,18 @@ import React from 'react'
 import { Drawer } from '@code/common'
 import { ExternalLink, GitBranch, Link2, Shield, Users, X } from 'lucide-react'
 import type { ManagedDrawerTab, ManagedRepoLinkageItem } from '../../../utils/managedRepoLinkage'
-import type { ComplianceRemediationLog, RepoComplianceReport } from '../../../types'
+import type {
+  ApprovalArchBindingItem,
+  ArchTreeNodeOption,
+  ComplianceRemediationLog,
+  RepoComplianceReport,
+} from '../../../types'
+import type { Department } from '@code/common'
 import type {
   AclRecord,
-  ArchElementOption,
   BranchMonitor,
   ManagedRepository,
+  SystemUserOption,
 } from '../types'
 import { DrawerBranchesTab } from './DrawerBranchesTab'
 import { DrawerAclTab } from './DrawerAclTab'
@@ -27,7 +33,6 @@ export interface RepoDetailDrawerProps {
   isAdmin: boolean
   currentUserId?: number
   isEmbedded: boolean
-  canManageArch: boolean
   complianceReport: RepoComplianceReport | null
   complianceHistory: RepoComplianceReport[]
   remediationLogs: ComplianceRemediationLog[]
@@ -35,16 +40,14 @@ export interface RepoDetailDrawerProps {
   isAuditingCompliance: boolean
   rollingBackLogId: number | null
   busyActionRepoId: number | null
-  archElements: ArchElementOption[]
-  archBindMode: 'existing' | 'create'
-  archBindTargetId: number | ''
-  archBindSubdir: string
-  archNewParentId: number | ''
-  archNewIdentifier: string
-  archNewNameCn: string
-  archNewNameEn: string
-  archNewFdCode: string
-  isBindingArch: boolean
+  archTree: ArchTreeNodeOption[]
+  systemUsers: SystemUserOption[]
+  systemDepartments: Department[]
+  bindArchBindings: ApprovalArchBindingItem[]
+  bindOwnerId: number | ''
+  bindDepartmentId: number | ''
+  bindReason: string
+  isSubmittingArchBind: boolean
   onClose: () => void
   onTabChange: (tab: ManagedDrawerTab) => void
   onBranchStatusFilterChange: (status: string) => void
@@ -59,19 +62,16 @@ export interface RepoDetailDrawerProps {
   onOpenAddAcl: () => void
   onNavigateBenchRepo: (benchRepoId: number) => void
   onNavigateArchTree: (elementId?: number) => void
+  onNavigateApprovals: () => void
   onOpenEditDrawer: (repo: ManagedRepository) => void
   onRetrySync: (repoId: number) => void
-  onOnboardRepo: (repoId: number) => void
   onOffboardRepo: (repoId: number) => void
-  onArchBindModeChange: (mode: 'existing' | 'create') => void
-  onArchBindTargetIdChange: (id: number | '') => void
-  onArchBindSubdirChange: (val: string) => void
-  onArchNewParentIdChange: (id: number | '') => void
-  onArchNewIdentifierChange: (val: string) => void
-  onArchNewNameCnChange: (val: string) => void
-  onArchNewNameEnChange: (val: string) => void
-  onArchNewFdCodeChange: (val: string) => void
-  onQuickBindArchModule: (e: React.FormEvent, benchRepoId: number) => void
+  onRefreshArchTree: () => void
+  onBindArchBindingsChange: React.Dispatch<React.SetStateAction<ApprovalArchBindingItem[]>>
+  onBindOwnerIdChange: (val: number | '') => void
+  onBindDepartmentIdChange: (val: number | '') => void
+  onBindReasonChange: (val: string) => void
+  onSubmitArchBindApproval: (e: React.FormEvent) => void
 }
 
 export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
@@ -87,7 +87,6 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
   isAdmin,
   currentUserId,
   isEmbedded,
-  canManageArch,
   complianceReport,
   complianceHistory,
   remediationLogs,
@@ -95,16 +94,14 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
   isAuditingCompliance,
   rollingBackLogId,
   busyActionRepoId,
-  archElements,
-  archBindMode,
-  archBindTargetId,
-  archBindSubdir,
-  archNewParentId,
-  archNewIdentifier,
-  archNewNameCn,
-  archNewNameEn,
-  archNewFdCode,
-  isBindingArch,
+  archTree,
+  systemUsers,
+  systemDepartments,
+  bindArchBindings,
+  bindOwnerId,
+  bindDepartmentId,
+  bindReason,
+  isSubmittingArchBind,
   onClose,
   onTabChange,
   onBranchStatusFilterChange,
@@ -119,19 +116,16 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
   onOpenAddAcl,
   onNavigateBenchRepo,
   onNavigateArchTree,
+  onNavigateApprovals,
   onOpenEditDrawer,
   onRetrySync,
-  onOnboardRepo,
   onOffboardRepo,
-  onArchBindModeChange,
-  onArchBindTargetIdChange,
-  onArchBindSubdirChange,
-  onArchNewParentIdChange,
-  onArchNewIdentifierChange,
-  onArchNewNameCnChange,
-  onArchNewNameEnChange,
-  onArchNewFdCodeChange,
-  onQuickBindArchModule,
+  onRefreshArchTree,
+  onBindArchBindingsChange,
+  onBindOwnerIdChange,
+  onBindDepartmentIdChange,
+  onBindReasonChange,
+  onSubmitArchBindApproval,
 }) => {
   const mergedStale = branches.filter(b => b.status === 'merged_stale').length
   const unmergedStale = branches.filter(b => b.status === 'unmerged_stale').length
@@ -256,33 +250,27 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
               linkage={linkageMap[String(activeRepo.id)]}
               isAdmin={isAdmin}
               isEmbedded={isEmbedded}
-              canManageArch={canManageArch}
               busyActionRepoId={busyActionRepoId}
-              archElements={archElements}
-              archBindMode={archBindMode}
-              archBindTargetId={archBindTargetId}
-              archBindSubdir={archBindSubdir}
-              archNewParentId={archNewParentId}
-              archNewIdentifier={archNewIdentifier}
-              archNewNameCn={archNewNameCn}
-              archNewNameEn={archNewNameEn}
-              archNewFdCode={archNewFdCode}
-              isBindingArch={isBindingArch}
+              archTree={archTree}
+              systemUsers={systemUsers}
+              systemDepartments={systemDepartments}
+              bindArchBindings={bindArchBindings}
+              bindOwnerId={bindOwnerId}
+              bindDepartmentId={bindDepartmentId}
+              bindReason={bindReason}
+              isSubmittingArchBind={isSubmittingArchBind}
               onNavigateBenchRepo={onNavigateBenchRepo}
               onNavigateArchTree={onNavigateArchTree}
+              onNavigateApprovals={onNavigateApprovals}
               onOpenEditDrawer={onOpenEditDrawer}
               onRetrySync={onRetrySync}
-              onOnboardRepo={onOnboardRepo}
               onOffboardRepo={onOffboardRepo}
-              onArchBindModeChange={onArchBindModeChange}
-              onArchBindTargetIdChange={onArchBindTargetIdChange}
-              onArchBindSubdirChange={onArchBindSubdirChange}
-              onArchNewParentIdChange={onArchNewParentIdChange}
-              onArchNewIdentifierChange={onArchNewIdentifierChange}
-              onArchNewNameCnChange={onArchNewNameCnChange}
-              onArchNewNameEnChange={onArchNewNameEnChange}
-              onArchNewFdCodeChange={onArchNewFdCodeChange}
-              onQuickBindArchModule={onQuickBindArchModule}
+              onRefreshArchTree={onRefreshArchTree}
+              onBindArchBindingsChange={onBindArchBindingsChange}
+              onBindOwnerIdChange={onBindOwnerIdChange}
+              onBindDepartmentIdChange={onBindDepartmentIdChange}
+              onBindReasonChange={onBindReasonChange}
+              onSubmitArchBindApproval={onSubmitArchBindApproval}
             />
           )}
 

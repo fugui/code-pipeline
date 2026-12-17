@@ -1,5 +1,5 @@
 import React from 'react'
-import { AlertTriangle, CheckCircle2, Edit3, Search, X } from 'lucide-react'
+import { AlertTriangle, Edit3, Search, X } from 'lucide-react'
 import type { ComplianceRule } from '../../../types'
 import type { SystemProductOption, SystemSubsystemOption } from '../types'
 
@@ -24,7 +24,6 @@ export interface RepoFilterToolbarProps {
   onFailedKeyChange: (value: string) => void
   onShowArchivedChange: (checked: boolean) => void
   onRepoSearchChange: (value: string) => void
-  onBatchOnboard: () => void
   onBatchOffboard: () => void
   onOpenBatchEdit: () => void
   onClearSelection: () => void
@@ -51,7 +50,6 @@ export const RepoFilterToolbar: React.FC<RepoFilterToolbarProps> = ({
   onFailedKeyChange,
   onShowArchivedChange,
   onRepoSearchChange,
-  onBatchOnboard,
   onBatchOffboard,
   onOpenBatchEdit,
   onClearSelection,
@@ -174,14 +172,6 @@ export const RepoFilterToolbar: React.FC<RepoFilterToolbarProps> = ({
             已勾选 <span className="code-mrepo-batch-count">{selectedRepoIds.length}</span> 个代码仓
           </div>
           <div className="code-mrepo-batch-actions">
-            <button
-              type="button"
-              disabled={isBatchProcessing}
-              onClick={onBatchOnboard}
-              className="btn btn-primary btn-small"
-            >
-              <CheckCircle2 size={13} /> 批量纳管至 Bench
-            </button>
             <button
               type="button"
               disabled={isBatchProcessing}

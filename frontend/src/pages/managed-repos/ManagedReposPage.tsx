@@ -25,7 +25,6 @@ import './ManagedRepos.css'
 export const ManagedReposPage: React.FC<ManagedReposProps> = ({
   isAdmin = true,
   isEmbedded = false,
-  canManageArch = false,
   apiBase,
   token,
 }) => {
@@ -46,7 +45,6 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
   const data = useManagedReposData({
     apiBase,
     token,
-    isEmbedded,
     showToast,
     onDeepLinkOpenRef,
   })
@@ -54,7 +52,6 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
   const actions = useManagedRepoActions({
     apiBase,
     token,
-    isEmbedded,
     groups: data.groups,
     setGroups: data.setGroups,
     repos: data.repos,
@@ -67,7 +64,6 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
     fetchGroups: data.fetchGroups,
     fetchRepos: data.fetchRepos,
     fetchLinkageSummary: data.fetchLinkageSummary,
-    fetchArchElementsForDrawer: data.fetchArchElementsForDrawer,
     archTree: data.archTree,
     fetchArchTree: data.fetchArchTree,
     clearDeepLinkParams: data.clearDeepLinkParams,
@@ -118,6 +114,10 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
     },
     [navigateHost],
   )
+
+  const handleNavigateApprovals = useCallback(() => {
+    navigateModule('/managed-repos/approvals')
+  }, [navigateModule])
 
   const hasActiveFilters = Boolean(
     data.repoSearchQuery ||
@@ -307,7 +307,6 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
               data.fetchRepos(data.selectedGroup?.id, checked)
             }}
             onRepoSearchChange={data.setRepoSearchQuery}
-            onBatchOnboard={() => actions.handleOnboardRepos(actions.selectedRepoIds)}
             onBatchOffboard={() => actions.handleOffboardRepos(actions.selectedRepoIds)}
             onOpenBatchEdit={actions.openBatchEditDrawer}
             onClearSelection={() => actions.setSelectedRepoIds([])}
@@ -352,7 +351,6 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
             }}
             onNavigateBenchRepo={handleNavigateBenchRepo}
             onRetrySync={actions.handleRetrySync}
-            onOnboardRepo={(repoId) => actions.handleOnboardRepos([repoId])}
             onOpenControlDrawer={actions.handleOpenControlDrawer}
             onOpenEditDrawer={actions.openEditDrawer}
             onTriggerAudit={actions.handleTriggerAudit}
@@ -374,7 +372,6 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         isAdmin={isAdmin}
         currentUserId={data.currentUser?.id}
         isEmbedded={isEmbedded}
-        canManageArch={canManageArch}
         complianceReport={actions.complianceReport}
         complianceHistory={actions.complianceHistory}
         remediationLogs={actions.remediationLogs}
@@ -382,16 +379,14 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         isAuditingCompliance={actions.isAuditingCompliance}
         rollingBackLogId={actions.rollingBackLogId}
         busyActionRepoId={actions.busyActionRepoId}
-        archElements={data.archElements}
-        archBindMode={actions.archBindMode}
-        archBindTargetId={actions.archBindTargetId}
-        archBindSubdir={actions.archBindSubdir}
-        archNewParentId={actions.archNewParentId}
-        archNewIdentifier={actions.archNewIdentifier}
-        archNewNameCn={actions.archNewNameCn}
-        archNewNameEn={actions.archNewNameEn}
-        archNewFdCode={actions.archNewFdCode}
-        isBindingArch={actions.isBindingArch}
+        archTree={data.archTree}
+        systemUsers={data.systemUsers}
+        systemDepartments={data.systemDepartments}
+        bindArchBindings={actions.bindArchBindings}
+        bindOwnerId={actions.bindOwnerId}
+        bindDepartmentId={actions.bindDepartmentId}
+        bindReason={actions.bindReason}
+        isSubmittingArchBind={actions.isSubmittingArchBind}
         onClose={actions.handleCloseControlDrawer}
         onTabChange={actions.handleDrawerTabChange}
         onBranchStatusFilterChange={(status) => {
@@ -411,19 +406,16 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         onOpenAddAcl={() => actions.setShowAddAclModal(true)}
         onNavigateBenchRepo={handleNavigateBenchRepo}
         onNavigateArchTree={handleNavigateArchTree}
+        onNavigateApprovals={handleNavigateApprovals}
         onOpenEditDrawer={actions.openEditDrawer}
         onRetrySync={actions.handleRetrySync}
-        onOnboardRepo={(repoId) => actions.handleOnboardRepos([repoId])}
         onOffboardRepo={(repoId) => actions.handleOffboardRepos([repoId])}
-        onArchBindModeChange={actions.setArchBindMode}
-        onArchBindTargetIdChange={actions.setArchBindTargetId}
-        onArchBindSubdirChange={actions.setArchBindSubdir}
-        onArchNewParentIdChange={actions.setArchNewParentId}
-        onArchNewIdentifierChange={actions.setArchNewIdentifier}
-        onArchNewNameCnChange={actions.setArchNewNameCn}
-        onArchNewNameEnChange={actions.setArchNewNameEn}
-        onArchNewFdCodeChange={actions.setArchNewFdCode}
-        onQuickBindArchModule={actions.handleQuickBindArchModule}
+        onRefreshArchTree={data.fetchArchTree}
+        onBindArchBindingsChange={actions.setBindArchBindings}
+        onBindOwnerIdChange={actions.setBindOwnerId}
+        onBindDepartmentIdChange={actions.setBindDepartmentId}
+        onBindReasonChange={actions.setBindReason}
+        onSubmitArchBindApproval={actions.handleSubmitArchBindApproval}
       />
 
       <CreateGroupModal

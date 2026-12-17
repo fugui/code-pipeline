@@ -114,8 +114,8 @@
 | `DELETE` | `/api/managed-groups/:id` | `DeleteManagedGroup` | **M3 补齐 Audit (P0)** | 原子级联清理根组及其下属子组、被管仓、分支监控、保护规则与 ACL |
 | `POST` | `/api/managed-repos` | `CreateManagedRepo` | **M3 补齐 Audit (P1)** | 在远程与本地创建被管代码仓 |
 | `PATCH` | `/api/managed-repos/batch` | `BatchUpdateManagedRepos` | `SetAuditContext` (P1) | 批量更新被管仓归属元数据（含 `0` 哨兵清空） |
-| `PATCH` | `/api/managed-repos/:id` | `UpdateManagedRepo` | `SetAuditContext` (P1) | 更新单个被管仓元数据并按需单向同步 Bench |
-| `POST` | `/api/managed-repos/onboard-bench` | `OnboardManagedReposToBench` | `SetAuditContext` (P1) | 批量将已纳管代码仓同步接入 CodeBench |
+| `PATCH` | `/api/managed-repos/:id` | `UpdateManagedRepo` | `SetAuditContext` (P1) | 更新单个被管仓元数据并按需单向同步 Bench（禁止将未纳管仓直接开启 `sync_to_bench=true`） |
+| `POST` | `/api/managed-repos/onboard-bench` | — | — | **已下线（返回 404）**。存量仓统一通过 `arch_bind` 审批流绑定架构模块后自动纳管至 CodeBench |
 | `POST` | `/api/managed-repos/offboard-bench` | `OffboardManagedReposFromBench` | `SetAuditContext` (P1) | 批量将代码仓从 CodeBench 下线 |
 | `POST` | `/api/managed-repos/:id/retry-sync` | `RetrySyncManagedRepoToBench` | `SetAuditContext` (P1) | 重试单仓同步至 CodeBench |
 | `POST` | `/api/managed-repos/:id/branches` | `CreateManagedBranch` | **M3 补齐 Audit (P1)** | 在远程新建分支 |

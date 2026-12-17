@@ -17,6 +17,20 @@ export interface RepoCreateArchFormInput {
   arch_bindings: ApprovalArchBindingItem[];
 }
 
+export interface ArchBindFormInput {
+  repo_id: number;
+  arch_bindings: ApprovalArchBindingItem[];
+  existing_bound_ids?: number[];
+  owner_id?: number | '';
+  department_id?: number | '';
+  reason?: string;
+}
+
+export interface ArchCandidateOptions {
+  existingBoundIds?: number[];
+  lockedSubsystemId?: number | null;
+}
+
 export interface RepoCreateDraft {
   managed_group_id: number;
   repo_name: string;
@@ -225,7 +239,10 @@ export function getArchCandidateState(
   selectedIds: number[],
   archTree: ArchTreeNodeOption[],
   maxCount = MAX_ARCH_BINDINGS_PER_REPO,
+  options?: ArchCandidateOptions,
 ): ArchCandidateState {
+  const existingBoundIds = options?.existingBoundIds ?? [];
+  const existingBoundSet = new Set(existingBoundIds);
   const selectedSet = new Set(selectedIds);
   if (selectedSet.has(node.id)) {
     return {
@@ -233,6 +250,14 @@ export function getArchCandidateState(
       selected: true,
       statusType: 'selected',
       reason: '已选中',
+    };
+  }
+  if (existingBoundSet.has(node.id)) {
+    return {
+      selectable: false,
+      selected: false,
+      statusType: 'bound',
+      reason: '已绑本仓',
     };
   }
   if (node.repo_id && node.repo_id > 0) {
@@ -252,14 +277,19 @@ export function getArchCandidateState(
     };
   }
 
-  if (selectedIds.length > 0) {
+  const combinedIds = Array.from(new Set([...existingBoundIds, ...selectedIds]));
+  const combinedSet = new Set(combinedIds);
+
+  if (combinedIds.length > 0 || options?.lockedSubsystemId) {
     const nodeMap = buildArchNodeMap(archTree);
-    let lockedSubsystemId: number | undefined;
-    for (const sid of selectedIds) {
-      const sNode = nodeMap.get(sid);
-      if (sNode?.subsystem_id) {
-        lockedSubsystemId = sNode.subsystem_id;
-        break;
+    let lockedSubsystemId: number | undefined = options?.lockedSubsystemId ?? undefined;
+    if (!lockedSubsystemId) {
+      for (const sid of combinedIds) {
+        const sNode = nodeMap.get(sid);
+        if (sNode?.subsystem_id) {
+          lockedSubsystemId = sNode.subsystem_id;
+          break;
+        }
       }
     }
     if (lockedSubsystemId && node.subsystem_id && node.subsystem_id !== lockedSubsystemId) {
@@ -271,29 +301,29 @@ export function getArchCandidateState(
       };
     }
 
-    if (hasAncestorInSet(node, selectedSet, nodeMap)) {
+    if (hasAncestorInSet(node, combinedSet, nodeMap)) {
       return {
         selectable: false,
         selected: false,
         statusType: 'ancestor_selected',
-        reason: '父级功能组已选中',
+        reason: '父级功能组已绑定/选中',
       };
     }
 
     const curNodeSet = new Set<number>([node.id]);
-    for (const sid of selectedIds) {
+    for (const sid of combinedIds) {
       const sNode = nodeMap.get(sid);
       if (sNode && hasAncestorInSet(sNode, curNodeSet, nodeMap)) {
         return {
           selectable: false,
           selected: false,
           statusType: 'descendant_selected',
-          reason: '下属节点已选中',
+          reason: '下属节点已绑定/选中',
         };
       }
     }
 
-    if (selectedIds.length >= maxCount) {
+    if (combinedIds.length >= maxCount) {
       return {
         selectable: false,
         selected: false,
@@ -412,6 +442,83 @@ export function buildRepoCreateApprovalPayload(
       reason: input.description.trim() || '申请新建被管代码仓',
     },
   };
+}
+
+export function buildArchBindApprovalPayload(
+  input: ArchBindFormInput,
+  archTree: ArchTreeNodeOption[],
+): { payload?: Record<string, unknown>; error?: string } {
+  if (!input.repo_id || input.repo_id <= 0) {
+    return { error: '缺少目标代码仓 ID' };
+  }
+  if (!input.arch_bindings || input.arch_bindings.length === 0) {
+    return { error: '请至少选择一个未绑定的架构功能组或功能模块' };
+  }
+
+  const existingBoundIds = Array.from(new Set(input.existing_bound_ids ?? []));
+  const newIds = input.arch_bindings.map((b) => b.element_id);
+  const totalCount = existingBoundIds.length + newIds.length;
+  if (totalCount > MAX_ARCH_BINDINGS_PER_REPO) {
+    return {
+      error: `单仓累计最多绑定 ${MAX_ARCH_BINDINGS_PER_REPO} 个架构元素（当前已绑 ${existingBoundIds.length} 个，本次选择 ${newIds.length} 个）`,
+    };
+  }
+
+  const nodeMap = buildArchNodeMap(archTree);
+  const existingSet = new Set(existingBoundIds);
+  for (const id of newIds) {
+    const node = nodeMap.get(id);
+    if (!node) {
+      return { error: `所选架构元素 #${id} 不存在` };
+    }
+    if (node.type !== 'group' && node.type !== 'module') {
+      return { error: `仅允许绑定功能组或功能模块，当前节点类型为 ${node.type}` };
+    }
+    if (existingSet.has(id)) {
+      return { error: `架构元素 ${node.name_cn || node.identifier} 已绑定当前代码仓` };
+    }
+    const disabledReason = getArchNodeDisableReason(node);
+    if (disabledReason) {
+      return { error: `架构元素 ${node.name_cn || node.identifier} 不可用（${disabledReason}）` };
+    }
+  }
+
+  const combinedIds = Array.from(new Set([...existingBoundIds, ...newIds]));
+  const resolved = resolveSubsystemForSelection(combinedIds, archTree);
+  if (resolved.error) {
+    return { error: resolved.error };
+  }
+  const parentChildError = findArchParentChildConflict(combinedIds, archTree);
+  if (parentChildError) {
+    return { error: parentChildError };
+  }
+
+  const normalizedBindings: ApprovalArchBindingItem[] = input.arch_bindings.map((b) => ({
+    element_id: b.element_id,
+    subdirectory: (b.subdirectory || '').trim(),
+  }));
+
+  const payload: Record<string, unknown> = {
+    type: 'arch_bind',
+    repo_id: input.repo_id,
+    subsystem_id: resolved.subsystemId,
+    arch_bind_mode: 'existing',
+    arch_bindings: normalizedBindings,
+    reason: (input.reason || '').trim() || '申请绑定架构元素并纳管至 CodeBench',
+  };
+
+  if (input.owner_id !== undefined && input.owner_id !== '' && Number(input.owner_id) > 0) {
+    payload.owner_id = Number(input.owner_id);
+  }
+  if (
+    input.department_id !== undefined &&
+    input.department_id !== '' &&
+    Number(input.department_id) > 0
+  ) {
+    payload.department_id = Number(input.department_id);
+  }
+
+  return { payload };
 }
 
 export function extractRepoCreateDraftFromApproval(

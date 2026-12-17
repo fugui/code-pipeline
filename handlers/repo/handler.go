@@ -74,7 +74,6 @@ func (h *Handler) RegisterRoutes(pub, authed, admin *gin.RouterGroup) {
 	admin.DELETE("/managed-groups/:id", h.DeleteManagedGroup)
 	admin.PATCH("/managed-repos/batch", h.BatchUpdateManagedRepos)
 	admin.PATCH("/managed-repos/:id", h.UpdateManagedRepo)
-	admin.POST("/managed-repos/onboard-bench", h.OnboardManagedReposToBench)
 	admin.POST("/managed-repos/offboard-bench", h.OffboardManagedReposFromBench)
 	admin.POST("/managed-repos/:id/retry-sync", h.RetrySyncManagedRepoToBench)
 	admin.POST("/managed-repos/:id/branches", h.CreateManagedBranch)

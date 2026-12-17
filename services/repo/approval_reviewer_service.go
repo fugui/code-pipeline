@@ -16,7 +16,7 @@ import (
 // ApprovalReviewerInput 定义审核人员配置新增/编辑入参
 type ApprovalReviewerInput struct {
 	UserID       uint    `json:"user_id"`
-	ApprovalType string  `json:"approval_type"` // "all" | "repo_create" | "protected_branch"
+	ApprovalType string  `json:"approval_type"` // "all" | "repo_create" | "protected_branch" | "arch_bind"
 	ScopeType    string  `json:"scope_type"`    // "global" | "product" | "subsystem" | "managed_group"
 	ScopeID      uint    `json:"scope_id"`
 	IsActive     *bool   `json:"is_active"`
@@ -61,7 +61,7 @@ func normalizeApprovalType(raw string) (string, error) {
 		return "all", nil
 	}
 	switch v {
-	case "all", "repo_create", "protected_branch":
+	case "all", "repo_create", "protected_branch", "arch_bind":
 		return v, nil
 	default:
 		return "", svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("不支持的审批类型: %s", raw))

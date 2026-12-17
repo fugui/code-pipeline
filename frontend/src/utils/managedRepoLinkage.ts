@@ -37,6 +37,7 @@ export interface ManagedRepoLinkageItem {
   match_type: 'project_id' | 'url_path' | 'none';
   metadata_drift: boolean;
   arch_modules: ManagedRepoArchModule[];
+  pending_arch_bind_approval_id?: number;
 }
 
 export interface ManagedRepoLinkageStats {
@@ -198,7 +199,10 @@ export function parseManagedRepoDeepLink(searchParams: URLSearchParams): Managed
  * 构造单个被管仓库元数据修订的 PATCH 请求体。
  * 部门与子系统清空时使用 0 哨兵值以对齐后端清空语义。
  */
-export function buildEditRepoPayload(form: EditManagedRepoForm): Record<string, unknown> {
+export function buildEditRepoPayload(
+  form: EditManagedRepoForm,
+  canSyncToBench = true,
+): Record<string, unknown> {
   const payload: Record<string, unknown> = {
     department_id: form.department_id === '' ? 0 : Number(form.department_id),
     subsystem_id: form.subsystem_id === '' ? 0 : Number(form.subsystem_id),
@@ -208,8 +212,11 @@ export function buildEditRepoPayload(form: EditManagedRepoForm): Record<string, 
     tags: form.tags.trim(),
     related_members: form.related_members.filter((m) => m.trim() !== ''),
     description: form.description.trim(),
-    sync_to_bench: form.sync_to_bench,
   };
+
+  if (canSyncToBench) {
+    payload.sync_to_bench = form.sync_to_bench;
+  }
 
   if (form.owner_id !== '' && Number(form.owner_id) > 0) {
     payload.owner_id = Number(form.owner_id);

@@ -255,7 +255,7 @@ export interface ApprovalReviewer {
   id: number
   user_id: number
   user?: User
-  approval_type: 'all' | 'repo_create' | 'protected_branch'
+  approval_type: 'all' | 'repo_create' | 'protected_branch' | 'arch_bind'
   scope_type: 'global' | 'product' | 'subsystem' | 'managed_group'
   scope_id: number
   scope_name?: string
@@ -277,7 +277,7 @@ export interface ApprovalCapabilities {
 
 export interface ManagedRepoApproval {
   id: number
-  type: 'repo_create' | 'protected_branch' | 'batch_branch'
+  type: 'repo_create' | 'protected_branch' | 'arch_bind' | 'batch_branch'
   applicant_id: number
   applicant?: User
   managed_group_id?: number

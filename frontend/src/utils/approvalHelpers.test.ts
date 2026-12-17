@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { ArchTreeNodeOption, ManagedRepoApproval } from '../types.ts';
 import {
+  buildArchBindApprovalPayload,
   buildRepoCreateApprovalPayload,
   buildSelectableArchParentTree,
   extractRepoCreateDraftFromApproval,
@@ -303,5 +304,78 @@ describe('approvalHelpers', () => {
     );
 
     assert.deepEqual(getDirectBindableChildren(null, sampleTree), []);
+  });
+
+  it('supports existingBoundIds & lockedSubsystemId in getArchCandidateState and buildArchBindApprovalPayload', () => {
+    const grpNode = sampleTree.find((n) => n.id === 50)!;
+    const childMod = sampleTree.find((n) => n.id === 51)!;
+    const freeMod = sampleTree.find((n) => n.id === 101)!;
+    const freeMod2 = sampleTree.find((n) => n.id === 102)!;
+    const sub2Mod = sampleTree.find((n) => n.id === 201)!;
+
+    // 存量仓已绑 childMod(51) -> 自身显示已绑本仓、父级 grpNode(50) 置灰、跨子系统 sub2Mod(201) 置灰、同子系统 freeMod(101) 可选
+    const boundSelf = getArchCandidateState(childMod, [], sampleTree, 20, { existingBoundIds: [51] });
+    assert.equal(boundSelf.selectable, false);
+    assert.equal(boundSelf.reason, '已绑本仓');
+
+    const parentOfExisting = getArchCandidateState(grpNode, [], sampleTree, 20, { existingBoundIds: [51] });
+    assert.equal(parentOfExisting.selectable, false);
+    assert.equal(parentOfExisting.statusType, 'descendant_selected');
+
+    const crossSubExisting = getArchCandidateState(sub2Mod, [], sampleTree, 20, { existingBoundIds: [51], lockedSubsystemId: 10 });
+    assert.equal(crossSubExisting.selectable, false);
+    assert.equal(crossSubExisting.statusType, 'cross_subsystem');
+
+    const sameSubAvail = getArchCandidateState(freeMod, [], sampleTree, 20, { existingBoundIds: [51] });
+    assert.equal(sameSubAvail.selectable, true);
+
+    // 累计上限校验（existing 1 + selected 1 = 2）
+    const limitState = getArchCandidateState(freeMod2, [101], sampleTree, 2, { existingBoundIds: [51] });
+    assert.equal(limitState.selectable, false);
+    assert.equal(limitState.statusType, 'limit');
+
+    // buildArchBindApprovalPayload 校验与构建
+    const built = buildArchBindApprovalPayload(
+      {
+        repo_id: 88,
+        arch_bindings: [{ element_id: 101, subdirectory: ' svc/a ' }],
+        existing_bound_ids: [51],
+        owner_id: 12,
+        department_id: 5,
+        reason: '补绑模块',
+      },
+      sampleTree,
+    );
+    assert.equal(built.error, undefined);
+    assert.deepEqual(built.payload, {
+      type: 'arch_bind',
+      repo_id: 88,
+      subsystem_id: 10,
+      arch_bind_mode: 'existing',
+      arch_bindings: [{ element_id: 101, subdirectory: 'svc/a' }],
+      owner_id: 12,
+      department_id: 5,
+      reason: '补绑模块',
+    });
+
+    const dupErr = buildArchBindApprovalPayload(
+      {
+        repo_id: 88,
+        arch_bindings: [{ element_id: 51 }],
+        existing_bound_ids: [51],
+      },
+      sampleTree,
+    );
+    assert.match(dupErr.error || '', /已绑定当前代码仓/);
+
+    const crossErr = buildArchBindApprovalPayload(
+      {
+        repo_id: 88,
+        arch_bindings: [{ element_id: 201 }],
+        existing_bound_ids: [51],
+      },
+      sampleTree,
+    );
+    assert.match(crossErr.error || '', /同一个子系统/);
   });
 });
