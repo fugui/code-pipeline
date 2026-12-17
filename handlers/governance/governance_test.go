@@ -128,4 +128,42 @@ func TestGovernanceNotificationsQuadrantsAndHousekeepingHTTP(t *testing.T) {
 	if wHkOK.Code != http.StatusOK {
 		t.Fatalf("expected 200 housekeeping, got %d %s", wHkOK.Code, wHkOK.Body.String())
 	}
+
+	// 4. R3 批量分支清理与 R4 认领 HTTP 路由 RBAC 校验
+	db.Create(&models.ManagedBranchMonitor{
+		ManagedRepositoryID: 301, BranchName: "feat/old-merged", LastCommitHash: "sha-m1",
+		LastCommitTime: now.Add(-15 * 24 * time.Hour), IsMerged: true, Status: "merged_stale",
+	})
+	db.Create(&models.ManagedBranchMonitor{
+		ManagedRepositoryID: 301, BranchName: "feat/old-unmerged", LastCommitHash: "sha-u1",
+		LastCommitTime: now.Add(-45 * 24 * time.Hour), LastAuthor: "User1", LastAuthorEmail: u1.Email, IsMerged: false, Status: "unmerged_stale",
+	})
+
+	if wDryForbidden := testutil.PerformJSONRequest(r, http.MethodPost, "/api/managed-repos/governance/branch-cleanup/dry-run", tok1, []byte(`{}`)); wDryForbidden.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-admin cleanup dry-run, got %d", wDryForbidden.Code)
+	}
+	wDryOK := testutil.PerformJSONRequest(r, http.MethodPost, "/api/managed-repos/governance/branch-cleanup/dry-run", tokAdmin, []byte(`{"min_stale_days":7}`))
+	if wDryOK.Code != http.StatusOK || !strings.Contains(wDryOK.Body.String(), "feat/old-merged") {
+		t.Fatalf("unexpected dry-run resp: %d %s", wDryOK.Code, wDryOK.Body.String())
+	}
+
+	wBatchNotify := testutil.PerformJSONRequest(r, http.MethodPost, "/api/managed-repos/governance/branch-claims/notify", tokAdmin, []byte(`{}`))
+	if wBatchNotify.Code != http.StatusOK || !strings.Contains(wBatchNotify.Body.String(), `"notified_count":1`) {
+		t.Fatalf("unexpected batch notify resp: %d %s", wBatchNotify.Code, wBatchNotify.Body.String())
+	}
+	claimPayload, _ := json.Marshal(map[string]interface{}{
+		"repo_id":           301,
+		"branch_name":       "feat/old-unmerged",
+		"expected_action":   "keep",
+		"expected_deadline": now.Add(14 * 24 * time.Hour).Format("2006-01-02"),
+		"reason":            "大版本特性保留",
+	})
+	wClaim := testutil.PerformJSONRequest(r, http.MethodPost, "/api/managed-repos/governance/branch-claims/claim", tok1, claimPayload)
+	if wClaim.Code != http.StatusOK || !strings.Contains(wClaim.Body.String(), `"status":"claimed"`) {
+		t.Fatalf("unexpected claim resp: %d %s", wClaim.Code, wClaim.Body.String())
+	}
+	wClaimExport := testutil.PerformJSONRequest(r, http.MethodGet, "/api/managed-repos/governance/branch-claims/export", tok1, nil)
+	if wClaimExport.Code != http.StatusOK || !strings.Contains(wClaimExport.Body.String(), "feat/old-unmerged") {
+		t.Fatalf("unexpected claim export resp: %d %s", wClaimExport.Code, wClaimExport.Body.String())
+	}
 }

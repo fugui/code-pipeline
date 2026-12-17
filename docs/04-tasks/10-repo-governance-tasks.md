@@ -10,7 +10,7 @@
 - [x] **M1**：R0 巡检调度加固（分布式锁 + `PostCycleHook` + `is_hidden` 过滤 + `last_author_email`）、5 张 `pipeline_` 模型与仓储底座
 - [x] **M2**：站内通知基础设施 + 可插拔 Webhook + R1 四象限评估服务 + R5 豁免到期提醒与续期 + 每日快照采集
 - [x] **M3**：R2 归档审批流 + 可逆恢复 + 封堵绕过入口 + R7 工具/验证仓建仓豁免
-- [ ] **M4**：R3 跨仓批量分支清理编排（Dry-Run / Worker 池 / 恢复）+ R4 未合并分支认领与超期分级升级
+- [x] **M4**：R3 跨仓批量分支清理编排（Dry-Run / Worker 池 / 恢复）+ R4 未合并分支认领与超期分级升级
 - [ ] **M5**：R6 治理看板后端聚合（排行榜、周环比、趋势、进度、周报导出）
 - [ ] **M6**：全链路前端页面与交互闭环（通知中心、治理中心、审批/大盘/分支健康/合规升级）+ 终验交付
 
@@ -45,9 +45,9 @@
 - [x] M3.4 完成 M3 隔离库单测（同步审视既有归档/审批单测）与全量门禁
 
 ## M4：R3 批量分支清理 + R4 未合并分支认领
-- [ ] M4.1 实现 `BranchCleanupService`（安全白名单 Fail-Closed、Dry-Run、有界 Worker 池、限流联动、取消/重试、按 `commit_hash` 恢复、优雅停机）
-- [ ] M4.2 实现 `BranchClaimService`（替换 `NotifyBranchOwner` 占位符、批量通知、邮箱→用户名→Owner 匹配、一键认领、超期节流二次升级、>365 天进删除候选台账）
-- [ ] M4.3 挂载至 `handlers/governance/` 与 `main.go` 停机钩子；完成 M4 单测与全量门禁
+- [x] M4.1 实现 `BranchCleanupService`（安全白名单 Fail-Closed、Dry-Run、有界 Worker 池、限流联动、取消/重试、按 `commit_hash` 恢复、优雅停机）
+- [x] M4.2 实现 `BranchClaimService`（替换 `NotifyBranchOwner` 占位符、批量通知、邮箱→用户名→Owner 匹配、一键认领、超期节流二次升级、>365 天进删除候选台账）
+- [x] M4.3 挂载至 `handlers/governance/` 与 `main.go` 停机钩子；完成 M4 单测与全量门禁
 
 ## M5：R6 治理看板与周报后端
 - [ ] M5.1 实现 `DashboardService`（部门/组排行榜、周环比计算、90 天趋势、治理进度、Markdown/CSV 周报导出，严格复用 R1 + 合规 SSOT）

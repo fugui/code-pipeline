@@ -73,8 +73,9 @@ func main() {
 		log.Printf("[Server] Warning: Failed to initialize committer cache: %v", err)
 	}
 
-	// 启动后台嵌套组同步队列与合规调度器（支持优雅停机）
+	// 启动后台嵌套组同步队列、治理清理池与合规调度器（支持优雅停机）
 	svcContainer.GroupSyncQueue.Start(context.Background())
+	svcContainer.Governance.StartBackground(context.Background())
 	svcContainer.ComplianceScheduler.Start(context.Background())
 	svcContainer.OAuthTokenManager.StartBackground(context.Background())
 
@@ -96,6 +97,8 @@ func main() {
 			svcContainer.OAuthTokenManager.Stop()
 			svcContainer.ComplianceScheduler.Stop()
 			svcContainer.ComplianceScheduler.Wait()
+			svcContainer.Governance.Stop()
+			svcContainer.Governance.Wait()
 			svcContainer.GroupSyncQueue.Stop()
 			svcContainer.GroupSyncQueue.Wait()
 			if closeErr := commonAudit.Close(ctx); closeErr != nil {

@@ -49,6 +49,15 @@ func (s *Service) RunDailyHousekeeping(ctx context.Context) (*HousekeepingResult
 		out.ExemptionsReminded = reminded
 	}
 
+	resolved, escalated, candidate, claimErr := s.ProcessBranchClaimLifecycle(ctx, now)
+	if claimErr != nil {
+		log.Printf("[GovernanceHousekeeping] 推进未合并分支认领生命周期失败: %v", claimErr)
+	} else {
+		out.ClaimsResolved = resolved
+		out.ClaimsEscalated = escalated
+		out.ClaimsCandidate = candidate
+	}
+
 	return out, nil
 }
 

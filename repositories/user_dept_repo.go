@@ -185,7 +185,7 @@ func (r *GormUserDeptRepository) FindDepartmentByID(ctx context.Context, id uint
 func (r *GormUserDeptRepository) ListDepartments(ctx context.Context) ([]models.Department, error) {
 	var departments []models.Department
 	if err := r.db.WithContext(ctx).
-		Select("id, name, parent_id, level, id_path, dept_path").
+		Select("id, name, parent_id, level, id_path, dept_path, leader_id").
 		Order("level ASC, id ASC").
 		Find(&departments).Error; err != nil {
 		return nil, err

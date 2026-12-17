@@ -184,6 +184,11 @@ type ManagedRepoLinkageSummaryResult struct {
 	Stats ManagedRepoLinkageStatsVO           `json:"stats"`
 }
 
+// BranchClaimNotifier 为单仓分支通知提供真实认领建单与站内通知能力（消费者定义接口）
+type BranchClaimNotifier interface {
+	NotifyBranchOwnerForRepo(ctx context.Context, repoID uint, branchName, ownerHint string) (string, error)
+}
+
 // RepoService 封装被管代码仓治理、分支审计/清理、元数据修订与 CodeBench 同步服务
 type RepoService struct {
 	managedRepo   repositories.ManagedRepoRepository
@@ -194,12 +199,18 @@ type RepoService struct {
 	codehubClient codehub.Client
 	benchClient   bench.BenchSyncClient
 	branchAuditor BranchAuditor
+	claimNotifier BranchClaimNotifier
 	cfg           *models.Config
 }
 
 // SetApprovalRepo 注入审批单仓储（用于在三端关联汇总中标出在途架构绑定审批单）
 func (s *RepoService) SetApprovalRepo(r repositories.ApprovalRepository) {
 	s.approvalRepo = r
+}
+
+// SetBranchClaimNotifier 注入 R4 分支认领通知器（替换占位符日志）
+func (s *RepoService) SetBranchClaimNotifier(n BranchClaimNotifier) {
+	s.claimNotifier = n
 }
 
 // SetConfig 注入全局配置（用于读取远端归档灰度开关）
@@ -286,10 +297,13 @@ func (s *RepoService) TriggerBranchAudit(ctx context.Context, repoID uint) error
 	return nil
 }
 
-// NotifyBranchOwner 记录分支负责人清理通知
-func (s *RepoService) NotifyBranchOwner(branchName, ownerName string) string {
+// NotifyBranchOwner 触发分支认领通知（接入 BranchClaimNotifier 创建认领单与站内通知；未注入时降级打印日志）
+func (s *RepoService) NotifyBranchOwner(ctx context.Context, repoID uint, branchName, ownerName string) (string, error) {
+	if s.claimNotifier != nil && repoID > 0 {
+		return s.claimNotifier.NotifyBranchOwnerForRepo(ctx, repoID, branchName, ownerName)
+	}
 	log.Printf("[BranchAudit] Notification sent successfully: Notify owner %s to cleanup branch %s", ownerName, branchName)
-	return fmt.Sprintf("Notification sent successfully to %s for cleaning up %s", ownerName, branchName)
+	return fmt.Sprintf("Notification sent successfully to %s for cleaning up %s", ownerName, branchName), nil
 }
 
 // CleanupBranches 批量删除远程陈旧分支并触发单仓分支审计刷新缓存

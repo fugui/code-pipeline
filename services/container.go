@@ -189,6 +189,7 @@ func NewContainer(db *gorm.DB, cfg *models.Config, opts *ContainerOptions) *Cont
 
 	managedReposSvc := reposvc.NewRepoService(store.ManagedRepos, store.ManagedGroups, store.Users, store.CodeRepos, chClient, bClient, branchAuditor)
 	managedReposSvc.SetApprovalRepo(store.Approvals)
+	managedReposSvc.SetBranchClaimNotifier(governanceSvc)
 	managedReposSvc.SetConfig(cfg)
 
 	return &Container{

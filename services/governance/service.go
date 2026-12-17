@@ -3,8 +3,10 @@ package governance
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"strings"
+	"sync"
 
 	"code-pipeline/models"
 	"code-pipeline/repositories"
@@ -29,6 +31,12 @@ type Service struct {
 	branchAuditor BranchAuditor
 	cfg           *models.Config
 	httpClient    *http.Client
+
+	cleanupMu         sync.Mutex
+	cleanupRootCtx    context.Context
+	cleanupRootCancel context.CancelFunc
+	cleanupJobCancels map[uint]context.CancelFunc
+	cleanupWG         sync.WaitGroup
 }
 
 // NewService 构造注入治理仓储、基础仓储与外部客户端的治理领域服务
@@ -48,17 +56,55 @@ func NewService(
 		httpClient = utils.NewInsecureHTTPClient(0)
 	}
 	return &Service{
-		govRepo:       govRepo,
-		managedRepo:   managedRepo,
-		groupRepo:     groupRepo,
-		userRepo:      userRepo,
-		codeRepoRepo:  codeRepoRepo,
-		approvalRepo:  approvalRepo,
-		codehubClient: codehubClient,
-		branchAuditor: branchAuditor,
-		cfg:           cfg,
-		httpClient:    httpClient,
+		govRepo:           govRepo,
+		managedRepo:       managedRepo,
+		groupRepo:         groupRepo,
+		userRepo:          userRepo,
+		codeRepoRepo:      codeRepoRepo,
+		approvalRepo:      approvalRepo,
+		codehubClient:     codehubClient,
+		branchAuditor:     branchAuditor,
+		cfg:               cfg,
+		httpClient:        httpClient,
+		cleanupJobCancels: make(map[uint]context.CancelFunc),
 	}
+}
+
+// StartBackground 初始化治理后台上下文并回收上次进程意外中断遗留的清理任务
+func (s *Service) StartBackground(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.cleanupMu.Lock()
+	if s.cleanupRootCtx == nil {
+		s.cleanupRootCtx, s.cleanupRootCancel = context.WithCancel(ctx)
+	}
+	s.cleanupMu.Unlock()
+
+	if s.govRepo != nil {
+		if affected, err := s.govRepo.CancelActiveCleanupJobs(ctx, "服务重启，上次批量分支清理任务已异常中断"); err != nil {
+			log.Printf("[Governance] 清理遗留批量分支清理任务失败: %v", err)
+		} else if affected > 0 {
+			log.Printf("[Governance] 启动恢复：已将 %d 个遗留未完成分支清理任务标记为 cancelled", affected)
+		}
+	}
+}
+
+// Stop 发送取消信号通知所有运行中的批量清理 Worker 退出
+func (s *Service) Stop() {
+	s.cleanupMu.Lock()
+	cancel := s.cleanupRootCancel
+	s.cleanupRootCancel = nil
+	s.cleanupRootCtx = nil
+	s.cleanupMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// Wait 阻塞等待所有批量清理后台协程退出
+func (s *Service) Wait() {
+	s.cleanupWG.Wait()
 }
 
 func (s *Service) effectiveExemptTags() []string {

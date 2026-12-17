@@ -184,8 +184,13 @@ func (h *Handler) TriggerManagedRepoBranchAudit(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": "Audit completed and cache synchronized successfully"})
 }
 
-// NotifyBranchOwner 提醒某个分支的最后提交人清理非活动分支
+// NotifyBranchOwner 提醒某个分支的最后提交人清理非活动分支（生成认领单并发送站内通知）
 func (h *Handler) NotifyBranchOwner(c *gin.Context) {
+	repoID, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid repository ID"})
+		return
+	}
 	var req struct {
 		BranchName string `json:"branch_name" binding:"required"`
 		OwnerName  string `json:"owner_name" binding:"required"`
@@ -195,7 +200,11 @@ func (h *Handler) NotifyBranchOwner(c *gin.Context) {
 		return
 	}
 
-	msg := h.repoSvc.NotifyBranchOwner(req.BranchName, req.OwnerName)
+	msg, notifyErr := h.repoSvc.NotifyBranchOwner(c.Request.Context(), uint(repoID), req.BranchName, req.OwnerName)
+	if notifyErr != nil {
+		httpx.RespondServiceError(c, notifyErr)
+		return
+	}
 
 	commonAudit.SetAuditContext(c, "managed_repo", "notify_branch_owner", models.AuditLevelP2,
 		fmt.Sprintf("通知分支负责人 %s 清理分支 %s", req.OwnerName, req.BranchName),

@@ -2,6 +2,7 @@ package repositories
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 	"time"
@@ -515,14 +516,18 @@ func (r *GormGovernanceRepository) CountExecutionSchemesByRepoIDs(ctx context.Co
 }
 
 func (r *GormGovernanceRepository) GetLatestBranchMonitorCutoff(ctx context.Context) (*time.Time, error) {
-	var cutoff *time.Time
+	var cutoff sql.NullTime
 	if err := r.db.WithContext(ctx).
 		Model(&models.ManagedBranchMonitor{}).
 		Select("MAX(updated_at)").
 		Scan(&cutoff).Error; err != nil {
 		return nil, err
 	}
-	return cutoff, nil
+	if !cutoff.Valid {
+		return nil, nil
+	}
+	t := cutoff.Time
+	return &t, nil
 }
 
 func (r *GormGovernanceRepository) ListBranchMonitorsByStatuses(ctx context.Context, repoIDs []uint, statuses []string) ([]models.ManagedBranchMonitor, error) {

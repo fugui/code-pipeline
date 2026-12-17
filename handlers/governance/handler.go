@@ -28,6 +28,21 @@ func (h *Handler) RegisterRoutes(_, authed, admin *gin.RouterGroup) {
 	authed.GET("/managed-repos/governance/quadrants", h.GetQuadrants)
 	authed.GET("/managed-repos/governance/quadrants/export", h.ExportQuadrants)
 
+	// R3 跨仓批量分支清理编排（管理员专属）
+	admin.POST("/managed-repos/governance/branch-cleanup/dry-run", h.DryRunBranchCleanup)
+	admin.POST("/managed-repos/governance/branch-cleanup/jobs", h.CreateBranchCleanupJob)
+	admin.GET("/managed-repos/governance/branch-cleanup/jobs", h.ListBranchCleanupJobs)
+	admin.GET("/managed-repos/governance/branch-cleanup/jobs/:id", h.GetBranchCleanupJob)
+	admin.POST("/managed-repos/governance/branch-cleanup/jobs/:id/cancel", h.CancelBranchCleanupJob)
+	admin.POST("/managed-repos/governance/branch-cleanup/jobs/:id/retry", h.RetryBranchCleanupJob)
+	admin.POST("/managed-repos/governance/branch-cleanup/items/:item_id/restore", h.RestoreBranchCleanupItem)
+
+	// R4 未合并分支认领台账与批量通知
+	authed.GET("/managed-repos/governance/branch-claims", h.ListBranchClaims)
+	authed.GET("/managed-repos/governance/branch-claims/export", h.ExportBranchClaims)
+	authed.POST("/managed-repos/governance/branch-claims/claim", h.ClaimBranch)
+	admin.POST("/managed-repos/governance/branch-claims/notify", h.BatchNotifyBranchClaims)
+
 	// 管理员日常巡检收尾手动触发（采集快照 + 豁免提醒 + 分支认领超期检查）
 	admin.POST("/managed-repos/governance/housekeeping", h.TriggerDailyHousekeeping)
 }
