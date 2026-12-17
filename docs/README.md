@@ -13,7 +13,8 @@ docs/
 │   └── 01-refactor-session-handoff-prompt.md                     # 新会话接力执行 M1~M6 的完整指令
 ├── 01-features/                                                  # 特性与需求边界
 │   ├── 01-feature-matrix.md                                      # 现网 7 大功能矩阵、下线清单与重构 Non-Goals
-│   └── 02-repo-compliance-and-auto-remediation.md                # 代码仓合规检查与一键合格需求规格及 29 条规则矩阵
+│   ├── 02-repo-compliance-and-auto-remediation.md                # 代码仓合规检查与一键合格需求规格及 29 条规则矩阵
+│   └── 03-repo-governance-program.md                             # 代码仓治理专项需求规格 (R0-R7 调整版)
 ├── 02-design/                                                    # 系统技术架构 (SDD)
 │   ├── 01-system-architecture.md                                 # 双模拓扑、生命周期、并发/队列治理与质量门禁
 │   ├── 02-backend-di-and-clients.md                              # 后端全面三层 DI 架构、外部客户端拆解与审计/错误收敛
@@ -22,7 +23,8 @@ docs/
 │   ├── 05-pipeline-group-design.md                               # 【历史设计归档】流水线组与负载调度架构设计
 │   ├── 06-pipeline-group-review.md                               # 【历史评审归档】流水线组设计检视记录
 │   ├── 07-repo-creation-approval-and-arch-binding.md             # 代码仓独立审核人机制与架构元素强制绑定设计
-│   └── 08-repo-compliance-and-auto-remediation.md                # 代码仓合规检查与一键合格系统技术设计
+│   ├── 08-repo-compliance-and-auto-remediation.md                # 代码仓合规检查与一键合格系统技术设计
+│   └── 09-repo-governance-architecture.md                        # 代码仓治理专项系统架构设计与表结构契约
 ├── 03-api/                                                       # 接口与数据契约（现网零破坏基线）
 │   ├── 01-http-api-contract.md                                   # 全量生效 HTTP API 契约、权限守卫、审计要求与废弃路由清单
 │   ├── 02-third-party-execution-log-api.md                       # 【契约归档】第三方构建与代码检查日志上报接口规范
@@ -30,7 +32,8 @@ docs/
 │   ├── 04-repo-approval-and-reviewer-api.md                      # 代码仓审批流、审核人配置与架构绑定接口契约
 │   ├── 05-repo-compliance-and-remediation-api.md                 # 合规检查与一键合格 API 契约及现网 CodeHub 摸底清单
 │   ├── 06-codehub-apig-migration.md                              # CodeHub API 全量切换：网页 BFF → APIG 网关
-│   └── 07-pipeline-apig-migration.md                             # Pipeline / CodeCheck API 全量切换 APIG 规划与待查勘清单
+│   ├── 07-pipeline-apig-migration.md                             # Pipeline / CodeCheck API 全量切换 APIG 规划与待查勘清单
+│   └── 08-repo-governance-api.md                                 # 代码仓治理专项 HTTP API 契约
 ├── 04-tasks/                                                     # TDD 实施规划与验收作战卡 (M1 ~ M6)
 │   ├── 01-roadmap.md                                             # 重构总路线图、DAG 依赖、量化债清零记分卡与阶段门禁
 │   ├── 02-m1-quality-gates-baseline-and-dead-code.md             # M1：门禁补齐、测试底座、模型锁定与死代码清理
@@ -40,7 +43,8 @@ docs/
 │   ├── 06-m5-frontend-monolith-decomposition.md                  # M5：6 大前端巨石组件拆解（UI 与交互零改版）
 │   ├── 07-m6-frontend-css-debt-zero-and-e2e-gate.md              # M6：1,620 处内联 style / 317 色值 / 44 hover 清零与终验
 │   ├── 08-repo-approval-and-arch-binding-tasks.md                # 代码仓独立审核人机制与架构元素强制绑定 TDD 任务卡
-│   └── 09-repo-compliance-and-remediation-tasks.md               # 代码仓合规检查与一键合格 TDD 实施任务卡
+│   ├── 09-repo-compliance-and-remediation-tasks.md               # 代码仓合规检查与一键合格 TDD 实施任务卡
+│   └── 10-repo-governance-tasks.md                               # 代码仓治理专项 R0-R7 TDD 实施任务卡
 ├── 05-adr/                                                       # 架构决策记录 (ADR)
 │   ├── 01-legacy-table-preservation-and-prefix-policy.md         # ADR-01：存量业务表锁定表名与新表 pipeline_ 前缀策略
 │   ├── 02-backend-three-layer-di-refactoring.md                  # ADR-02：后端三层 DI 重构与零接口破坏兼容边界
@@ -49,7 +53,11 @@ docs/
 │   └── 05-backend-domain-package-reorganization.md               # ADR-05：后端 handlers 与 services 按粗粒度业务域子包化重组（提议）
 ├── 06-ops/                                                       # 运维、验证与发布指南
 │   ├── 01-verification-and-deployment-guide.md                   # TEST_DB_DSN 隔离验证、静态扫描门禁与现网灰度回滚指南
-│   └── 02-repo-compliance-operation-guide.md                     # 代码仓合规治理与一键合格全角色操作指南
+│   ├── 02-repo-compliance-operation-guide.md                     # 代码仓合规治理与一键合格全角色操作指南
+│   ├── 03-repo-governance-service-account-and-permissions.md     # R7 建仓新规服务账号清单、权限矩阵与豁免/应急方案
+│   └── sql/
+│       ├── 01-repo-quadrant-export.sql                           # R1 四象限价值打标候选清单导出 SQL
+│       └── 02-governance-weekly-report.sql                       # R6 部门维度治理周报 SQL
 └── 07-references/                                                # 外部平台接口参考样本
     └── codehub/
         └── list_member.json                                      # CodeHub 成员列表接口参考响应
