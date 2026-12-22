@@ -14,7 +14,6 @@ import (
 
 	"code-pipeline/models"
 	"code-pipeline/repositories"
-	"code-pipeline/services/clients/codehub"
 	"code-pipeline/services/svcerr"
 )
 
@@ -62,11 +61,9 @@ type WebhookHandleResult struct {
 	EventID uint
 }
 
-// MRService 封装 MR Webhook 入库、事件查询与托管平台实时 MR 并发聚合服务
+// MRService 封装 MR Webhook 入库与事件查询服务
 type MRService struct {
-	mrExecRepo    repositories.MrExecutionRepository
-	codeRepoRepo  repositories.CodeRepoRepository
-	codehubClient codehub.Client
+	mrExecRepo repositories.MrExecutionRepository
 
 	ignoredLogMu       sync.Mutex
 	ignoredLogInterval time.Duration
@@ -79,13 +76,9 @@ type MRService struct {
 // NewMRService 构造 MR 领域服务
 func NewMRService(
 	mrExecRepo repositories.MrExecutionRepository,
-	codeRepoRepo repositories.CodeRepoRepository,
-	codehubClient codehub.Client,
 ) *MRService {
 	return &MRService{
 		mrExecRepo:         mrExecRepo,
-		codeRepoRepo:       codeRepoRepo,
-		codehubClient:      codehubClient,
 		ignoredLogInterval: defaultIgnoredWebhookLogInterval,
 		ignoredByKind:      make(map[string]uint64),
 		logf:               log.Printf,
@@ -111,32 +104,6 @@ func (s *MRService) GetMrEventDetail(ctx context.Context, id uint) (*models.MrEv
 		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to fetch event", err)
 	}
 	return event, nil
-}
-
-// GetMrListFromGit 按仓库或全量活跃仓库有界并发拉取远程 MR 列表
-func (s *MRService) GetMrListFromGit(ctx context.Context, repoID *uint, headers map[string]string) ([]codehub.GitMr, error) {
-	var targetRepos []models.Repository
-	if repoID != nil {
-		repo, err := s.codeRepoRepo.FindActiveByID(ctx, *repoID)
-		if err != nil {
-			if errors.Is(err, repositories.ErrNotFound) {
-				return nil, svcerr.NewServiceError(http.StatusNotFound, "Repository not found or inactive")
-			}
-			return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to fetch repository", err)
-		}
-		if repo.ProjectID == "" {
-			return []codehub.GitMr{}, nil
-		}
-		targetRepos = append(targetRepos, *repo)
-	} else {
-		repos, err := s.codeRepoRepo.ListActive(ctx)
-		if err != nil {
-			return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to fetch repositories", err)
-		}
-		targetRepos = repos
-	}
-
-	return FetchReposMRsConcurrently(ctx, targetRepos, headers, s.codehubClient, DefaultMRMaxConcurrency), nil
 }
 
 func (s *MRService) recordIgnoredWebhook(kind, eventHeader string) {

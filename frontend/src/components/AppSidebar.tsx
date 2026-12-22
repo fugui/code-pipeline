@@ -78,13 +78,6 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
           <div className="code-pipeline-sidebar__group-title">代码实时看护</div>
           <button
             type="button"
-            onClick={() => goTo('/mr/list')}
-            className={`btn code-pipeline-sidebar__nav-btn ${isActive('/mr/list') ? 'btn-primary' : 'btn-secondary'}`}
-          >
-            <Eye size={16} /> MR 全览
-          </button>
-          <button
-            type="button"
             onClick={() => goTo('/mr/hook')}
             className={`btn code-pipeline-sidebar__nav-btn ${isActive('/mr/hook') ? 'btn-primary' : 'btn-secondary'}`}
           >

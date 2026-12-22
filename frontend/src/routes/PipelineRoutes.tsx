@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Route, Routes } from 'react-router-dom';
+import { Navigate, Route, Routes } from 'react-router-dom';
 import { usePipelineScheme } from '../contexts/PipelineSchemeContext';
 import { Dashboard } from '../pages/Dashboard';
 import { Repos } from '../pages/Repos';
@@ -13,7 +13,6 @@ import { ManagedGovernance } from '../pages/ManagedGovernance';
 import { ManagedNotifications } from '../pages/ManagedNotifications';
 import { PipelineConfig } from '../pages/PipelineConfig';
 import RealtimeMr from '../pages/RealtimeMr';
-import RealtimeMrList from '../pages/RealtimeMrList';
 
 export interface RouteContextProps {
   isEmbedded: boolean;
@@ -160,7 +159,7 @@ export const PipelineRoutes: React.FC<RouteContextProps & { allowPrefixFallback?
     <Route path="managed-repos/*" element={<ManagedRepos isAdmin={isAdmin} isEmbedded={isEmbedded} canManageArch={canManageArch} apiBase={apiBase} token={token} />} />
     <Route path="pipeline-config" element={<PipelineConfigRoute isAdmin={isAdmin} token={token} apiBase={apiBase} />} />
     <Route path="mr/hook" element={<RealtimeMr apiBase={apiBase} token={token} />} />
-    <Route path="mr/list" element={<RealtimeMrList apiBase={apiBase} token={token} />} />
+    <Route path="mr/list" element={<Navigate to="../mr/hook" replace />} />
     {allowPrefixFallback && (
       <Route
         path="pipeline/*"

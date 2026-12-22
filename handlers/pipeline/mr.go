@@ -54,25 +54,3 @@ func (h *Handler) GetMrEventDetail(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, event)
 }
-
-// GetMrListFromGit 从托管平台实时获取合并请求列表并聚合返回
-func (h *Handler) GetMrListFromGit(c *gin.Context) {
-	var repoIDPtr *uint
-	if repoIDStr := c.Query("repo_id"); repoIDStr != "" {
-		parsed, err := strconv.ParseUint(repoIDStr, 10, 64)
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid repo_id"})
-			return
-		}
-		rid := uint(parsed)
-		repoIDPtr = &rid
-	}
-
-	headers := httpx.PrepareRequestHeaders(c)
-	allMRs, err := h.mrSvc.GetMrListFromGit(c.Request.Context(), repoIDPtr, headers)
-	if err != nil {
-		httpx.RespondServiceError(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, allMRs)
-}

@@ -59,7 +59,6 @@ func (h *Handler) RegisterRoutes(pub, authed, admin *gin.RouterGroup) {
 	// 登录态只读与触发接口
 	authed.GET("/mr/hook", h.GetMrEvents)
 	authed.GET("/mr/hook/:id", h.GetMrEventDetail)
-	authed.GET("/mr/list", h.GetMrListFromGit)
 
 	authed.GET("/repos", h.GetRepos)
 	authed.GET("/repos/filter-options", h.GetRepoFilterOptions)

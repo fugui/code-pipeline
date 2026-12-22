@@ -10,7 +10,7 @@ import (
 )
 
 func TestMRService_IgnoredNonMRWebhookLogAggregation(t *testing.T) {
-	svc := NewMRService(nil, nil, nil)
+	svc := NewMRService(nil)
 	svc.ignoredLogInterval = 25 * time.Millisecond
 
 	var (

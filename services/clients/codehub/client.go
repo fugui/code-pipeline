@@ -264,7 +264,6 @@ func parseCodeHubError(err error) error {
 
 // Client 定义 CodeHub Git 托管平台客户端接口
 type Client interface {
-	GetMrListFromGitRemote(ctx context.Context, projectID, repoName string, contextHeaders map[string]string) ([]GitMr, error)
 	CreateRemoteRepo(ctx context.Context, name, groupPath string, groupID uint, tags, description string) (uint, string, string, error)
 	ArchiveRemoteRepo(ctx context.Context, projectID string) error
 	UnarchiveRemoteRepo(ctx context.Context, projectID string) error

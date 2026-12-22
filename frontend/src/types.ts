@@ -696,25 +696,6 @@ export interface MrEvent {
   created_at: string
 }
 
-// 实时拉取 Git MR 列表项
-export interface GitMr {
-  id: string | number
-  iid: number
-  title: string
-  state: string
-  description: string
-  target_branch: string
-  source_branch: string
-  web_url: string
-  repo_name: string
-  author: {
-    name: string
-    username: string
-  }
-  created_at: string
-  updated_at: string
-}
-
 // Committer 筛选选项
 export interface CommitterFilterOptions {
   position_types: string[]
