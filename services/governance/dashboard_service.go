@@ -23,6 +23,7 @@ type LeaderboardRow struct {
 	ScopeID               uint     `json:"scope_id"`
 	ScopeName             string   `json:"scope_name"`
 	TotalRepos            int      `json:"total_repos"`
+	ExemptRepos           int      `json:"exempt_repos"`
 	ArchBoundRepos        int      `json:"arch_bound_repos"`
 	ArchBindRatePct       float64  `json:"arch_bind_rate_pct"`
 	TotalBranches         int      `json:"total_branches"`
@@ -114,6 +115,19 @@ func pct(num, den int) float64 {
 	return round2(float64(num) * 100.0 / float64(den))
 }
 
+// archBindRatePct 计算排除豁免仓后的架构绑定率，避免公共/工具仓拉低业务部门绑定率指标。
+func archBindRatePct(archBound, total, exempt int) float64 {
+	den := total - exempt
+	if den <= 0 {
+		return 0
+	}
+	num := archBound
+	if num > den {
+		num = den
+	}
+	return pct(num, den)
+}
+
 // GetLeaderboard 按部门或被管组聚合四指标（严格复用 R1 EvaluateQuadrants + 合规报告 SSOT），并计算 7 天周环比
 func (s *Service) GetLeaderboard(ctx context.Context, groupBy, sortBy, order string) (*LeaderboardResult, error) {
 	if groupBy != models.GovernanceScopeManagedGroup {
@@ -178,6 +192,9 @@ func (s *Service) GetLeaderboard(ctx context.Context, groupBy, sortBy, order str
 			buckets[scopeID] = b
 		}
 		b.row.TotalRepos++
+		if it.Quadrant == QuadrantExempt {
+			b.row.ExemptRepos++
+		}
 		if it.ArchBound {
 			b.row.ArchBoundRepos++
 		}
@@ -201,7 +218,7 @@ func (s *Service) GetLeaderboard(ctx context.Context, groupBy, sortBy, order str
 	rows := make([]LeaderboardRow, 0, len(buckets))
 	for _, b := range buckets {
 		r := b.row
-		r.ArchBindRatePct = pct(r.ArchBoundRepos, r.TotalRepos)
+		r.ArchBindRatePct = archBindRatePct(r.ArchBoundRepos, r.TotalRepos, r.ExemptRepos)
 		r.StaleBranchRatePct = pct(r.StaleBranches, r.TotalBranches)
 		if r.ComplianceReportCount > 0 {
 			r.ComplianceAvgScore = round2(b.scoreSum / float64(r.ComplianceReportCount))
@@ -210,7 +227,7 @@ func (s *Service) GetLeaderboard(ctx context.Context, groupBy, sortBy, order str
 
 		if prev, ok := prevSnaps[r.ScopeID]; ok {
 			r.BaselineSnapshotDate = prev.SnapshotDate
-			dBind := round2(r.ArchBindRatePct - pct(prev.ArchBoundRepos, prev.TotalRepos))
+			dBind := round2(r.ArchBindRatePct - archBindRatePct(prev.ArchBoundRepos, prev.TotalRepos, prev.ExemptRepos))
 			dStale := round2(r.StaleBranchRatePct - pct(prev.StaleUnmergedBranches+prev.StaleMergedBranches, prev.TotalBranches))
 			dScore := round2(r.ComplianceAvgScore - prev.ComplianceAvgScore)
 			dAB := round2(r.GradeABRatePct - pct(prev.ComplianceABCount, prev.ComplianceReportCount))
@@ -279,7 +296,7 @@ func (s *Service) GetGovernanceTrends(ctx context.Context, scopeType string, sco
 			SnapshotDate:       sp.SnapshotDate,
 			TotalRepos:         sp.TotalRepos,
 			ArchivedRepos:      sp.ArchivedRepos,
-			ArchBindRatePct:    pct(sp.ArchBoundRepos, sp.TotalRepos),
+			ArchBindRatePct:    archBindRatePct(sp.ArchBoundRepos, sp.TotalRepos, sp.ExemptRepos),
 			StaleBranchRatePct: pct(sp.StaleUnmergedBranches+sp.StaleMergedBranches, sp.TotalBranches),
 			ComplianceAvgScore: round2(sp.ComplianceAvgScore),
 			GradeABRatePct:     pct(sp.ComplianceABCount, sp.ComplianceReportCount),
@@ -419,12 +436,13 @@ func (s *Service) BuildWeeklyReport(ctx context.Context) (*WeeklyReportResult, e
 		progress.TotalRemediations7d, progress.TotalRemediations30d, progress.ActiveExemptions, progress.ExpiringExemptions7d))
 
 	md.WriteString("## 二、部门维度治理排行榜（含 7 天周环比）\n\n")
-	md.WriteString("| 部门 | 活跃仓数 | 架构绑定率 | 周环比 | 僵尸分支占比 | 周环比 | 合规平均分 | 周环比 | B级以上占比 | 周环比 |\n")
-	md.WriteString("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n")
+	md.WriteString("| 部门 | 活跃仓数 | 豁免仓数 | 架构绑定率(不含豁免) | 周环比 | 僵尸分支占比 | 周环比 | 合规平均分 | 周环比 | B级以上占比 | 周环比 |\n")
+	md.WriteString("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n")
 	for _, row := range lb.Items {
-		md.WriteString(fmt.Sprintf("| %s | %d | %.2f%% | %s | %.2f%% | %s | %.2f | %s | %.2f%% | %s |\n",
+		md.WriteString(fmt.Sprintf("| %s | %d | %d | %.2f%% | %s | %.2f%% | %s | %.2f | %s | %.2f%% | %s |\n",
 			row.ScopeName,
 			row.TotalRepos,
+			row.ExemptRepos,
 			row.ArchBindRatePct, formatDelta(row.ArchBindRateDelta, "%"),
 			row.StaleBranchRatePct, formatDelta(row.StaleRateDelta, "%"),
 			row.ComplianceAvgScore, formatDelta(row.ComplianceScoreDelta, ""),
@@ -459,7 +477,7 @@ func (s *Service) ExportWeeklyReportCSV(ctx context.Context) ([]byte, error) {
 		return nil, err
 	}
 	if err := w.Write([]string{
-		"部门", "活跃仓数", "已绑定架构仓数", "架构绑定率(%)", "绑定率周环比(%)",
+		"部门", "活跃仓数", "豁免仓数", "已绑定架构仓数", "架构绑定率(不含豁免,%)", "绑定率周环比(%)",
 		"分支总数", "僵尸分支数", "僵尸分支占比(%)", "僵尸占比周环比(%)",
 		"已巡检仓数", "合规平均分", "平均分周环比", "B级以上仓数", "B级以上占比(%)", "B级占比周环比(%)", "基线快照日期",
 	}); err != nil {
@@ -469,6 +487,7 @@ func (s *Service) ExportWeeklyReportCSV(ctx context.Context) ([]byte, error) {
 		if err := w.Write([]string{
 			row.ScopeName,
 			strconv.Itoa(row.TotalRepos),
+			strconv.Itoa(row.ExemptRepos),
 			strconv.Itoa(row.ArchBoundRepos),
 			fmt.Sprintf("%.2f", row.ArchBindRatePct),
 			formatDelta(row.ArchBindRateDelta, ""),

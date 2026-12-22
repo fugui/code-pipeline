@@ -43,9 +43,14 @@ export interface RepoDetailDrawerProps {
   rollingBackLogId: number | null
   busyActionRepoId: number | null
   archTree: ArchTreeNodeOption[]
+  exemptRepoTags: string[]
   systemUsers: SystemUserOption[]
   systemDepartments: Department[]
+  bindArchMode: 'existing' | 'exempt'
   bindArchBindings: ApprovalArchBindingItem[]
+  bindExemptTags: string
+  bindExemptReason: string
+  bindExemptSyncToBench: boolean
   bindOwnerId: number | ''
   bindDepartmentId: number | ''
   bindReason: string
@@ -72,7 +77,11 @@ export interface RepoDetailDrawerProps {
   onRetrySync: (repoId: number) => void
   onOffboardRepo: (repoId: number) => void
   onRefreshArchTree: () => void
+  onBindArchModeChange: (val: 'existing' | 'exempt') => void
   onBindArchBindingsChange: React.Dispatch<React.SetStateAction<ApprovalArchBindingItem[]>>
+  onBindExemptTagsChange: (val: string) => void
+  onBindExemptReasonChange: (val: string) => void
+  onBindExemptSyncToBenchChange: (val: boolean) => void
   onBindOwnerIdChange: (val: number | '') => void
   onBindDepartmentIdChange: (val: number | '') => void
   onBindReasonChange: (val: string) => void
@@ -101,9 +110,14 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
   rollingBackLogId,
   busyActionRepoId,
   archTree,
+  exemptRepoTags,
   systemUsers,
   systemDepartments,
+  bindArchMode,
   bindArchBindings,
+  bindExemptTags,
+  bindExemptReason,
+  bindExemptSyncToBench,
   bindOwnerId,
   bindDepartmentId,
   bindReason,
@@ -130,7 +144,11 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
   onRetrySync,
   onOffboardRepo,
   onRefreshArchTree,
+  onBindArchModeChange,
   onBindArchBindingsChange,
+  onBindExemptTagsChange,
+  onBindExemptReasonChange,
+  onBindExemptSyncToBenchChange,
   onBindOwnerIdChange,
   onBindDepartmentIdChange,
   onBindReasonChange,
@@ -261,9 +279,14 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
               isEmbedded={isEmbedded}
               busyActionRepoId={busyActionRepoId}
               archTree={archTree}
+              exemptRepoTags={exemptRepoTags}
               systemUsers={systemUsers}
               systemDepartments={systemDepartments}
+              bindArchMode={bindArchMode}
               bindArchBindings={bindArchBindings}
+              bindExemptTags={bindExemptTags}
+              bindExemptReason={bindExemptReason}
+              bindExemptSyncToBench={bindExemptSyncToBench}
               bindOwnerId={bindOwnerId}
               bindDepartmentId={bindDepartmentId}
               bindReason={bindReason}
@@ -275,7 +298,11 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
               onRetrySync={onRetrySync}
               onOffboardRepo={onOffboardRepo}
               onRefreshArchTree={onRefreshArchTree}
+              onBindArchModeChange={onBindArchModeChange}
               onBindArchBindingsChange={onBindArchBindingsChange}
+              onBindExemptTagsChange={onBindExemptTagsChange}
+              onBindExemptReasonChange={onBindExemptReasonChange}
+              onBindExemptSyncToBenchChange={onBindExemptSyncToBenchChange}
               onBindOwnerIdChange={onBindOwnerIdChange}
               onBindDepartmentIdChange={onBindDepartmentIdChange}
               onBindReasonChange={onBindReasonChange}

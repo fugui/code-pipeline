@@ -3,6 +3,7 @@ import { DepartmentTreeSelect, type Department } from '@code/common'
 import { CheckCircle2, Clock, Edit3, ExternalLink, RotateCcw, Send } from 'lucide-react'
 import type { ApprovalArchBindingItem, ArchTreeNodeOption } from '../../../types'
 import type { ManagedRepoLinkageItem } from '../../../utils/managedRepoLinkage'
+import { hasExemptTag, parseTagList, toggleTagInString } from '../../../utils/governanceHelpers'
 import {
   formatLastCommitTime,
   type ManagedRepository,
@@ -17,9 +18,14 @@ export interface DrawerLinksTabProps {
   isEmbedded: boolean
   busyActionRepoId: number | null
   archTree: ArchTreeNodeOption[]
+  exemptRepoTags: string[]
   systemUsers: SystemUserOption[]
   systemDepartments: Department[]
+  bindArchMode: 'existing' | 'exempt'
   bindArchBindings: ApprovalArchBindingItem[]
+  bindExemptTags: string
+  bindExemptReason: string
+  bindExemptSyncToBench: boolean
   bindOwnerId: number | ''
   bindDepartmentId: number | ''
   bindReason: string
@@ -31,7 +37,11 @@ export interface DrawerLinksTabProps {
   onRetrySync: (repoId: number) => void
   onOffboardRepo: (repoId: number) => void
   onRefreshArchTree: () => void
+  onBindArchModeChange: (val: 'existing' | 'exempt') => void
   onBindArchBindingsChange: React.Dispatch<React.SetStateAction<ApprovalArchBindingItem[]>>
+  onBindExemptTagsChange: (val: string) => void
+  onBindExemptReasonChange: (val: string) => void
+  onBindExemptSyncToBenchChange: (val: boolean) => void
   onBindOwnerIdChange: (val: number | '') => void
   onBindDepartmentIdChange: (val: number | '') => void
   onBindReasonChange: (val: string) => void
@@ -45,9 +55,14 @@ export const DrawerLinksTab: React.FC<DrawerLinksTabProps> = ({
   isEmbedded,
   busyActionRepoId,
   archTree,
+  exemptRepoTags,
   systemUsers,
   systemDepartments,
+  bindArchMode,
   bindArchBindings,
+  bindExemptTags,
+  bindExemptReason,
+  bindExemptSyncToBench,
   bindOwnerId,
   bindDepartmentId,
   bindReason,
@@ -59,7 +74,11 @@ export const DrawerLinksTab: React.FC<DrawerLinksTabProps> = ({
   onRetrySync,
   onOffboardRepo,
   onRefreshArchTree,
+  onBindArchModeChange,
   onBindArchBindingsChange,
+  onBindExemptTagsChange,
+  onBindExemptReasonChange,
+  onBindExemptSyncToBenchChange,
   onBindOwnerIdChange,
   onBindDepartmentIdChange,
   onBindReasonChange,
@@ -76,6 +95,13 @@ export const DrawerLinksTab: React.FC<DrawerLinksTabProps> = ({
         null)
       : null
   const showMissingMetaFields = !activeRepo.owner_id || !activeRepo.department_id
+  const effectiveBindMode: 'existing' | 'exempt' =
+    archModules.length > 0 ? 'existing' : bindArchMode
+  const selectedExemptTagList = parseTagList(bindExemptTags)
+  const canSubmit =
+    effectiveBindMode === 'exempt'
+      ? hasExemptTag(bindExemptTags, exemptRepoTags) && bindExemptReason.trim().length > 0
+      : bindArchBindings.length > 0
 
   return (
     <div className="code-mrepo-tab-panel--scroll">
@@ -170,7 +196,7 @@ export const DrawerLinksTab: React.FC<DrawerLinksTabProps> = ({
 
         {!activeRepo.sync_to_bench && !benchRepo && (
           <div className="code-mrepo-hint-text">
-            当前尚未纳管；请在下方申请绑定架构模块，审批通过后将自动纳管至 CodeBench 共享台账。
+            当前尚未纳管；请在下方申请绑定架构模块，或对公共/工具/验证仓提交豁免绑定并勾选同步纳管至 CodeBench。
           </div>
         )}
 
@@ -225,18 +251,18 @@ export const DrawerLinksTab: React.FC<DrawerLinksTabProps> = ({
         )}
       </div>
 
-      {/* 区块 C：申请绑定架构模块（走审批管理中心，审批通过后自动纳管） */}
+      {/* 区块 C：申请架构绑定 / 豁免纳管（走审批管理中心） */}
       <div className="code-mrepo-drawer-card">
         <div className="code-mrepo-drawer-card-header">
-          <strong className="code-mrepo-card-heading">申请绑定架构模块</strong>
+          <strong className="code-mrepo-card-heading">申请架构绑定 / 豁免纳管</strong>
           <span className="code-mrepo-pill code-mrepo-pill--success">
-            <CheckCircle2 size={11} /> 审批通过后自动纳管至 CodeBench
+            <CheckCircle2 size={11} /> 审批通过后自动生效
           </span>
         </div>
 
         {activeRepo.is_archived ? (
           <div className="code-mrepo-hint-text">
-            已归档代码仓不支持申请绑定架构模块。
+            已归档代码仓不支持申请绑定架构模块或豁免纳管。
           </div>
         ) : pendingApprovalId ? (
           <div className="code-mrepo-drawer-card-header">
@@ -254,22 +280,119 @@ export const DrawerLinksTab: React.FC<DrawerLinksTabProps> = ({
           </div>
         ) : (
           <form onSubmit={onSubmitArchBindApproval} className="code-mrepo-form--compact">
-            <div className="code-mrepo-hint-text">
-              仅支持绑定架构师已创建的架构元素；提交后将进入审批管理中心，审核通过后自动完成绑定与 CodeBench 台账纳管。
-            </div>
+            {archModules.length === 0 && (
+              <div className="code-mrepo-field-group">
+                <label className="code-mrepo-label">纳管策略</label>
+                <div className="code-mrepo-radio-row">
+                  <label className="code-mrepo-radio-label">
+                    <input
+                      type="radio"
+                      name="existingRepoArchBindMode"
+                      value="existing"
+                      checked={effectiveBindMode === 'existing'}
+                      onChange={() => onBindArchModeChange('existing')}
+                    />
+                    <span className="code-mrepo-radio-main">绑定已有架构元素</span>
+                    <span className="code-mrepo-radio-sub">(标准业务仓推荐)</span>
+                  </label>
+                  <label className="code-mrepo-radio-label">
+                    <input
+                      type="radio"
+                      name="existingRepoArchBindMode"
+                      value="exempt"
+                      checked={effectiveBindMode === 'exempt'}
+                      onChange={() => onBindArchModeChange('exempt')}
+                    />
+                    <span className="code-mrepo-radio-main">公共 / 工具 / 验证仓豁免绑定</span>
+                    <span className="code-mrepo-radio-sub">(免绑架构元素)</span>
+                  </label>
+                </div>
+              </div>
+            )}
 
-            <ArchBindingPanel
-              archTree={archTree}
-              archBindings={bindArchBindings}
-              onArchBindingsChange={onBindArchBindingsChange}
-              onRefreshArchTree={onRefreshArchTree}
-              existingBoundIds={existingBoundIds}
-              lockedSubsystemId={lockedSubsystemId}
-              title="选择要绑定的架构元素"
-              hint="仅支持绑定已有节点；同仓累计最多 20 项且须归属同一子系统"
-              showArchManageLink={false}
-              resetKey={activeRepo.id}
-            />
+            {effectiveBindMode === 'exempt' ? (
+              <div className="code-mrepo-drawer-card">
+                <div className="code-mrepo-hint-text">
+                  提交后将进入审批管理中心；核准后自动合并写入豁免标签并按需纳管至 CodeBench 共享台账（治理四象限归入「豁免打标」，不计入绑定率分母）。
+                </div>
+                <div className="code-mrepo-field-group">
+                  <label className="code-mrepo-label">
+                    选择标准豁免标签（至少选 1 项，审批通过后合并写入仓库 TAG） <span className="code-mrepo-required">*</span>
+                  </label>
+                  <div className="code-mrepo-machine-box">
+                    {exemptRepoTags.map(tag => {
+                      const active = selectedExemptTagList.some(
+                        t => t.toLowerCase() === tag.toLowerCase(),
+                      )
+                      return (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={() => onBindExemptTagsChange(toggleTagInString(bindExemptTags, tag))}
+                          className={`btn btn-small ${active ? 'btn-primary' : 'btn-secondary'}`}
+                        >
+                          {tag}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+                <div className="code-mrepo-field-group">
+                  <label className="code-mrepo-label">
+                    豁免理由 <span className="code-mrepo-required">*</span>
+                  </label>
+                  <textarea
+                    rows={2}
+                    required
+                    placeholder="请说明仓库用途（例如：跨部门公共构建脚本 / 接口定义 / 架构文档仓，不强绑具体 FG/FM）"
+                    value={bindExemptReason}
+                    onChange={(e) => onBindExemptReasonChange(e.target.value)}
+                    className="code-textarea w-full"
+                  />
+                </div>
+                {activeRepo.sync_to_bench ? (
+                  <div className="code-mrepo-hint-text">
+                    当前仓库已开启 CodeBench 纳管，审批通过后将保持纳管状态。
+                  </div>
+                ) : (
+                  <label className="code-mrepo-drawer-card code-mrepo-sync-card">
+                    <input
+                      type="checkbox"
+                      checked={bindExemptSyncToBench}
+                      onChange={(e) => onBindExemptSyncToBenchChange(e.target.checked)}
+                      className="code-mrepo-checkbox-auto"
+                    />
+                    <div className="code-mrepo-sync-card-text">
+                      <span className="code-mrepo-sync-card-title">
+                        同时同步纳管至 CodeBench 共享台账（推荐）
+                      </span>
+                      <span className="code-mrepo-sync-card-desc">
+                        无需绑定架构元素，纳管后可正常接入 CodeShield 安全扫描与台账检索
+                      </span>
+                    </div>
+                  </label>
+                )}
+              </div>
+            ) : (
+              <>
+                <div className="code-mrepo-hint-text">
+                  仅支持绑定架构师已创建的架构元素；提交后将进入审批管理中心，审核通过后自动完成绑定与 CodeBench 台账纳管。
+                </div>
+
+                <ArchBindingPanel
+                  archTree={archTree}
+                  archBindings={bindArchBindings}
+                  onArchBindingsChange={onBindArchBindingsChange}
+                  onRefreshArchTree={onRefreshArchTree}
+                  existingBoundIds={existingBoundIds}
+                  lockedSubsystemId={lockedSubsystemId}
+                  title="选择要绑定的架构元素"
+                  hint="仅支持绑定已有节点；同仓累计最多 20 项且须归属同一子系统"
+                  showArchManageLink={false}
+                  resetKey={activeRepo.id}
+                />
+              </>
+            )}
 
             {showMissingMetaFields && (
               <div className="code-mrepo-form-grid-2">
@@ -311,7 +434,11 @@ export const DrawerLinksTab: React.FC<DrawerLinksTabProps> = ({
               <label className="code-mrepo-field-label">申请原因说明（可选）</label>
               <textarea
                 rows={2}
-                placeholder="请简述绑定架构模块的业务背景或子目录分工..."
+                placeholder={
+                  effectiveBindMode === 'exempt'
+                    ? '可补充说明豁免审批背景或 CodeShield 扫描需求...'
+                    : '请简述绑定架构模块的业务背景或子目录分工...'
+                }
                 value={bindReason}
                 onChange={(e) => onBindReasonChange(e.target.value)}
                 className="code-textarea w-full"
@@ -321,10 +448,15 @@ export const DrawerLinksTab: React.FC<DrawerLinksTabProps> = ({
             <div className="code-mrepo-form-actions--end">
               <button
                 type="submit"
-                disabled={isSubmittingArchBind || bindArchBindings.length === 0}
+                disabled={isSubmittingArchBind || !canSubmit}
                 className="btn btn-primary btn-small"
               >
-                <Send size={12} /> {isSubmittingArchBind ? '提交中...' : '提交绑定申请'}
+                <Send size={12} />{' '}
+                {isSubmittingArchBind
+                  ? '提交中...'
+                  : effectiveBindMode === 'exempt'
+                    ? '提交豁免纳管申请'
+                    : '提交绑定申请'}
               </button>
             </div>
           </form>

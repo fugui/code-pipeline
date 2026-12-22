@@ -363,7 +363,7 @@ export const RepoTable: React.FC<RepoTableProps> = ({
                           <div className="code-mrepo-cell-row">
                             <span
                               className="code-mrepo-pill code-mrepo-pill--muted"
-                              title="请在「台账与架构」中申请绑定架构模块，审批通过后将自动纳管"
+                              title="请在「台账与架构」中申请绑定架构模块或提交公共/工具仓豁免纳管"
                             >
                               未纳管
                             </span>
@@ -387,7 +387,7 @@ export const RepoTable: React.FC<RepoTableProps> = ({
                             type="button"
                             onClick={() => onOpenControlDrawer(r, 'links')}
                             className="code-mrepo-pill code-mrepo-pill--muted code-mrepo-pill--clickable"
-                            title="点击申请绑定架构模块"
+                            title="点击申请绑定架构模块或豁免纳管"
                           >
                             未绑模块
                           </button>

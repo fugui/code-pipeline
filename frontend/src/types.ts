@@ -605,6 +605,7 @@ export interface SystemOptionsResponse {
   departments?: Department[]
   subsystems?: Subsystem[]
   products?: ProductOption[]
+  exempt_repo_tags?: string[]
 }
 
 // Portal 架构元素
@@ -1014,6 +1015,7 @@ export interface LeaderboardRow {
   scope_id: number
   scope_name: string
   total_repos: number
+  exempt_repos?: number
   arch_bound_repos: number
   arch_bind_rate_pct: number
   total_branches: number

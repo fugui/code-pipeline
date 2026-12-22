@@ -379,7 +379,7 @@ describe('approvalHelpers', () => {
     assert.match(crossErr.error || '', /同一个子系统/);
   });
 
-  it('validates and builds exempt repo_create approval payload for tool/validation repos', () => {
+  it('validates and builds exempt repo_create approval payload with optional sync_to_bench (default true)', () => {
     const baseExempt = {
       managed_group_id: 3,
       repo_name: 'bench-tool',
@@ -388,19 +388,26 @@ describe('approvalHelpers', () => {
       department_id: 5 as const,
       language: 'Go',
       machine_types: ['SCH'],
-      tags: 'tool, internal',
+      tags: '构建, internal',
       description: '内部构建脚本仓',
       arch_bind_mode: 'exempt' as const,
       exempt_reason: '非生产架构模块工具仓',
       arch_bindings: [],
     };
 
-    const built = buildRepoCreateApprovalPayload(baseExempt, sampleTree);
-    assert.equal(built.error, undefined);
-    assert.ok(built.payload);
-    assert.equal(built.payload.arch_bind_mode, 'exempt');
-    assert.equal(built.payload.sync_to_bench, false);
-    assert.equal(built.payload.exempt_reason, '非生产架构模块工具仓');
+    const builtDefault = buildRepoCreateApprovalPayload(baseExempt, sampleTree);
+    assert.equal(builtDefault.error, undefined);
+    assert.ok(builtDefault.payload);
+    assert.equal(builtDefault.payload.arch_bind_mode, 'exempt');
+    assert.equal(builtDefault.payload.sync_to_bench, true);
+    assert.equal(builtDefault.payload.exempt_reason, '非生产架构模块工具仓');
+
+    const builtNoSync = buildRepoCreateApprovalPayload(
+      { ...baseExempt, sync_to_bench: false },
+      sampleTree,
+    );
+    assert.equal(builtNoSync.error, undefined);
+    assert.equal(builtNoSync.payload?.sync_to_bench, false);
 
     const missingReason = buildRepoCreateApprovalPayload(
       { ...baseExempt, exempt_reason: '  ' },
@@ -413,5 +420,90 @@ describe('approvalHelpers', () => {
       sampleTree,
     );
     assert.match(missingTag.error || '', /标准豁免标签/);
+  });
+
+  it('validates and builds exempt arch_bind approval payload for existing common/doc repos', () => {
+    const alreadyBound = buildArchBindApprovalPayload(
+      {
+        repo_id: 88,
+        arch_bind_mode: 'exempt',
+        arch_bindings: [],
+        existing_bound_ids: [51],
+        tags: '公共',
+        exempt_reason: '公共仓',
+      },
+      sampleTree,
+    );
+    assert.match(alreadyBound.error || '', /已绑定架构元素/);
+
+    const missingReason = buildArchBindApprovalPayload(
+      {
+        repo_id: 88,
+        arch_bind_mode: 'exempt',
+        arch_bindings: [],
+        tags: '文档',
+        exempt_reason: '',
+      },
+      sampleTree,
+    );
+    assert.match(missingReason.error || '', /豁免理由/);
+
+    const missingTag = buildArchBindApprovalPayload(
+      {
+        repo_id: 88,
+        arch_bind_mode: 'exempt',
+        arch_bindings: [],
+        tags: 'misc',
+        exempt_reason: '纯文档仓',
+      },
+      sampleTree,
+    );
+    assert.match(missingTag.error || '', /标准豁免标签/);
+
+    const okBuilt = buildArchBindApprovalPayload(
+      {
+        repo_id: 88,
+        arch_bind_mode: 'exempt',
+        arch_bindings: [],
+        tags: '公共, 文档',
+        exempt_reason: '跨子系统公共文档仓',
+        owner_id: 12,
+        department_id: 5,
+      },
+      sampleTree,
+    );
+    assert.equal(okBuilt.error, undefined);
+    assert.deepEqual(okBuilt.payload, {
+      type: 'arch_bind',
+      repo_id: 88,
+      arch_bind_mode: 'exempt',
+      arch_bindings: [],
+      tags: '公共, 文档',
+      exempt_reason: '跨子系统公共文档仓',
+      sync_to_bench: true,
+      owner_id: 12,
+      department_id: 5,
+      reason: '跨子系统公共文档仓',
+    });
+
+    const draft = extractRepoCreateDraftFromApproval(
+      {
+        id: 100,
+        type: 'repo_create',
+        applicant_id: 1,
+        managed_group_id: 3,
+        repo_name: 'common-docs',
+        sync_to_bench: false,
+        arch_bind_mode: 'exempt',
+        exempt_reason: '文档仓',
+        tags: '文档',
+        status: 'rejected',
+        created_at: '2026-12-22T10:00:00Z',
+        updated_at: '2026-12-22T10:00:00Z',
+      },
+      sampleTree,
+    );
+    assert.equal(draft.sync_to_bench, false);
+    assert.equal(draft.arch_bind_mode, 'exempt');
   });
 });

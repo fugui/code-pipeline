@@ -578,10 +578,12 @@ export const ManagedGovernance: React.FC<ManagedGovernanceProps> = ({
                             ) : item.quadrant === 'bind_required' ? (
                               <button
                                 type="button"
-                                onClick={() => navigateModule('/managed-repos/approvals')}
+                                onClick={() =>
+                                  navigateModule(`/managed-repos/hub?repo_id=${item.repo_id}&tab=links`)
+                                }
                                 className="btn btn-primary btn-small"
                               >
-                                <GitMerge size={13} /> 去补绑架构
+                                <GitMerge size={13} /> 去绑定 / 豁免
                               </button>
                             ) : (
                               <button
@@ -845,7 +847,20 @@ export const ManagedGovernance: React.FC<ManagedGovernanceProps> = ({
                           </td>
                           <td>{row.total_repos}</td>
                           <td>
-                            <strong>{row.arch_bind_rate_pct.toFixed(1)}%</strong> ({row.arch_bound_repos}/{row.total_repos})
+                            {(() => {
+                              const exemptCount = row.exempt_repos ?? 0;
+                              const effectiveDen = Math.max(0, row.total_repos - exemptCount);
+                              if (effectiveDen === 0 && exemptCount > 0) {
+                                return <strong>免绑定 (全豁免 {exemptCount})</strong>;
+                              }
+                              const displayBound = Math.min(row.arch_bound_repos, effectiveDen);
+                              return (
+                                <>
+                                  <strong>{row.arch_bind_rate_pct.toFixed(1)}%</strong> ({displayBound}/{effectiveDen})
+                                  {exemptCount > 0 ? ` · 豁免 ${exemptCount}` : ''}
+                                </>
+                              );
+                            })()}
                             <span className={`code-gov-subtext code-gov-delta--${bindDelta.tone}`}>
                               WoW {bindDelta.text}
                             </span>

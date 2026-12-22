@@ -129,10 +129,10 @@ func (s *ApprovalService) SetNotifier(n ApprovalEventNotifier) {
 }
 
 func (s *ApprovalService) effectiveExemptTags() []string {
-	if s != nil && s.cfg != nil && len(s.cfg.Governance.ExemptRepoTags) > 0 {
-		return s.cfg.Governance.ExemptRepoTags
+	if s != nil {
+		return s.cfg.EffectiveExemptRepoTags()
 	}
-	return []string{"tool", "verify", "validation", "demo", "sandbox", "工具仓", "验证仓"}
+	return models.DefaultExemptRepoTags()
 }
 
 func (s *ApprovalService) remoteArchiveEnabled() bool {
@@ -591,21 +591,59 @@ func (s *ApprovalService) CreateApproval(ctx context.Context, applicantID uint, 
 		if err != nil {
 			return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "加载架构元素字典失败", err)
 		}
-		if len(nodeMap) == 0 {
-			return nil, svcerr.NewServiceError(http.StatusBadRequest, "系统尚未初始化架构元素树，无法提交绑定申请")
-		}
 
-		existingBoundNodes := s.loadExistingBoundArchNodes(ctx, repo, nodeMap)
-		archBindMode, archBindingsJSON, resolvedSubsystemID, err := validateAndBuildRepoArchBindingWithExisting(
-			req.ArchBindMode,
-			req.ArchBindings,
-			nodeMap,
-			activeApps,
-			0,
-			existingBoundNodes,
+		isExemptBind := strings.TrimSpace(req.ArchBindMode) == "exempt"
+		var (
+			archBindMode        string
+			archBindingsJSON    datatypes.JSON
+			resolvedSubsystemID *uint
+			syncToBench         bool
+			exemptReason        string
+			reason              string
 		)
-		if err != nil {
-			return nil, err
+		if isExemptBind {
+			existingBoundNodes := s.loadExistingBoundArchNodes(ctx, repo, nodeMap)
+			if len(existingBoundNodes) > 0 {
+				return nil, svcerr.NewServiceError(http.StatusBadRequest, "该代码仓已绑定架构元素，无需申请豁免绑定")
+			}
+			exemptReason = strings.TrimSpace(req.ExemptReason)
+			if exemptReason == "" {
+				return nil, svcerr.NewServiceError(http.StatusBadRequest, "公共/工具/验证仓豁免绑定必须填写豁免理由 (exempt_reason)")
+			}
+			if !hasAnyExemptTag(req.Tags, s.effectiveExemptTags()) {
+				return nil, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("公共/工具/验证仓豁免绑定必须包含至少一个标准豁免标签（%s）", strings.Join(s.effectiveExemptTags(), ", ")))
+			}
+			archBindMode = "exempt"
+			resolvedSubsystemID = repo.SubsystemID
+			syncToBench = true
+			if req.SyncToBench != nil {
+				syncToBench = *req.SyncToBench
+			}
+			reason = strings.TrimSpace(req.Reason)
+			if reason == "" {
+				reason = exemptReason
+			}
+		} else {
+			if len(nodeMap) == 0 {
+				return nil, svcerr.NewServiceError(http.StatusBadRequest, "系统尚未初始化架构元素树，无法提交绑定申请")
+			}
+
+			existingBoundNodes := s.loadExistingBoundArchNodes(ctx, repo, nodeMap)
+			var subID uint
+			archBindMode, archBindingsJSON, subID, err = validateAndBuildRepoArchBindingWithExisting(
+				req.ArchBindMode,
+				req.ArchBindings,
+				nodeMap,
+				activeApps,
+				0,
+				existingBoundNodes,
+			)
+			if err != nil {
+				return nil, err
+			}
+			resolvedSubsystemID = &subID
+			syncToBench = true
+			reason = strings.TrimSpace(req.Reason)
 		}
 
 		var ownerIDPtr *uint
@@ -640,17 +678,26 @@ func (s *ApprovalService) CreateApproval(ctx context.Context, applicantID uint, 
 			RepoID:         &repo.ID,
 			OwnerID:        ownerIDPtr,
 			DepartmentID:   deptIDPtr,
-			SubsystemID:    &resolvedSubsystemID,
-			SyncToBench:    true,
+			SubsystemID:    resolvedSubsystemID,
+			Tags:           strings.TrimSpace(req.Tags),
+			SyncToBench:    syncToBench,
 			ArchBindMode:   archBindMode,
 			ArchBindings:   archBindingsJSON,
-			Reason:         strings.TrimSpace(req.Reason),
+			ExemptReason:   exemptReason,
+			Reason:         reason,
 			Status:         "pending",
 			CreatedAt:      time.Now(),
 			UpdatedAt:      time.Now(),
 		}
 		if err := s.approvalRepo.Create(ctx, approval); err != nil {
 			return nil, svcerr.WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("Failed to create approval request: %v", err), err)
+		}
+		// 规避 ManagedRepoApproval.SyncToBench 上 gorm:"default:true" 导致 INSERT 忽略 false 零值。
+		if !syncToBench {
+			if err := s.approvalRepo.UpdateFields(ctx, approval.ID, map[string]interface{}{"sync_to_bench": false}); err != nil {
+				return nil, svcerr.WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("Failed to persist sync_to_bench=false: %v", err), err)
+			}
+			approval.SyncToBench = false
 		}
 		if reloaded, err := s.approvalRepo.FindByIDPreloaded(ctx, approval.ID, true); err == nil && reloaded != nil {
 			reloaded.CanWithdraw = true
@@ -736,13 +783,16 @@ func (s *ApprovalService) CreateApproval(ctx context.Context, applicantID uint, 
 	if isExemptCreate {
 		exemptReason = strings.TrimSpace(req.ExemptReason)
 		if exemptReason == "" {
-			return nil, svcerr.NewServiceError(http.StatusBadRequest, "工具/验证仓豁免建仓必须填写豁免理由 (exempt_reason)")
+			return nil, svcerr.NewServiceError(http.StatusBadRequest, "公共/工具/验证仓豁免建仓必须填写豁免理由 (exempt_reason)")
 		}
 		if !hasAnyExemptTag(req.Tags, s.effectiveExemptTags()) {
-			return nil, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("工具/验证仓豁免建仓必须包含至少一个标准豁免标签（%s）", strings.Join(s.effectiveExemptTags(), ", ")))
+			return nil, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("公共/工具/验证仓豁免建仓必须包含至少一个标准豁免标签（%s）", strings.Join(s.effectiveExemptTags(), ", ")))
 		}
 		archBindMode = "exempt"
-		syncToBench = false
+		syncToBench = true
+		if req.SyncToBench != nil {
+			syncToBench = *req.SyncToBench
+		}
 	} else {
 		nodeMap, _, err := s.loadArchNodeMap(ctx)
 		if err != nil {
@@ -796,6 +846,13 @@ func (s *ApprovalService) CreateApproval(ctx context.Context, applicantID uint, 
 
 	if err := s.approvalRepo.Create(ctx, approval); err != nil {
 		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("Failed to create approval request: %v", err), err)
+	}
+	// 规避 ManagedRepoApproval.SyncToBench 上 gorm:"default:true" 导致 INSERT 忽略 false 零值。
+	if !syncToBench {
+		if err := s.approvalRepo.UpdateFields(ctx, approval.ID, map[string]interface{}{"sync_to_bench": false}); err != nil {
+			return nil, svcerr.WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("Failed to persist sync_to_bench=false: %v", err), err)
+		}
+		approval.SyncToBench = false
 	}
 
 	if reloaded, err := s.approvalRepo.FindByIDPreloaded(ctx, approval.ID, true); err == nil && reloaded != nil {
@@ -1043,7 +1100,7 @@ func (s *ApprovalService) Withdraw(ctx context.Context, id uint, currentUserID u
 
 func buildBenchArchBindingFromApproval(approval *models.ManagedRepoApproval) (*bench.BenchArchBindingInput, error) {
 	switch approval.ArchBindMode {
-	case "":
+	case "", "exempt":
 		return nil, nil
 	case "existing":
 		var items []models.ApprovalArchBindingItem
@@ -1195,7 +1252,10 @@ func (s *ApprovalService) Approve(ctx context.Context, id uint, approverID uint,
 			ownerID = *approval.OwnerID
 		}
 
-		syncToBench := approval.ArchBindMode != "exempt"
+		syncToBench := approval.SyncToBench
+		if approval.ArchBindMode != "exempt" {
+			syncToBench = true
+		}
 		newRepo := models.ManagedRepository{
 			ID:                remoteID,
 			ManagedGroupID:    approval.ManagedGroupID,
@@ -1336,39 +1396,63 @@ func (s *ApprovalService) Approve(ctx context.Context, id uint, approverID uint,
 			return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, "已归档代码仓不支持绑定架构模块")
 		}
 
-		var curBindings []models.ApprovalArchBindingItem
-		if len(approval.ArchBindings) > 0 {
-			if uErr := json.Unmarshal(approval.ArchBindings, &curBindings); uErr != nil {
+		existingBoundNodes := s.loadExistingBoundArchNodes(ctx, repo, nodeMap)
+		beforeRepo := *repo
+		var (
+			benchBinding         *bench.BenchArchBindingInput
+			repoUpdates          map[string]interface{}
+			effectiveSyncToBench bool
+		)
+		if approval.ArchBindMode == "exempt" {
+			if len(existingBoundNodes) > 0 {
 				rollbackToPending()
-				return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, "架构绑定明细数据损坏")
+				return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, "该代码仓已绑定架构元素，无需执行豁免绑定")
+			}
+			if !hasAnyExemptTag(approval.Tags, s.effectiveExemptTags()) {
+				rollbackToPending()
+				return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("公共/工具/验证仓豁免绑定必须包含至少一个标准豁免标签（%s）", strings.Join(s.effectiveExemptTags(), ", ")))
+			}
+			mergedTags := mergeRepoTags(repo.Tags, approval.Tags)
+			effectiveSyncToBench = approval.SyncToBench || repo.SyncToBench
+			repoUpdates = map[string]interface{}{
+				"tags":          mergedTags,
+				"sync_to_bench": effectiveSyncToBench,
+			}
+		} else {
+			var curBindings []models.ApprovalArchBindingItem
+			if len(approval.ArchBindings) > 0 {
+				if uErr := json.Unmarshal(approval.ArchBindings, &curBindings); uErr != nil {
+					rollbackToPending()
+					return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, "架构绑定明细数据损坏")
+				}
+			}
+			activeApps, actErr := s.approvalRepo.ListActiveByTypes(ctx, archBindOccupyingTypes)
+			if actErr != nil {
+				rollbackToPending()
+				return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "复检在途架构占位失败", actErr)
+			}
+			if _, _, _, valErr := validateAndBuildRepoArchBindingWithExisting(
+				approval.ArchBindMode, curBindings, nodeMap, activeApps, approval.ID, existingBoundNodes,
+			); valErr != nil {
+				rollbackToPending()
+				return nil, nil, valErr
+			}
+
+			var buildErr error
+			benchBinding, buildErr = buildBenchArchBindingFromApproval(approval)
+			if buildErr != nil {
+				rollbackToPending()
+				return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, buildErr.Error())
+			}
+			effectiveSyncToBench = true
+			repoUpdates = map[string]interface{}{
+				"sync_to_bench": true,
+			}
+			if approval.SubsystemID != nil && *approval.SubsystemID > 0 {
+				repoUpdates["subsystem_id"] = *approval.SubsystemID
 			}
 		}
-		activeApps, actErr := s.approvalRepo.ListActiveByTypes(ctx, archBindOccupyingTypes)
-		if actErr != nil {
-			rollbackToPending()
-			return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "复检在途架构占位失败", actErr)
-		}
-		existingBoundNodes := s.loadExistingBoundArchNodes(ctx, repo, nodeMap)
-		if _, _, _, valErr := validateAndBuildRepoArchBindingWithExisting(
-			approval.ArchBindMode, curBindings, nodeMap, activeApps, approval.ID, existingBoundNodes,
-		); valErr != nil {
-			rollbackToPending()
-			return nil, nil, valErr
-		}
 
-		benchBinding, buildErr := buildBenchArchBindingFromApproval(approval)
-		if buildErr != nil {
-			rollbackToPending()
-			return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, buildErr.Error())
-		}
-
-		beforeRepo := *repo
-		repoUpdates := map[string]interface{}{
-			"sync_to_bench": true,
-		}
-		if approval.SubsystemID != nil && *approval.SubsystemID > 0 {
-			repoUpdates["subsystem_id"] = *approval.SubsystemID
-		}
 		if repo.OwnerID == 0 && approval.OwnerID != nil && *approval.OwnerID > 0 {
 			repoUpdates["owner_id"] = *approval.OwnerID
 		}
@@ -1380,16 +1464,19 @@ func (s *ApprovalService) Approve(ctx context.Context, id uint, approverID uint,
 			return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "更新代码仓纳管与归属状态失败", updRepoErr)
 		}
 
-		approval.SyncToBench = true
+		approval.SyncToBench = effectiveSyncToBench
 		if updErr := s.approvalRepo.UpdateFields(ctx, approval.ID, map[string]interface{}{
-			"sync_to_bench":    true,
+			"sync_to_bench":    effectiveSyncToBench,
 			"provision_status": "running",
 			"updated_at":       time.Now(),
 		}); updErr != nil {
 			log.Printf("[ApproveManagedApproval] Warning: failed persisting provision_status for arch_bind approval %d: %v", approval.ID, updErr)
 		}
 
-		if s.benchClient == nil {
+		if !effectiveSyncToBench {
+			approval.ProvisionStatus = "completed"
+			approval.ProvisionError = ""
+		} else if s.benchClient == nil {
 			approval.ProvisionStatus = "partial_failed"
 			approval.ProvisionError = "CodeBench 同步客户端未初始化"
 		} else {
@@ -1397,6 +1484,7 @@ func (s *ApprovalService) Approve(ctx context.Context, id uint, approverID uint,
 			if syncErr != nil {
 				if syncRes != nil && syncRes.Action == "conflict" {
 					rollbackUpdates := map[string]interface{}{
+						"tags":              beforeRepo.Tags,
 						"sync_to_bench":     beforeRepo.SyncToBench,
 						"subsystem_id":      beforeRepo.SubsystemID,
 						"owner_id":          beforeRepo.OwnerID,
@@ -1611,8 +1699,24 @@ func (s *ApprovalService) RetryProvision(ctx context.Context, id uint, operatorI
 	}
 
 	if approval.Type == "arch_bind" {
-		updates := map[string]interface{}{"sync_to_bench": true}
-		if approval.SubsystemID != nil && *approval.SubsystemID > 0 {
+		if approval.ArchBindMode == "exempt" && !approval.SyncToBench {
+			approval.ProvisionStatus = "completed"
+			approval.ProvisionError = ""
+			approval.UpdatedAt = time.Now()
+			if err := s.approvalRepo.Save(ctx, approval); err != nil {
+				return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "保存重试结果失败", err)
+			}
+			if reloaded, reloadErr := s.approvalRepo.FindByIDPreloaded(ctx, approval.ID, true); reloadErr == nil && reloaded != nil {
+				return &before, reloaded, nil
+			}
+			return &before, approval, nil
+		}
+		targetSync := true
+		if approval.ArchBindMode == "exempt" {
+			targetSync = approval.SyncToBench
+		}
+		updates := map[string]interface{}{"sync_to_bench": targetSync}
+		if approval.ArchBindMode != "exempt" && approval.SubsystemID != nil && *approval.SubsystemID > 0 {
 			updates["subsystem_id"] = *approval.SubsystemID
 		}
 		if updErr := s.managedRepo.UpdateFields(ctx, *approval.RepoID, updates); updErr != nil {
@@ -1716,10 +1820,10 @@ func (s *ApprovalService) Reject(ctx context.Context, id uint, approverID uint, 
 	return &before, approval, nil
 }
 
-func hasAnyExemptTag(rawTags string, exemptTags []string) bool {
+func splitTagTokens(rawTags string) []string {
 	trimmed := strings.TrimSpace(rawTags)
-	if trimmed == "" || len(exemptTags) == 0 {
-		return false
+	if trimmed == "" {
+		return nil
 	}
 	var items []string
 	if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
@@ -1734,15 +1838,50 @@ func hasAnyExemptTag(rawTags string, exemptTags []string) bool {
 			return r == ',' || r == '，' || r == ';' || r == '；' || r == ' ' || r == '\t' || r == '\n'
 		})
 	}
+	out := make([]string, 0, len(items))
+	for _, it := range items {
+		clean := strings.TrimSpace(strings.Trim(it, "\"'`"))
+		if clean != "" {
+			out = append(out, clean)
+		}
+	}
+	return out
+}
+
+func mergeRepoTags(existingRaw, incomingRaw string) string {
+	seen := make(map[string]bool)
+	merged := make([]string, 0)
+	appendUnique := func(raw string) {
+		for _, tok := range splitTagTokens(raw) {
+			key := strings.ToLower(tok)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			merged = append(merged, tok)
+		}
+	}
+	appendUnique(existingRaw)
+	appendUnique(incomingRaw)
+	return strings.Join(merged, ", ")
+}
+
+func hasAnyExemptTag(rawTags string, exemptTags []string) bool {
+	if len(exemptTags) == 0 {
+		return false
+	}
+	tokens := splitTagTokens(rawTags)
+	if len(tokens) == 0 {
+		return false
+	}
 	allowed := make(map[string]bool, len(exemptTags))
 	for _, t := range exemptTags {
 		if c := strings.TrimSpace(t); c != "" {
 			allowed[strings.ToLower(c)] = true
 		}
 	}
-	for _, it := range items {
-		clean := strings.TrimSpace(strings.Trim(it, "\"'`"))
-		if clean != "" && allowed[strings.ToLower(clean)] {
+	for _, tok := range tokens {
+		if allowed[strings.ToLower(tok)] {
 			return true
 		}
 	}

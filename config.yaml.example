@@ -202,7 +202,7 @@ compliance:
 # ── 代码仓治理专项配置（R1-R7）──
 governance:
   remote_archive_enabled: false                                        # 灰度开关：R2 归档审批通过/恢复时是否联动调用 CodeHub archive/unarchive API（默认 false 仅做平台软归档与 Bench 同步）
-  exempt_repo_tags: ["tool", "verify", "validation", "demo", "sandbox", "工具仓", "验证仓"] # R1 四象限豁免打标与 R7 工具/验证仓建仓豁免共用的标准标签集
+  exempt_repo_tags: ["tool", "verify", "validation", "demo", "sandbox", "common", "infra", "工具仓", "验证仓", "构建", "公共", "接口", "文档"] # R1 四象限豁免打标与 R7 公共/工具/验证仓豁免绑定共用的标准标签集
   branch_cleanup_whitelist: ["master", "main", "develop", "release/*", "hotfix/*"]        # R3 跨仓批量清理强制保护白名单（含仓库 default_branch 与 is_protected=true）
   branch_cleanup_concurrency: 5                                        # R3 跨仓批量分支清理 Worker 并发上限（受 codehub 双层限流器调控）
   unmerged_candidate_days: 365                                         # R4 未认领且停滞超过该天数的未合并分支自动进入删除候选台账

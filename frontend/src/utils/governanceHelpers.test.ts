@@ -1,12 +1,16 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  STANDARD_EXEMPT_TAGS,
   buildTrendPolylinePoints,
   computeExemptionDaysLeft,
   formatDeltaPercent,
   formatDeltaScore,
   getQuadrantMeta,
+  hasExemptTag,
   isExemptionExpiringSoon,
+  parseTagList,
+  toggleTagInString,
 } from './governanceHelpers.ts';
 
 describe('governanceHelpers', () => {
@@ -61,5 +65,17 @@ describe('governanceHelpers', () => {
     assert.equal(isExemptionExpiringSoon('2026-12-25T00:00:00Z', 'approved', 7, now), false);
     assert.equal(isExemptionExpiringSoon('2026-12-08T00:00:00Z', 'approved', 7, now), false);
     assert.equal(isExemptionExpiringSoon('2026-12-13T12:00:00Z', 'revoked', 7, now), false);
+  });
+
+  it('STANDARD_EXEMPT_TAGS 与标签工具函数支持新增中文豁免标签与去重切换', () => {
+    for (const tag of ['common', 'infra', '构建', '公共', '接口', '文档']) {
+      assert.ok((STANDARD_EXEMPT_TAGS as readonly string[]).includes(tag), `missing tag: ${tag}`);
+    }
+    assert.deepEqual(parseTagList('core， 公共 , 文档'), ['core', '公共', '文档']);
+    assert.equal(toggleTagInString('core, tool', '公共'), 'core, tool, 公共');
+    assert.equal(toggleTagInString('core, Tool, 公共', 'tool'), 'core, 公共');
+    assert.equal(hasExemptTag('legacy, 公共'), true);
+    assert.equal(hasExemptTag('legacy, backend'), false);
+    assert.equal(hasExemptTag('custom-exempt', ['custom-exempt']), true);
   });
 });

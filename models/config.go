@@ -264,6 +264,24 @@ type ComplianceConfig struct {
 	ScheduleTime          string `yaml:"schedule_time"`
 }
 
+// DefaultExemptRepoTags 返回系统默认的公共/工具/验证仓标准豁免标签列表（每次返回新切片防止外部篡改）。
+func DefaultExemptRepoTags() []string {
+	return []string{
+		"tool", "verify", "validation", "demo", "sandbox", "common", "infra",
+		"工具仓", "验证仓", "构建", "公共", "接口", "文档",
+	}
+}
+
+// EffectiveExemptRepoTags 返回生效的标准豁免标签列表（nil receiver 安全）。
+func (c *Config) EffectiveExemptRepoTags() []string {
+	if c != nil && len(c.Governance.ExemptRepoTags) > 0 {
+		out := make([]string, len(c.Governance.ExemptRepoTags))
+		copy(out, c.Governance.ExemptRepoTags)
+		return out
+	}
+	return DefaultExemptRepoTags()
+}
+
 // GovernanceConfig 配置代码仓治理专项的灰度开关、豁免标签、分支清理白名单与生命周期阈值。
 type GovernanceConfig struct {
 	RemoteArchiveEnabled           bool     `yaml:"remote_archive_enabled"`
@@ -594,7 +612,7 @@ func applyDefaults() {
 		AppConfig.Compliance.ScheduleTime = "02:00"
 	}
 	if len(AppConfig.Governance.ExemptRepoTags) == 0 {
-		AppConfig.Governance.ExemptRepoTags = []string{"tool", "verify", "validation", "demo", "sandbox", "工具仓", "验证仓"}
+		AppConfig.Governance.ExemptRepoTags = DefaultExemptRepoTags()
 	}
 	if len(AppConfig.Governance.BranchCleanupWhitelist) == 0 {
 		AppConfig.Governance.BranchCleanupWhitelist = []string{"master", "main", "develop", "release/*", "hotfix/*"}

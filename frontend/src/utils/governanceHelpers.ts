@@ -32,7 +32,7 @@ export const QUADRANT_META: Record<QuadrantCode, QuadrantMeta> = {
     code: 'exempt',
     label: '豁免打标',
     tone: 'info',
-    description: '命中工具/验证仓豁免标签，免除架构绑定强约束',
+    description: '命中公共/工具/验证仓豁免标签，免除架构绑定强约束',
   },
   pending_refresh: {
     code: 'pending_refresh',
@@ -48,9 +48,53 @@ export const STANDARD_EXEMPT_TAGS = [
   'validation',
   'demo',
   'sandbox',
+  'common',
+  'infra',
   '工具仓',
   '验证仓',
+  '构建',
+  '公共',
+  '接口',
+  '文档',
 ] as const;
+
+/**
+ * 解析逗号分隔（兼容中英文逗号）的标签字符串并去除空白。
+ */
+export function parseTagList(raw: string): string[] {
+  if (!raw || !raw.trim()) return [];
+  return raw
+    .split(/[,，]/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+}
+
+/**
+ * 大小写不敏感切换单个标签，并返回规范化的英文逗号分隔字符串。
+ */
+export function toggleTagInString(raw: string, tag: string): string {
+  const target = tag.trim();
+  if (!target) return parseTagList(raw).join(', ');
+  const list = parseTagList(raw);
+  const exists = list.some((t) => t.toLowerCase() === target.toLowerCase());
+  const next = exists
+    ? list.filter((t) => t.toLowerCase() !== target.toLowerCase())
+    : [...list, target];
+  return next.join(', ');
+}
+
+/**
+ * 判断标签字符串是否包含至少一个标准豁免标签（大小写不敏感）。
+ */
+export function hasExemptTag(
+  raw: string,
+  exemptTags: readonly string[] = STANDARD_EXEMPT_TAGS,
+): boolean {
+  const list = parseTagList(raw);
+  if (list.length === 0 || exemptTags.length === 0) return false;
+  const allowedSet = new Set(exemptTags.map((t) => t.trim().toLowerCase()).filter(Boolean));
+  return list.some((t) => allowedSet.has(t.toLowerCase()));
+}
 
 export function getQuadrantMeta(quadrant: string | undefined | null): QuadrantMeta {
   if (quadrant && quadrant in QUADRANT_META) {

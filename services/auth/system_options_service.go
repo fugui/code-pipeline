@@ -43,20 +43,22 @@ type SubsystemOption struct {
 
 // SystemOptionsResult 汇总系统下拉全集字典
 type SystemOptionsResult struct {
-	Users       []UserOption            `json:"users"`
-	Departments []models.DeptOptionItem `json:"departments"`
-	Products    []ProductOption         `json:"products"`
-	Subsystems  []SubsystemOption       `json:"subsystems"`
+	Users          []UserOption            `json:"users"`
+	Departments    []models.DeptOptionItem `json:"departments"`
+	Products       []ProductOption         `json:"products"`
+	Subsystems     []SubsystemOption       `json:"subsystems"`
+	ExemptRepoTags []string                `json:"exempt_repo_tags"`
 }
 
 // SystemOptionsService 封装系统字典选项与用户分页查询服务
 type SystemOptionsService struct {
 	userRepo repositories.UserDeptRepository
+	cfg      *models.Config
 }
 
 // NewSystemOptionsService 构造系统选项领域服务
-func NewSystemOptionsService(userRepo repositories.UserDeptRepository) *SystemOptionsService {
-	return &SystemOptionsService{userRepo: userRepo}
+func NewSystemOptionsService(userRepo repositories.UserDeptRepository, cfg *models.Config) *SystemOptionsService {
+	return &SystemOptionsService{userRepo: userRepo, cfg: cfg}
 }
 
 // GetSystemOptions 查询全量用户、部门、产品与子系统下拉字典
@@ -177,10 +179,11 @@ func (s *SystemOptionsService) GetSystemOptions(ctx context.Context) (*SystemOpt
 	}
 
 	return &SystemOptionsResult{
-		Users:       userList,
-		Departments: deptList,
-		Products:    prodList,
-		Subsystems:  subList,
+		Users:          userList,
+		Departments:    deptList,
+		Products:       prodList,
+		Subsystems:     subList,
+		ExemptRepoTags: s.cfg.EffectiveExemptRepoTags(),
 	}, nil
 }
 

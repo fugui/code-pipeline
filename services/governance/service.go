@@ -108,10 +108,10 @@ func (s *Service) Wait() {
 }
 
 func (s *Service) effectiveExemptTags() []string {
-	if s != nil && s.cfg != nil && len(s.cfg.Governance.ExemptRepoTags) > 0 {
-		return s.cfg.Governance.ExemptRepoTags
+	if s != nil {
+		return s.cfg.EffectiveExemptRepoTags()
 	}
-	return []string{"tool", "verify", "validation", "demo", "sandbox", "工具仓", "验证仓"}
+	return models.DefaultExemptRepoTags()
 }
 
 func (s *Service) effectiveCleanupWhitelist() []string {

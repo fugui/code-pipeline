@@ -11,6 +11,7 @@ import {
   type ManagedRepoLinkageItem,
 } from '../../../utils/managedRepoLinkage'
 import { matchesComplianceFilter } from '../../../utils/complianceHelpers'
+import { STANDARD_EXEMPT_TAGS } from '../../../utils/governanceHelpers'
 import {
   getComplianceDefaultRules,
   getErrorMessage,
@@ -61,6 +62,7 @@ export function useManagedReposData({
   const [systemDepartments, setSystemDepartments] = useState<Department[]>([])
   const [systemProducts, setSystemProducts] = useState<SystemProductOption[]>([])
   const [systemSubsystems, setSystemSubsystems] = useState<SystemSubsystemOption[]>([])
+  const [exemptRepoTags, setExemptRepoTags] = useState<string[]>([...STANDARD_EXEMPT_TAGS])
 
   const [repoSearchQuery, setRepoSearchQuery] = useState('')
   const [filterProductID, setFilterProductID] = useState<string>('')
@@ -125,6 +127,13 @@ export function useManagedReposData({
               parent_id: s.parent_id,
               product_name: s.product_name,
             })),
+          )
+        }
+        if (Array.isArray(data.exempt_repo_tags) && data.exempt_repo_tags.length > 0) {
+          setExemptRepoTags(
+            data.exempt_repo_tags
+              .map(t => (typeof t === 'string' ? t.trim() : ''))
+              .filter(Boolean),
           )
         }
       })
@@ -498,6 +507,7 @@ export function useManagedReposData({
     systemDepartments,
     systemProducts,
     systemSubsystems,
+    exemptRepoTags,
     currentUser,
     repoSearchQuery,
     setRepoSearchQuery,

@@ -240,7 +240,7 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
     if (app.arch_bind_mode === 'exempt') {
       return (
         <span className="badge code-approvals-pill code-approvals-pill--lang">
-          <ShieldCheck size={11} /> 工具/验证仓豁免绑定
+          <ShieldCheck size={11} /> 公共/工具仓豁免绑定
         </span>
       )
     }
@@ -601,7 +601,9 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
                       <span className="code-approvals-kv-label">4. 同步纳管策略:</span>
                       {selectedApproval.arch_bind_mode === 'exempt' ? (
                         <span className="code-badge code-badge--warning">
-                          工具/验证仓豁免模式（不同步 CodeBench 架构树）
+                          {selectedApproval.sync_to_bench
+                            ? '豁免架构绑定 · 同步纳管至 CodeBench'
+                            : '豁免架构绑定 · 不同步 CodeBench'}
                         </span>
                       ) : (
                         <span className="code-badge code-badge--success">
@@ -665,9 +667,17 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
                     </div>
                     <div className="code-approvals-kv">
                       <span className="code-approvals-kv-label">4. 同步纳管策略:</span>
-                      <span className="code-badge code-badge--success">
-                        审批通过后自动纳管至 CodeBench 并绑定架构元素
-                      </span>
+                      {selectedApproval.arch_bind_mode === 'exempt' ? (
+                        <span className="code-badge code-badge--warning">
+                          {selectedApproval.sync_to_bench
+                            ? '豁免架构绑定 · 同步纳管至 CodeBench'
+                            : '豁免架构绑定 · 不同步 CodeBench'}
+                        </span>
+                      ) : (
+                        <span className="code-badge code-badge--success">
+                          审批通过后自动纳管至 CodeBench 并绑定架构元素
+                        </span>
+                      )}
                     </div>
                   </>
                 ) : (
@@ -749,13 +759,17 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
             {(selectedApproval.type === 'repo_create' || selectedApproval.type === 'arch_bind') && (
               <div className="code-approvals-panel">
                 <div className="code-approvals-panel-heading code-approvals-panel-heading--tight">
-                  {selectedApproval.arch_bind_mode === 'exempt' ? '工具/验证仓豁免绑定说明' : '架构元素绑定信息'}
+                  {selectedApproval.arch_bind_mode === 'exempt' ? '公共/工具/验证仓豁免绑定说明' : '架构元素绑定信息'}
                 </div>
                 {selectedApproval.arch_bind_mode === 'exempt' ? (
                   <div className="code-approvals-reason-box">
                     <strong>豁免理由：</strong>{selectedApproval.exempt_reason || '（未填写）'}
                     <div className="code-approvals-subtext code-approvals-subtext--mt">
-                      仓库标签：{selectedApproval.tags || '-'}（审核通过后将创建被管仓并免除 CodeBench 架构绑定）
+                      仓库标签：{selectedApproval.tags || '-'}（
+                      {selectedApproval.sync_to_bench
+                        ? '审核通过后免除架构绑定，并同步纳管至 CodeBench 共享台账'
+                        : '审核通过后免除架构绑定，不同步至 CodeBench'}
+                      ）
                     </div>
                   </div>
                 ) : selectedApproval.arch_bind_mode === 'existing' &&
@@ -823,9 +837,15 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
                         <span className="badge badge-success code-approvals-badge--inline">
                           <CheckCircle2 size={12} />{' '}
                           {selectedApproval.type === 'arch_bind'
-                            ? '已完成架构绑定与 CodeBench 自动纳管'
+                            ? selectedApproval.arch_bind_mode === 'exempt'
+                              ? selectedApproval.sync_to_bench
+                                ? '已完成豁免打标与 CodeBench 自动纳管'
+                                : '已完成豁免打标（未纳管 CodeBench）'
+                              : '已完成架构绑定与 CodeBench 自动纳管'
                             : selectedApproval.arch_bind_mode === 'exempt'
-                              ? '已完成远端建仓（豁免架构绑定）'
+                              ? selectedApproval.sync_to_bench
+                                ? '已完成远端建仓与 CodeBench 自动纳管（豁免架构绑定）'
+                                : '已完成远端建仓（豁免架构绑定，未纳管 CodeBench）'
                               : '已完成远端建仓与架构绑定'}
                         </span>
                       )}

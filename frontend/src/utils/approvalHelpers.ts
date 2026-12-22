@@ -3,7 +3,7 @@ import type {
   ArchTreeNodeOption,
   ManagedRepoApproval,
 } from '../types.ts';
-import { STANDARD_EXEMPT_TAGS } from './governanceHelpers.ts';
+import { STANDARD_EXEMPT_TAGS, hasExemptTag } from './governanceHelpers.ts';
 
 export interface RepoCreateArchFormInput {
   managed_group_id: number;
@@ -17,13 +17,18 @@ export interface RepoCreateArchFormInput {
   description: string;
   arch_bind_mode?: 'existing' | 'exempt';
   exempt_reason?: string;
+  sync_to_bench?: boolean;
   arch_bindings: ApprovalArchBindingItem[];
 }
 
 export interface ArchBindFormInput {
   repo_id: number;
+  arch_bind_mode?: 'existing' | 'exempt';
   arch_bindings: ApprovalArchBindingItem[];
   existing_bound_ids?: number[];
+  tags?: string;
+  exempt_reason?: string;
+  sync_to_bench?: boolean;
   owner_id?: number | '';
   department_id?: number | '';
   reason?: string;
@@ -48,6 +53,7 @@ export interface RepoCreateDraft {
   description: string;
   arch_bind_mode?: 'existing' | 'exempt';
   exempt_reason?: string;
+  sync_to_bench?: boolean;
   arch_bindings: ApprovalArchBindingItem[];
 }
 
@@ -378,6 +384,7 @@ export function resolveSubsystemForSelection(
 export function buildRepoCreateApprovalPayload(
   input: RepoCreateArchFormInput,
   archTree: ArchTreeNodeOption[],
+  exemptTags: readonly string[] = STANDARD_EXEMPT_TAGS,
 ): { payload?: Record<string, unknown>; error?: string } {
   const repoName = input.repo_name.trim();
   if (!repoName) {
@@ -393,17 +400,11 @@ export function buildRepoCreateApprovalPayload(
   if (input.arch_bind_mode === 'exempt') {
     const exemptReason = (input.exempt_reason || '').trim();
     if (!exemptReason) {
-      return { error: '工具/验证仓豁免建仓必须填写豁免理由' };
+      return { error: '公共/工具/验证仓豁免建仓必须填写豁免理由' };
     }
-    const tagList = input.tags
-      .split(',')
-      .map((t) => t.trim().toLowerCase())
-      .filter(Boolean);
-    const allowedSet = new Set(STANDARD_EXEMPT_TAGS.map((t) => t.toLowerCase()));
-    const hasExemptTag = tagList.some((t) => allowedSet.has(t));
-    if (!hasExemptTag) {
+    if (!hasExemptTag(input.tags, exemptTags)) {
       return {
-        error: `工具/验证仓豁免建仓必须包含至少一个标准豁免标签（${STANDARD_EXEMPT_TAGS.join(', ')}）`,
+        error: `公共/工具/验证仓豁免建仓必须包含至少一个标准豁免标签（${exemptTags.join(', ')}）`,
       };
     }
 
@@ -420,7 +421,7 @@ export function buildRepoCreateApprovalPayload(
         description: input.description.trim(),
         default_branch: input.default_branch || 'master',
         target_branch: input.default_branch || 'master',
-        sync_to_bench: false,
+        sync_to_bench: input.sync_to_bench ?? true,
         arch_bind_mode: 'exempt',
         arch_bindings: [],
         exempt_reason: exemptReason,
@@ -491,15 +492,55 @@ export function buildRepoCreateApprovalPayload(
 export function buildArchBindApprovalPayload(
   input: ArchBindFormInput,
   archTree: ArchTreeNodeOption[],
+  exemptTags: readonly string[] = STANDARD_EXEMPT_TAGS,
 ): { payload?: Record<string, unknown>; error?: string } {
   if (!input.repo_id || input.repo_id <= 0) {
     return { error: '缺少目标代码仓 ID' };
   }
+
+  const existingBoundIds = Array.from(new Set(input.existing_bound_ids ?? []));
+  if (input.arch_bind_mode === 'exempt') {
+    if (existingBoundIds.length > 0) {
+      return { error: '该代码仓已绑定架构元素，无需申请豁免绑定' };
+    }
+    const exemptReason = (input.exempt_reason || '').trim();
+    if (!exemptReason) {
+      return { error: '公共/工具/验证仓豁免绑定必须填写豁免理由' };
+    }
+    if (!hasExemptTag(input.tags || '', exemptTags)) {
+      return {
+        error: `公共/工具/验证仓豁免绑定必须包含至少一个标准豁免标签（${exemptTags.join(', ')}）`,
+      };
+    }
+
+    const payload: Record<string, unknown> = {
+      type: 'arch_bind',
+      repo_id: input.repo_id,
+      arch_bind_mode: 'exempt',
+      arch_bindings: [],
+      tags: (input.tags || '').trim(),
+      exempt_reason: exemptReason,
+      sync_to_bench: input.sync_to_bench ?? true,
+      reason: (input.reason || '').trim() || exemptReason,
+    };
+
+    if (input.owner_id !== undefined && input.owner_id !== '' && Number(input.owner_id) > 0) {
+      payload.owner_id = Number(input.owner_id);
+    }
+    if (
+      input.department_id !== undefined &&
+      input.department_id !== '' &&
+      Number(input.department_id) > 0
+    ) {
+      payload.department_id = Number(input.department_id);
+    }
+    return { payload };
+  }
+
   if (!input.arch_bindings || input.arch_bindings.length === 0) {
     return { error: '请至少选择一个未绑定的架构功能组或功能模块' };
   }
 
-  const existingBoundIds = Array.from(new Set(input.existing_bound_ids ?? []));
   const newIds = input.arch_bindings.map((b) => b.element_id);
   const totalCount = existingBoundIds.length + newIds.length;
   if (totalCount > MAX_ARCH_BINDINGS_PER_REPO) {
@@ -598,6 +639,7 @@ export function extractRepoCreateDraftFromApproval(
     description: approval.description || approval.reason || '',
     arch_bind_mode: approval.arch_bind_mode === 'exempt' ? 'exempt' : 'existing',
     exempt_reason: approval.exempt_reason || '',
+    sync_to_bench: approval.sync_to_bench,
     arch_bindings: archBindings,
   };
 }

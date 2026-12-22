@@ -61,6 +61,7 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
     systemUsers: data.systemUsers,
     systemProducts: data.systemProducts,
     systemSubsystems: data.systemSubsystems,
+    exemptRepoTags: data.exemptRepoTags,
     fetchGroups: data.fetchGroups,
     fetchRepos: data.fetchRepos,
     fetchLinkageSummary: data.fetchLinkageSummary,
@@ -381,9 +382,14 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         rollingBackLogId={actions.rollingBackLogId}
         busyActionRepoId={actions.busyActionRepoId}
         archTree={data.archTree}
+        exemptRepoTags={data.exemptRepoTags}
         systemUsers={data.systemUsers}
         systemDepartments={data.systemDepartments}
+        bindArchMode={actions.bindArchMode}
         bindArchBindings={actions.bindArchBindings}
+        bindExemptTags={actions.bindExemptTags}
+        bindExemptReason={actions.bindExemptReason}
+        bindExemptSyncToBench={actions.bindExemptSyncToBench}
         bindOwnerId={actions.bindOwnerId}
         bindDepartmentId={actions.bindDepartmentId}
         bindReason={actions.bindReason}
@@ -415,7 +421,11 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         onRetrySync={actions.handleRetrySync}
         onOffboardRepo={(repoId) => actions.handleOffboardRepos([repoId])}
         onRefreshArchTree={data.fetchArchTree}
+        onBindArchModeChange={actions.setBindArchMode}
         onBindArchBindingsChange={actions.setBindArchBindings}
+        onBindExemptTagsChange={actions.setBindExemptTags}
+        onBindExemptReasonChange={actions.setBindExemptReason}
+        onBindExemptSyncToBenchChange={actions.setBindExemptSyncToBench}
         onBindOwnerIdChange={actions.setBindOwnerId}
         onBindDepartmentIdChange={actions.setBindDepartmentId}
         onBindReasonChange={actions.setBindReason}
@@ -438,6 +448,7 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         systemUsers={data.systemUsers}
         systemDepartments={data.systemDepartments}
         archTree={data.archTree}
+        exemptRepoTags={data.exemptRepoTags}
         currentUser={data.currentUser}
         newRepoName={actions.newRepoName}
         newRepoGroup={actions.newRepoGroup}
@@ -452,6 +463,7 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         newRepoDefaultBranch={actions.newRepoDefaultBranch}
         archBindMode={actions.newRepoArchBindMode}
         exemptReason={actions.newRepoExemptReason}
+        exemptSyncToBench={actions.newRepoExemptSyncToBench}
         archBindings={actions.newRepoArchBindings}
         isSubmitting={actions.isSubmittingCreateRepo}
         onClose={actions.resetRepoForm}
@@ -471,6 +483,7 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         onRepoDefaultBranchChange={actions.setNewRepoDefaultBranch}
         onArchBindModeChange={actions.setNewRepoArchBindMode}
         onExemptReasonChange={actions.setNewRepoExemptReason}
+        onExemptSyncToBenchChange={actions.setNewRepoExemptSyncToBench}
         onArchBindingsChange={actions.setNewRepoArchBindings}
         onRefreshArchTree={data.fetchArchTree}
       />
@@ -591,6 +604,7 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         systemDepartments={data.systemDepartments}
         systemProducts={data.systemProducts}
         systemSubsystems={data.systemSubsystems}
+        exemptRepoTags={data.exemptRepoTags}
         onClose={() => actions.setEditingRepo(null)}
         onEditProductIDChange={actions.setEditProductID}
         onEditFormChange={actions.setEditForm}

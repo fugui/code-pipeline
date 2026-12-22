@@ -6,6 +6,7 @@ import {
   buildRepoCreateApprovalPayload,
   type RepoCreateDraft,
 } from '../../../utils/approvalHelpers'
+import { STANDARD_EXEMPT_TAGS } from '../../../utils/governanceHelpers'
 import type {
   ApplyRemediationRequest,
   ApprovalArchBindingItem,
@@ -80,6 +81,7 @@ export interface UseManagedRepoActionsParams {
   systemUsers: SystemUserOption[]
   systemProducts: SystemProductOption[]
   systemSubsystems: SystemSubsystemOption[]
+  exemptRepoTags?: string[]
   fetchGroups: () => void
   fetchRepos: (groupId?: number, includeArchivedOverride?: boolean) => void
   fetchLinkageSummary: () => void
@@ -132,6 +134,7 @@ export function useManagedRepoActions({
   systemUsers,
   systemProducts,
   systemSubsystems,
+  exemptRepoTags = [...STANDARD_EXEMPT_TAGS],
   fetchGroups,
   fetchRepos,
   fetchLinkageSummary,
@@ -186,8 +189,12 @@ export function useManagedRepoActions({
   const [batchEditForm, setBatchEditForm] = useState<BatchEditManagedRepoForm>(INITIAL_BATCH_EDIT_FORM)
   const [isSavingBatchEdit, setIsSavingBatchEdit] = useState(false)
 
-  // 存量仓架构绑定申请表单状态
+  // 存量仓架构绑定 / 豁免申请表单状态
+  const [bindArchMode, setBindArchMode] = useState<'existing' | 'exempt'>('existing')
   const [bindArchBindings, setBindArchBindings] = useState<ApprovalArchBindingItem[]>([])
+  const [bindExemptTags, setBindExemptTags] = useState('')
+  const [bindExemptReason, setBindExemptReason] = useState('')
+  const [bindExemptSyncToBench, setBindExemptSyncToBench] = useState(true)
   const [bindOwnerId, setBindOwnerId] = useState<number | ''>('')
   const [bindDepartmentId, setBindDepartmentId] = useState<number | ''>('')
   const [bindReason, setBindReason] = useState('')
@@ -232,6 +239,7 @@ export function useManagedRepoActions({
   const [newRepoDefaultBranch, setNewRepoDefaultBranch] = useState('master')
   const [newRepoArchBindMode, setNewRepoArchBindMode] = useState<'existing' | 'exempt'>('existing')
   const [newRepoExemptReason, setNewRepoExemptReason] = useState('')
+  const [newRepoExemptSyncToBench, setNewRepoExemptSyncToBench] = useState(true)
   const [newRepoArchBindings, setNewRepoArchBindings] = useState<ApprovalArchBindingItem[]>([])
   const [isSubmittingCreateRepo, setIsSubmittingCreateRepo] = useState(false)
 
@@ -372,7 +380,11 @@ export function useManagedRepoActions({
   const handleOpenControlDrawer = useCallback(
     (repo: ManagedRepository, targetTab: ManagedDrawerTab = 'branches') => {
       setActiveRepo(repo)
+      setBindArchMode('existing')
       setBindArchBindings([])
+      setBindExemptTags('')
+      setBindExemptReason('')
+      setBindExemptSyncToBench(true)
       setBindOwnerId('')
       setBindDepartmentId('')
       setBindReason('')
@@ -574,7 +586,11 @@ export function useManagedRepoActions({
 
   const handleCloseControlDrawer = useCallback(() => {
     setActiveRepo(null)
+    setBindArchMode('existing')
     setBindArchBindings([])
+    setBindExemptTags('')
+    setBindExemptReason('')
+    setBindExemptSyncToBench(true)
     setBindOwnerId('')
     setBindDepartmentId('')
     setBindReason('')
@@ -946,13 +962,18 @@ export function useManagedRepoActions({
       const built = buildArchBindApprovalPayload(
         {
           repo_id: activeRepo.id,
+          arch_bind_mode: bindArchMode,
           arch_bindings: bindArchBindings,
           existing_bound_ids: existingBoundIds,
+          tags: bindExemptTags,
+          exempt_reason: bindExemptReason,
+          sync_to_bench: bindExemptSyncToBench,
           owner_id: !activeRepo.owner_id ? bindOwnerId : undefined,
           department_id: !activeRepo.department_id ? bindDepartmentId : undefined,
           reason: bindReason,
         },
         archTree,
+        exemptRepoTags,
       )
       if (built.error || !built.payload) {
         showToast('error', built.error || '表单校验失败')
@@ -962,11 +983,18 @@ export function useManagedRepoActions({
       setIsSubmittingArchBind(true)
       try {
         await createManagedApproval(built.payload, { apiBase, token })
-        showToast(
-          'success',
-          `已提交「${activeRepo.name}」架构绑定申请，审核通过后将自动纳管至 CodeBench`,
-        )
+        const successMsg =
+          bindArchMode === 'exempt'
+            ? bindExemptSyncToBench || activeRepo.sync_to_bench
+              ? `已提交「${activeRepo.name}」豁免绑定申请，审核通过后将写入豁免标签并同步纳管至 CodeBench`
+              : `已提交「${activeRepo.name}」豁免绑定申请，审核通过后将写入豁免标签`
+            : `已提交「${activeRepo.name}」架构绑定申请，审核通过后将自动纳管至 CodeBench`
+        showToast('success', successMsg)
+        setBindArchMode('existing')
         setBindArchBindings([])
+        setBindExemptTags('')
+        setBindExemptReason('')
+        setBindExemptSyncToBench(true)
         setBindOwnerId('')
         setBindDepartmentId('')
         setBindReason('')
@@ -982,11 +1010,16 @@ export function useManagedRepoActions({
     [
       activeRepo,
       linkageMap,
+      bindArchMode,
       bindArchBindings,
+      bindExemptTags,
+      bindExemptReason,
+      bindExemptSyncToBench,
       bindOwnerId,
       bindDepartmentId,
       bindReason,
       archTree,
+      exemptRepoTags,
       apiBase,
       token,
       showToast,
@@ -1102,6 +1135,7 @@ export function useManagedRepoActions({
     setNewRepoDefaultBranch('master')
     setNewRepoArchBindMode('existing')
     setNewRepoExemptReason('')
+    setNewRepoExemptSyncToBench(true)
     setNewRepoArchBindings([])
   }, [systemProducts])
 
@@ -1125,11 +1159,13 @@ export function useManagedRepoActions({
         setNewRepoDescription(draft.description)
         setNewRepoArchBindMode(draft.arch_bind_mode === 'exempt' ? 'exempt' : 'existing')
         setNewRepoExemptReason(draft.exempt_reason || '')
+        setNewRepoExemptSyncToBench(draft.sync_to_bench ?? true)
         setNewRepoArchBindings(draft.arch_bindings)
       } else {
         setNewRepoGroup(selectedGroup?.id || groups[0]?.id || 0)
         setNewRepoArchBindMode('existing')
         setNewRepoExemptReason('')
+        setNewRepoExemptSyncToBench(true)
       }
       fetchArchTree()
       setShowRepoModal(true)
@@ -1153,9 +1189,11 @@ export function useManagedRepoActions({
           description: newRepoDescription,
           arch_bind_mode: newRepoArchBindMode,
           exempt_reason: newRepoExemptReason,
+          sync_to_bench: newRepoArchBindMode === 'exempt' ? newRepoExemptSyncToBench : true,
           arch_bindings: newRepoArchBindings,
         },
         archTree,
+        exemptRepoTags,
       )
       if (built.error || !built.payload) {
         showToast('error', built.error || '表单校验失败')
@@ -1184,8 +1222,10 @@ export function useManagedRepoActions({
       newRepoDefaultBranch,
       newRepoArchBindMode,
       newRepoExemptReason,
+      newRepoExemptSyncToBench,
       newRepoArchBindings,
       archTree,
+      exemptRepoTags,
       apiBase,
       token,
       showToast,
@@ -1325,8 +1365,16 @@ export function useManagedRepoActions({
     batchEditForm,
     setBatchEditForm,
     isSavingBatchEdit,
+    bindArchMode,
+    setBindArchMode,
     bindArchBindings,
     setBindArchBindings,
+    bindExemptTags,
+    setBindExemptTags,
+    bindExemptReason,
+    setBindExemptReason,
+    bindExemptSyncToBench,
+    setBindExemptSyncToBench,
     bindOwnerId,
     setBindOwnerId,
     bindDepartmentId,
@@ -1387,6 +1435,8 @@ export function useManagedRepoActions({
     setNewRepoArchBindMode,
     newRepoExemptReason,
     setNewRepoExemptReason,
+    newRepoExemptSyncToBench,
+    setNewRepoExemptSyncToBench,
     newRepoArchBindings,
     setNewRepoArchBindings,
     isSubmittingCreateRepo,

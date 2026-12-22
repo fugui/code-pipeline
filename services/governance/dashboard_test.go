@@ -31,6 +31,12 @@ func TestDashboard_LeaderboardTrendsProgressAndWeeklyReportSSOT(t *testing.T) {
 		SSHURL:      "git@git.example.com:org/grp/svc-one.git",
 		BranchCount: 10, StaleUnmergedCount: 1, StaleMergedCount: 1, LastCommitTime: &now, IsActive: true,
 	})
+	// 仓3（归属 deptA，命中“公共, 文档”豁免标签，未绑架构，不应拉低 deptA 的架构绑定率）
+	db.Create(&models.ManagedRepository{
+		ID: 703, ManagedGroupID: 1, Name: "common-docs", DepartmentID: &deptAID,
+		Tags:        "公共, 文档",
+		BranchCount: 2, LastCommitTime: &now, IsActive: true,
+	})
 	br1 := models.Repository{ID: 3001, Name: "svc-one", ProjectID: "701", URL: "git@git.example.com:org/grp/svc-one.git"}
 	db.Create(&br1)
 	br1ID := br1.ID
@@ -74,8 +80,11 @@ func TestDashboard_LeaderboardTrendsProgressAndWeeklyReportSSOT(t *testing.T) {
 	}
 
 	first := lb.Items[0]
-	if first.ScopeID != deptA.ID || first.ArchBindRatePct != 100 || first.StaleBranchRatePct != 20 || first.ComplianceAvgScore != 92 || first.GradeABRatePct != 100 {
+	if first.ScopeID != deptA.ID || first.TotalRepos != 2 || first.ExemptRepos != 1 || first.ArchBindRatePct != 100 || first.ComplianceAvgScore != 92 || first.GradeABRatePct != 100 {
 		t.Fatalf("unexpected deptA metrics: %+v", first)
+	}
+	if first.StaleBranches != 2 || first.TotalBranches != 12 || first.StaleBranchRatePct != 16.67 {
+		t.Fatalf("unexpected deptA stale branch metrics: %+v", first)
 	}
 	if first.ArchBindRateDelta == nil || *first.ArchBindRateDelta != 50 || first.ComplianceScoreDelta == nil || *first.ComplianceScoreDelta != 12 {
 		t.Fatalf("unexpected deptA deltas: %+v", first)
@@ -86,8 +95,12 @@ func TestDashboard_LeaderboardTrendsProgressAndWeeklyReportSSOT(t *testing.T) {
 		t.Fatalf("unexpected unassigned bucket (should have nil delta): %+v", second)
 	}
 
+	// 验证趋势曲线同样从分母中扣除豁免仓（1 / (2 - 1) = 100%）
+	db.Model(&models.GovernanceDailySnapshot{}).
+		Where("scope_type = ? AND scope_id = ?", models.GovernanceScopeGlobal, 0).
+		Update("exempt_repos", 1)
 	trends, err := svc.GetGovernanceTrends(ctx, models.GovernanceScopeGlobal, 0, 30)
-	if err != nil || len(trends.Points) != 1 || trends.Points[0].ComplianceAvgScore != 76.0 {
+	if err != nil || len(trends.Points) != 1 || trends.Points[0].ComplianceAvgScore != 76.0 || trends.Points[0].ArchBindRatePct != 100 {
 		t.Fatalf("unexpected trends: %+v err=%v", trends, err)
 	}
 
@@ -95,7 +108,7 @@ func TestDashboard_LeaderboardTrendsProgressAndWeeklyReportSSOT(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetGovernanceProgress failed: %v", err)
 	}
-	if prog.TotalActiveRepos != 2 || prog.BindRequiredRepos != 1 || prog.TotalStaleUnmerged != 3 || prog.TotalStaleMerged != 1 {
+	if prog.TotalActiveRepos != 3 || prog.ExemptRepos != 1 || prog.BindRequiredRepos != 1 || prog.TotalStaleUnmerged != 3 || prog.TotalStaleMerged != 1 {
 		t.Fatalf("unexpected progress: %+v", prog)
 	}
 
@@ -103,7 +116,7 @@ func TestDashboard_LeaderboardTrendsProgressAndWeeklyReportSSOT(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildWeeklyReport failed: %v", err)
 	}
-	if !strings.Contains(rep.Markdown, "基础平台部") || !strings.Contains(rep.Markdown, "未归属部门") {
+	if !strings.Contains(rep.Markdown, "基础平台部") || !strings.Contains(rep.Markdown, "未归属部门") || !strings.Contains(rep.Markdown, "豁免仓数") {
 		t.Fatalf("unexpected weekly markdown:\n%s", rep.Markdown)
 	}
 
@@ -111,7 +124,7 @@ func TestDashboard_LeaderboardTrendsProgressAndWeeklyReportSSOT(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExportWeeklyReportCSV failed: %v", err)
 	}
-	if !strings.Contains(string(csvBytes), "基础平台部") || !strings.Contains(string(csvBytes), "+50.00") {
+	if !strings.Contains(string(csvBytes), "基础平台部") || !strings.Contains(string(csvBytes), "+50.00") || !strings.Contains(string(csvBytes), "豁免仓数") {
 		t.Fatalf("unexpected weekly CSV:\n%s", string(csvBytes))
 	}
 }

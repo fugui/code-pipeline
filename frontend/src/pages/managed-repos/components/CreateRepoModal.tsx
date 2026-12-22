@@ -25,7 +25,7 @@ import {
   type ManagedGroup,
   type SystemUserOption,
 } from '../types'
-import { STANDARD_EXEMPT_TAGS } from '../../../utils/governanceHelpers'
+import { parseTagList, toggleTagInString } from '../../../utils/governanceHelpers'
 import { ArchBindingPanel } from './ArchBindingPanel'
 
 export interface CreateRepoModalProps {
@@ -34,6 +34,7 @@ export interface CreateRepoModalProps {
   systemUsers: SystemUserOption[]
   systemDepartments: Department[]
   archTree: ArchTreeNodeOption[]
+  exemptRepoTags: string[]
   currentUser: CurrentUserInfo | null
   newRepoName: string
   newRepoGroup: number
@@ -48,6 +49,7 @@ export interface CreateRepoModalProps {
   newRepoDefaultBranch: string
   archBindMode: 'existing' | 'exempt'
   exemptReason: string
+  exemptSyncToBench: boolean
   archBindings: ApprovalArchBindingItem[]
   isSubmitting: boolean
   onClose: () => void
@@ -67,6 +69,7 @@ export interface CreateRepoModalProps {
   onRepoDefaultBranchChange: (val: string) => void
   onArchBindModeChange: (val: 'existing' | 'exempt') => void
   onExemptReasonChange: (val: string) => void
+  onExemptSyncToBenchChange: (val: boolean) => void
   onArchBindingsChange: React.Dispatch<React.SetStateAction<ApprovalArchBindingItem[]>>
   onRefreshArchTree: () => void
 }
@@ -77,6 +80,7 @@ export const CreateRepoModal: React.FC<CreateRepoModalProps> = ({
   systemUsers,
   systemDepartments,
   archTree,
+  exemptRepoTags,
   currentUser,
   newRepoName,
   newRepoGroup,
@@ -91,6 +95,7 @@ export const CreateRepoModal: React.FC<CreateRepoModalProps> = ({
   newRepoDefaultBranch,
   archBindMode,
   exemptReason,
+  exemptSyncToBench,
   archBindings,
   isSubmitting,
   onClose,
@@ -110,20 +115,14 @@ export const CreateRepoModal: React.FC<CreateRepoModalProps> = ({
   onRepoDefaultBranchChange,
   onArchBindModeChange,
   onExemptReasonChange,
+  onExemptSyncToBenchChange,
   onArchBindingsChange,
   onRefreshArchTree,
 }) => {
-  const currentTagsList = newRepoTags
-    .split(',')
-    .map(t => t.trim())
-    .filter(Boolean)
+  const currentTagsList = parseTagList(newRepoTags)
 
   const toggleExemptTag = (tag: string) => {
-    const exists = currentTagsList.some(t => t.toLowerCase() === tag.toLowerCase())
-    const next = exists
-      ? currentTagsList.filter(t => t.toLowerCase() !== tag.toLowerCase())
-      : [...currentTagsList, tag]
-    onRepoTagsChange(next.join(', '))
+    onRepoTagsChange(toggleTagInString(newRepoTags, tag))
   }
   const ownerPickerRef = useRef<HTMLDivElement>(null)
   useOutsideClick(ownerPickerRef, () => onShowOwnerDropdownChange(false))
@@ -402,8 +401,8 @@ export const CreateRepoModal: React.FC<CreateRepoModalProps> = ({
                     checked={archBindMode === 'exempt'}
                     onChange={() => onArchBindModeChange('exempt')}
                   />
-                  <span className="code-mrepo-radio-main">工具 / 验证仓豁免绑定</span>
-                  <span className="code-mrepo-radio-sub">(免同步 CodeBench)</span>
+                  <span className="code-mrepo-radio-main">公共 / 工具 / 验证仓豁免绑定</span>
+                  <span className="code-mrepo-radio-sub">(免绑架构元素)</span>
                 </label>
               </div>
             </div>
@@ -415,7 +414,7 @@ export const CreateRepoModal: React.FC<CreateRepoModalProps> = ({
                     选择标准豁免标签（至少选 1 项，同步写入 TAG） <span className="code-mrepo-required">*</span>
                   </label>
                   <div className="code-mrepo-machine-box">
-                    {STANDARD_EXEMPT_TAGS.map(tag => {
+                    {exemptRepoTags.map(tag => {
                       const active = currentTagsList.some(t => t.toLowerCase() === tag.toLowerCase())
                       return (
                         <button
@@ -432,17 +431,33 @@ export const CreateRepoModal: React.FC<CreateRepoModalProps> = ({
                 </div>
                 <div className="code-mrepo-field-group">
                   <label className="code-mrepo-label">
-                    工具/验证仓豁免理由 <span className="code-mrepo-required">*</span>
+                    公共 / 工具 / 验证仓豁免理由 <span className="code-mrepo-required">*</span>
                   </label>
                   <textarea
                     rows={2}
                     required
-                    placeholder="请说明仓库用途（例如：内部压测工具/架构验证 PoC 仓，不承载生产交付模块）"
+                    placeholder="请说明仓库用途（例如：跨子系统公共库 / 构建脚本 / 接口定义 / 文档仓，不强绑具体 FG/FM）"
                     value={exemptReason}
                     onChange={e => onExemptReasonChange(e.target.value)}
                     className="code-mrepo-textarea"
                   />
                 </div>
+                <label className="code-mrepo-drawer-card code-mrepo-sync-card">
+                  <input
+                    type="checkbox"
+                    checked={exemptSyncToBench}
+                    onChange={(e) => onExemptSyncToBenchChange(e.target.checked)}
+                    className="code-mrepo-checkbox-auto"
+                  />
+                  <div className="code-mrepo-sync-card-text">
+                    <span className="code-mrepo-sync-card-title">
+                      同时同步纳管至 CodeBench 共享台账（推荐）
+                    </span>
+                    <span className="code-mrepo-sync-card-desc">
+                      无需绑定架构元素，纳管后可用于 CodeShield 安全扫描与台账检索
+                    </span>
+                  </div>
+                </label>
               </div>
             ) : (
               /* 架构元素强制绑定面板（树状选择父级 + 直接下级单表行内编辑 Path） */

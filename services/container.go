@@ -206,7 +206,7 @@ func NewContainer(db *gorm.DB, cfg *models.Config, opts *ContainerOptions) *Cont
 		MergeGateEngine: mergeGateEngine,
 
 		Auth:                  authsvc.NewAuthService(store.Users, cfg),
-		SystemOptions:         authsvc.NewSystemOptionsService(store.Users),
+		SystemOptions:         authsvc.NewSystemOptionsService(store.Users, cfg),
 		Languages:             langService,
 		MR:                    pipelinesvc.NewMRService(store.MrExec, store.CodeRepos, chClient),
 		Execution:             pipelinesvc.NewExecutionService(store.MrExec, store.Pipelines, store.ManagedRepos, store.CodeRepos, cfg),

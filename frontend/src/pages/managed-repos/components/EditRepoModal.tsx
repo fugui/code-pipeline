@@ -2,6 +2,7 @@ import React from 'react'
 import { DepartmentTreeSelect, Drawer, type Department } from '@code/common'
 import { Lock, X } from 'lucide-react'
 import type { EditManagedRepoForm } from '../../../utils/managedRepoLinkage'
+import { parseTagList, toggleTagInString } from '../../../utils/governanceHelpers'
 import {
   EDIT_LANGUAGE_OPTIONS,
   MACHINE_TYPE_OPTIONS,
@@ -21,6 +22,7 @@ export interface EditRepoModalProps {
   systemDepartments: Department[]
   systemProducts: SystemProductOption[]
   systemSubsystems: SystemSubsystemOption[]
+  exemptRepoTags: string[]
   onClose: () => void
   onEditProductIDChange: (val: number | '') => void
   onEditFormChange: React.Dispatch<React.SetStateAction<EditManagedRepoForm>>
@@ -38,12 +40,14 @@ export const EditRepoModal: React.FC<EditRepoModalProps> = ({
   systemDepartments,
   systemProducts,
   systemSubsystems,
+  exemptRepoTags,
   onClose,
   onEditProductIDChange,
   onEditFormChange,
   onEditMemberQueryChange,
   onSubmit,
 }) => {
+  const editTagList = parseTagList(editForm.tags)
   return (
     <Drawer
       open={!!editingRepo}
@@ -226,9 +230,32 @@ export const EditRepoModal: React.FC<EditRepoModalProps> = ({
               type="text"
               value={editForm.tags}
               onChange={(e) => onEditFormChange(prev => ({ ...prev, tags: e.target.value }))}
-              placeholder="例如: core, auth"
+              placeholder="例如: core, auth 或点击下方豁免标签快捷添加"
               className="code-input w-full"
             />
+            <div className="code-mrepo-hint-text">
+              快捷添加标准豁免标签（命中后治理四象限自动识别为「豁免打标」，不计入架构绑定率分母）：
+            </div>
+            <div className="code-mrepo-machine-box">
+              {exemptRepoTags.map(tag => {
+                const active = editTagList.some(t => t.toLowerCase() === tag.toLowerCase())
+                return (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() =>
+                      onEditFormChange(prev => ({
+                        ...prev,
+                        tags: toggleTagInString(prev.tags, tag),
+                      }))
+                    }
+                    className={`btn btn-small ${active ? 'btn-primary' : 'btn-secondary'}`}
+                  >
+                    {tag}
+                  </button>
+                )
+              })}
+            </div>
           </div>
 
           <div className="code-mrepo-field-group">
@@ -347,7 +374,7 @@ export const EditRepoModal: React.FC<EditRepoModalProps> = ({
               <div className="code-mrepo-sync-card-text">
                 <span className="code-mrepo-sync-card-title">尚未纳管至 CodeBench 共享台账</span>
                 <span className="code-mrepo-sync-card-desc">
-                  请在仓库管控抽屉「台账与架构」中申请绑定架构模块，审批通过后将自动纳管
+                  请在仓库管控抽屉「台账与架构」中申请绑定架构模块，或提交公共/工具仓豁免纳管审批，通过后将自动纳管
                 </span>
               </div>
             </div>
