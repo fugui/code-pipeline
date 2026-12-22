@@ -92,13 +92,6 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
           >
             <ShieldAlert size={16} /> 门禁拦截日志
           </button>
-          <button
-            type="button"
-            onClick={() => goTo('/managed-repos/committers')}
-            className={`btn code-pipeline-sidebar__nav-btn ${isActive('/managed-repos/committers') ? 'btn-primary' : 'btn-secondary'}`}
-          >
-            <Users size={16} /> Committer 管理
-          </button>
 
           <div className="code-pipeline-sidebar__divider" />
 
@@ -170,6 +163,13 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
             className={`btn code-pipeline-sidebar__nav-btn--compact ${isActive('/managed-repos/compliance') ? 'btn-primary' : 'btn-secondary'}`}
           >
             <Shield size={15} /> 代码仓合规基线配置
+          </button>
+          <button
+            type="button"
+            onClick={() => goTo('/managed-repos/committers')}
+            className={`btn code-pipeline-sidebar__nav-btn--compact ${isActive('/managed-repos/committers') ? 'btn-primary' : 'btn-secondary'}`}
+          >
+            <Users size={15} /> Committer 管理
           </button>
         </nav>
       </div>
