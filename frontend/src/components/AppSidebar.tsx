@@ -11,6 +11,7 @@ import {
   Shield,
   FileText,
   Server,
+  Users,
 } from 'lucide-react';
 import type { User } from '../types';
 import { usePipelineNavigate } from '../utils/routing';
@@ -82,6 +83,13 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
             className={`btn code-pipeline-sidebar__nav-btn ${isActive('/mr/hook') ? 'btn-primary' : 'btn-secondary'}`}
           >
             <Eye size={16} /> 实时MR看护
+          </button>
+          <button
+            type="button"
+            onClick={() => goTo('/managed-repos/committers')}
+            className={`btn code-pipeline-sidebar__nav-btn ${isActive('/managed-repos/committers') ? 'btn-primary' : 'btn-secondary'}`}
+          >
+            <Users size={16} /> Committer 管理
           </button>
 
           <div className="code-pipeline-sidebar__divider" />
