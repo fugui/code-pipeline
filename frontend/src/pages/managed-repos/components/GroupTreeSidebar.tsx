@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { useEffect, useRef } from 'react'
 import { ChevronDown, ChevronRight, Eye, EyeOff, Folder, FolderPlus, Layers, Search, X } from 'lucide-react'
 import { isAnyAncestorHidden, type ManagedGroup } from '../types'
 
@@ -33,6 +33,24 @@ export const GroupTreeSidebar: React.FC<GroupTreeSidebarProps> = ({
   onGroupSelect,
   onToggleGroupExpand,
 }) => {
+  const activeItemRef = useRef<HTMLButtonElement | null>(null)
+  const lastScrolledGroupIdRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    const selectedId = selectedGroup?.id ?? null
+    if (selectedId === null) {
+      lastScrolledGroupIdRef.current = null
+      return
+    }
+    if (lastScrolledGroupIdRef.current === selectedId) return
+    if (activeItemRef.current) {
+      if (typeof activeItemRef.current.scrollIntoView === 'function') {
+        activeItemRef.current.scrollIntoView({ block: 'nearest' })
+      }
+      lastScrolledGroupIdRef.current = selectedId
+    }
+  }, [selectedGroup?.id, visibleGroups])
+
   return (
     <aside className="code-card code-split-sidebar code-mrepo-sidebar">
       <div className="flex-between code-mrepo-sidebar-header">
@@ -120,6 +138,7 @@ export const GroupTreeSidebar: React.FC<GroupTreeSidebarProps> = ({
               <button
                 type="button"
                 key={g.id}
+                ref={isSelected ? activeItemRef : undefined}
                 onClick={() => onGroupSelect(g)}
                 className={`code-mrepo-tree-item${isSelected ? ' code-mrepo-tree-item--active' : ''}${stateClass}`}
                 style={{ paddingLeft: `${10 + depth * 14}px` }}

@@ -236,6 +236,48 @@ export const isAnyAncestorHidden = (group: ManagedGroup, allGroups: ManagedGroup
   return false
 }
 
+export const getGroupAncestorIds = (
+  group: ManagedGroup,
+  allGroups: ManagedGroup[],
+): number[] => {
+  const byId = new Map<number, ManagedGroup>()
+  allGroups.forEach(g => byId.set(g.id, g))
+
+  const ancestorIds: number[] = []
+  const visited = new Set<number>([group.id])
+  let parentId = group.parent_id
+
+  while (parentId && !visited.has(parentId)) {
+    visited.add(parentId)
+    const parent = byId.get(parentId)
+    if (!parent) break
+    ancestorIds.push(parent.id)
+    parentId = parent.parent_id
+  }
+
+  return ancestorIds
+}
+
+export const mergeExpandedGroupIds = (
+  prev: Record<number, boolean>,
+  groupIds: number[],
+): Record<number, boolean> => {
+  let changed = false
+  for (const id of groupIds) {
+    if (!prev[id]) {
+      changed = true
+      break
+    }
+  }
+  if (!changed) return prev
+
+  const next: Record<number, boolean> = { ...prev }
+  for (const id of groupIds) {
+    next[id] = true
+  }
+  return next
+}
+
 export const formatLastCommitTime = (timeStr?: string): string => {
   if (!timeStr || timeStr.startsWith('0001-01-01')) return '-'
   try {

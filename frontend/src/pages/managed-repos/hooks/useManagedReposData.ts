@@ -25,7 +25,9 @@ import {
 import type { ArchTreeNodeOption, ComplianceRule, RepoComplianceReport } from '../../../types'
 import {
   getCurrentUser,
+  getGroupAncestorIds,
   isAnyAncestorHidden,
+  mergeExpandedGroupIds,
   sortGroupsAsTree,
   type ManagedGroup,
   type ManagedRepository,
@@ -238,6 +240,13 @@ export function useManagedReposData({
             if (selectedGroup?.id !== found.id) {
               setSelectedGroup(found)
               fetchRepos(found.id)
+              const ancestorIds = getGroupAncestorIds(found, groups)
+              if (ancestorIds.length > 0) {
+                setExpandedGroups(prev => mergeExpandedGroupIds(prev, ancestorIds))
+              }
+              if (found.is_hidden || isAnyAncestorHidden(found, groups)) {
+                setShowHidden(true)
+              }
             }
           } else {
             setSelectedGroup(null)
