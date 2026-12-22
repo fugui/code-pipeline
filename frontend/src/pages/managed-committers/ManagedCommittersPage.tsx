@@ -5,7 +5,7 @@ import {
   useToast,
   type Department as CommonDepartment,
 } from '@code/common'
-import { History, Users } from 'lucide-react'
+import { Plus, RefreshCw } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
 import { ManagedCommitter } from '../../types'
 import {
@@ -20,11 +20,11 @@ import {
   toggleCommitterStatus,
   updateCommitter,
 } from '../../api'
+import { usePipelineNavigate } from '../../utils/routing'
 import { CommitterFilterBar } from './components/CommitterFilterBar'
 import { CommitterTable } from './components/CommitterTable'
 import { CommitterDetailDrawer } from './components/CommitterDetailDrawer'
 import { CommitterCreateFormData, CommitterFormModal } from './components/CommitterFormModal'
-import { MergeGateLogsTab } from './components/MergeGateLogsTab'
 import './ManagedCommitters.css'
 
 export interface ManagedCommittersProps {
@@ -32,8 +32,6 @@ export interface ManagedCommittersProps {
   apiBase: string
   token: string
 }
-
-type TabType = 'committers' | 'gate-logs'
 
 const INITIAL_CREATE_FORM: CommitterCreateFormData = {
   account: '',
@@ -49,35 +47,22 @@ export const ManagedCommittersPage: React.FC<ManagedCommittersProps> = ({
 }) => {
   const { showToast } = useToast()
   const confirmDialog = useConfirm()
-  const [searchParams, setSearchParams] = useSearchParams()
-  const [activeTab, setActiveTab] = useState<TabType>(() => {
-    const tab = searchParams.get('tab')
-    return tab === 'gate-logs' ? 'gate-logs' : 'committers'
-  })
+  const { navigateModule } = usePipelineNavigate()
+  const [searchParams] = useSearchParams()
+  const isLegacyGateLogsTab = searchParams.get('tab') === 'gate-logs'
 
+  // 兼容旧链接 /managed-repos/committers?tab=gate-logs -> /mr/hook?tab=gate-logs
   useEffect(() => {
-    const tab = searchParams.get('tab')
-    const newTab: TabType = tab === 'gate-logs' ? 'gate-logs' : 'committers'
-    if (newTab !== activeTab) {
-      setActiveTab(newTab)
+    if (isLegacyGateLogsTab) {
+      navigateModule('/mr/hook?tab=gate-logs', { replace: true })
     }
-  }, [searchParams, activeTab])
-
-  const handleTabChange = (tab: TabType) => {
-    setActiveTab(tab)
-    const newParams = new URLSearchParams(searchParams)
-    if (tab === 'committers') {
-      newParams.delete('tab')
-    } else {
-      newParams.set('tab', tab)
-    }
-    setSearchParams(newParams)
-  }
+  }, [isLegacyGateLogsTab, navigateModule])
 
   // ── Committer list state ──
   const [committers, setCommitters] = useState<ManagedCommitter[]>([])
   const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(false)
+  const [searchInput, setSearchInput] = useState('')
   const [searchQuery, setSearchQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState('active')
   const [positionTypeFilter, setPositionTypeFilter] = useState('all')
@@ -98,6 +83,17 @@ export const ManagedCommittersPage: React.FC<ManagedCommittersProps> = ({
   const [createFormOpen, setCreateFormOpen] = useState(false)
   const [formData, setFormData] = useState<CommitterCreateFormData>(INITIAL_CREATE_FORM)
   const [syncing, setSyncing] = useState(false)
+
+  // 搜索框 300ms 防抖
+  useEffect(() => {
+    const trimmed = searchInput.trim()
+    if (trimmed === searchQuery) return
+    const timer = window.setTimeout(() => {
+      setSearchQuery(trimmed)
+      setCurrentPage(1)
+    }, 300)
+    return () => window.clearTimeout(timer)
+  }, [searchInput, searchQuery, setCurrentPage])
 
   const authFetch = useCallback(
     (url: string, options: RequestInit = {}) => createAuthFetch(token)(url, options),
@@ -124,6 +120,7 @@ export const ManagedCommittersPage: React.FC<ManagedCommittersProps> = ({
       setTotal(data.total || 0)
     } catch (err) {
       console.error('Failed to fetch committers:', err)
+      showToast(getErrorMessage(err, '获取 Committer 列表失败'), 'error')
     } finally {
       setLoading(false)
     }
@@ -138,6 +135,7 @@ export const ManagedCommittersPage: React.FC<ManagedCommittersProps> = ({
     departmentFilter,
     sortField,
     sortOrder,
+    showToast,
   ])
 
   const fetchFilterOptions = useCallback(async () => {
@@ -153,14 +151,14 @@ export const ManagedCommittersPage: React.FC<ManagedCommittersProps> = ({
   }, [apiBase, token])
 
   useEffect(() => {
+    if (isLegacyGateLogsTab) return
     fetchFilterOptions()
-  }, [fetchFilterOptions])
+  }, [isLegacyGateLogsTab, fetchFilterOptions])
 
   useEffect(() => {
-    if (activeTab === 'committers') {
-      fetchCommitters()
-    }
-  }, [fetchCommitters, activeTab])
+    if (isLegacyGateLogsTab) return
+    fetchCommitters()
+  }, [isLegacyGateLogsTab, fetchCommitters])
 
   const handleSort = (field: string) => {
     if (sortField === field) {
@@ -169,6 +167,15 @@ export const ManagedCommittersPage: React.FC<ManagedCommittersProps> = ({
       setSortField(field)
       setSortOrder('asc')
     }
+    setCurrentPage(1)
+  }
+
+  const handleResetFilters = () => {
+    setSearchInput('')
+    setSearchQuery('')
+    setStatusFilter('active')
+    setPositionTypeFilter('all')
+    setDepartmentFilter(null)
     setCurrentPage(1)
   }
 
@@ -270,88 +277,99 @@ export const ManagedCommittersPage: React.FC<ManagedCommittersProps> = ({
     }
   }
 
+  if (isLegacyGateLogsTab) {
+    return null
+  }
+
+  const hasActiveFilters = Boolean(
+    searchInput.trim() ||
+      statusFilter !== 'active' ||
+      positionTypeFilter !== 'all' ||
+      departmentFilter !== null,
+  )
+
   return (
     <div className="code-page code-committers-page">
-      <div className="glass-card code-page-main-card code-committers-card">
-        <div className="code-committers-tabs">
-          <button
-            type="button"
-            onClick={() => handleTabChange('committers')}
-            className={`code-committers-tab ${
-              activeTab === 'committers' ? 'code-committers-tab--active' : ''
-            }`}
-          >
-            <Users size={14} />
-            Committer 名单
-          </button>
-          <button
-            type="button"
-            onClick={() => handleTabChange('gate-logs')}
-            className={`code-committers-tab ${
-              activeTab === 'gate-logs' ? 'code-committers-tab--active' : ''
-            }`}
-          >
-            <History size={14} />
-            门禁拦截日志
-          </button>
+      <div className="code-page-header code-committers-header">
+        <div className="code-committers-header-main">
+          <div className="code-committers-header-title-row">
+            <h2 className="code-committers-title">Committer 人员台账</h2>
+            <span className="code-committers-count-badge">共 {total} 人</span>
+          </div>
+          <p className="code-committers-subtitle">
+            管理代码合入门禁授权的 Committer 名单、部门归属及任免变更记录。
+          </p>
         </div>
 
-        {activeTab === 'committers' && (
-          <>
-            <CommitterFilterBar
-              isSuperAdmin={isSuperAdmin}
-              syncing={syncing}
-              searchQuery={searchQuery}
-              statusFilter={statusFilter}
-              positionTypeFilter={positionTypeFilter}
-              departmentFilter={departmentFilter}
-              positionTypes={filterOptions.position_types}
-              departments={filterOptions.departments}
-              onSync={handleSync}
-              onOpenCreate={() => {
+        {isSuperAdmin && (
+          <div className="code-committers-header-actions">
+            <button
+              type="button"
+              className="btn btn-primary btn-small code-committers-action-btn"
+              onClick={handleSync}
+              disabled={syncing}
+            >
+              <RefreshCw size={14} className={syncing ? 'animate-spin' : ''} />
+              {syncing ? '同步中...' : 'Star 同步'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-small code-committers-action-btn"
+              onClick={() => {
                 setCreateFormOpen(true)
                 setFormData(INITIAL_CREATE_FORM)
               }}
-              onSearchChange={(val) => {
-                setSearchQuery(val)
-                setCurrentPage(1)
-              }}
-              onStatusChange={(val) => {
-                setStatusFilter(val)
-                setCurrentPage(1)
-              }}
-              onPositionTypeChange={(val) => {
-                setPositionTypeFilter(val)
-                setCurrentPage(1)
-              }}
-              onDepartmentChange={(val) => {
-                setDepartmentFilter(val)
-                setCurrentPage(1)
-              }}
-            />
-
-            <CommitterTable
-              committers={committers}
-              total={total}
-              loading={loading}
-              currentPage={currentPage}
-              pageSize={pageSize}
-              sortField={sortField}
-              sortOrder={sortOrder}
-              isSuperAdmin={isSuperAdmin}
-              onSort={handleSort}
-              onPageChange={setCurrentPage}
-              onViewDetail={setDetailCommitter}
-              onEdit={setEditingCommitter}
-              onToggleStatus={handleToggleStatus}
-              onDelete={handleDelete}
-            />
-          </>
+            >
+              <Plus size={14} />
+              手动任命
+            </button>
+          </div>
         )}
+      </div>
 
-        {activeTab === 'gate-logs' && (
-          <MergeGateLogsTab apiBase={apiBase} token={token} isSuperAdmin={isSuperAdmin} />
-        )}
+      <div className="glass-card code-page-main-card code-committers-card">
+        <CommitterFilterBar
+          loading={loading}
+          searchQuery={searchInput}
+          statusFilter={statusFilter}
+          positionTypeFilter={positionTypeFilter}
+          departmentFilter={departmentFilter}
+          positionTypes={filterOptions.position_types}
+          departments={filterOptions.departments}
+          hasActiveFilters={hasActiveFilters}
+          onRefresh={fetchCommitters}
+          onResetFilters={handleResetFilters}
+          onSearchChange={setSearchInput}
+          onStatusChange={(val) => {
+            setStatusFilter(val)
+            setCurrentPage(1)
+          }}
+          onPositionTypeChange={(val) => {
+            setPositionTypeFilter(val)
+            setCurrentPage(1)
+          }}
+          onDepartmentChange={(val) => {
+            setDepartmentFilter(val)
+            setCurrentPage(1)
+          }}
+        />
+
+        <CommitterTable
+          committers={committers}
+          total={total}
+          loading={loading}
+          currentPage={currentPage}
+          pageSize={pageSize}
+          sortField={sortField}
+          sortOrder={sortOrder}
+          isSuperAdmin={isSuperAdmin}
+          onSort={handleSort}
+          onPageChange={setCurrentPage}
+          onViewDetail={setDetailCommitter}
+          onEdit={setEditingCommitter}
+          onToggleStatus={handleToggleStatus}
+          onDelete={handleDelete}
+        />
       </div>
 
       <CommitterDetailDrawer

@@ -22,7 +22,59 @@
 }
 
 .code-mr-hook-page {
-  gap: 1.5rem;
+  gap: 1.25rem;
+}
+
+/* Tabs */
+.code-mr-hook-tabs {
+  display: flex;
+  gap: 0.5rem;
+  border-bottom: 1px solid var(--color-border-primary);
+  padding: 0 0.25rem;
+}
+
+.code-mr-hook-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.7rem 1rem;
+  margin-bottom: -1px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 0.92rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: var(--transition-fast);
+}
+
+.code-mr-hook-tab:hover {
+  color: var(--color-text-primary);
+}
+
+.code-mr-hook-tab--active,
+.code-mr-hook-tab--active:hover {
+  color: var(--color-primary);
+  border-bottom-color: var(--color-primary);
+}
+
+.code-mr-hook-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.45rem;
+  padding: 0.08rem 0.45rem;
+  border-radius: var(--radius-full);
+  font-size: 0.72rem;
+  font-weight: 600;
+  background: var(--color-bg-muted);
+  color: var(--color-text-secondary);
+}
+
+.code-mr-hook-tab--active .code-mr-hook-tab-badge {
+  background: var(--color-primary-subtle);
+  color: var(--color-primary);
 }
 
 .code-mr-hook-spin {
@@ -117,6 +169,50 @@
   flex-direction: column;
   gap: 0.35rem;
   min-width: 180px;
+}
+
+.code-mr-hook-filter-field--auto {
+  min-width: auto;
+}
+
+/* Gate Log Segmented Filter */
+.code-mr-hook-gate-segmented {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: var(--radius-md);
+  background: var(--color-bg-muted);
+  border: 1px solid var(--color-border-primary);
+}
+
+.code-mr-hook-gate-seg-btn {
+  padding: 0.38rem 0.75rem;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 0.8rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: var(--transition-fast);
+}
+
+.code-mr-hook-gate-seg-btn:hover {
+  color: var(--color-text-primary);
+}
+
+.code-mr-hook-gate-seg-btn--active,
+.code-mr-hook-gate-seg-btn--active:hover {
+  background: var(--color-bg-surface);
+  color: var(--color-primary);
+  box-shadow: var(--shadow-sm);
+}
+
+.code-mr-hook-clean-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  white-space: nowrap;
 }
 
 .code-mr-hook-filter-label {
@@ -449,6 +545,132 @@
 .code-mr-hook-modal-footer {
   display: flex;
   justify-content: flex-end;
+}
+
+.code-mr-hook-modal-footer--gap {
+  gap: 0.75rem;
+}
+
+/* Gate Logs Table & Modals */
+.code-mr-hook-col-first {
+  padding-left: 1.5rem;
+}
+
+.code-mr-hook-gate-col-mr {
+  width: 96px;
+}
+
+.code-mr-hook-gate-col-result {
+  width: 90px;
+}
+
+.code-mr-hook-gate-col-interceptor {
+  width: 140px;
+}
+
+.code-mr-hook-empty-icon {
+  opacity: 0.4;
+  margin: 0 auto 0.5rem;
+  display: block;
+}
+
+.code-mr-hook-gate-mono {
+  font-family: var(--font-family-mono);
+  font-size: 0.82rem;
+}
+
+.code-mr-hook-gate-muted {
+  color: var(--color-text-secondary);
+}
+
+.code-mr-hook-gate-text {
+  font-size: 0.82rem;
+  color: var(--color-text-secondary);
+}
+
+.code-mr-hook-gate-message {
+  max-width: 320px;
+}
+
+.code-mr-hook-gate-msg-btn {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--color-text-primary);
+  font-size: 0.82rem;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: var(--transition-fast);
+}
+
+.code-mr-hook-gate-msg-btn:hover {
+  color: var(--color-primary);
+}
+
+.code-mr-hook-gate-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 0.9rem 1.25rem;
+  padding: 1rem;
+  border-radius: var(--radius-md);
+  background: var(--color-bg-muted);
+  border: 1px solid var(--color-border-primary);
+}
+
+.code-mr-hook-gate-detail-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.85rem;
+  color: var(--color-text-primary);
+}
+
+.code-mr-hook-gate-detail-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--color-text-muted);
+}
+
+.code-mr-hook-gate-detail-label--block {
+  display: block;
+  margin-bottom: 0.45rem;
+}
+
+.code-mr-hook-clean-desc {
+  font-size: 0.875rem;
+  color: var(--color-text-secondary);
+  line-height: 1.5;
+  margin: 0 0 1.25rem 0;
+}
+
+.code-mr-hook-clean-label {
+  display: block;
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--color-text-primary);
+  margin-bottom: 0.5rem;
+}
+
+.code-mr-hook-clean-input-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.code-mr-hook-clean-input {
+  flex: 1;
+  width: auto;
+}
+
+.code-mr-hook-clean-unit {
+  font-size: 0.875rem;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
 }
 
 .code-mr-hook-modal-body {
