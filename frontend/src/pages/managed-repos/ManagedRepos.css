@@ -772,18 +772,22 @@
   cursor: not-allowed;
 }
 
-.code-mrepo-branch-total {
+.code-mrepo-branch-total,
+.code-mrepo-branch-pill {
+  display: inline-flex;
+  align-items: center;
   padding: 2px 6px;
   border-radius: var(--radius-xs);
-  background: var(--color-bg-active);
-  color: var(--color-text-primary);
-  font-weight: 600;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
 }
 
-.code-mrepo-branch-pill {
-  padding: 2px 6px;
-  border-radius: var(--radius-xs);
-  font-size: 11px;
+.code-mrepo-branch-total {
+  background: var(--color-bg-active);
+  color: var(--color-text-primary);
 }
 
 .code-mrepo-branch-pill--active {
@@ -884,6 +888,7 @@
   border: none;
   border-radius: var(--radius-xs);
   background: transparent;
+  font-family: inherit;
   cursor: pointer;
   transition: background var(--transition-fast);
 }
