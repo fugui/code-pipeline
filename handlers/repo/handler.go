@@ -47,6 +47,7 @@ func (h *Handler) RegisterRoutes(pub, authed, admin *gin.RouterGroup) {
 	authed.GET("/managed-repos/arch-tree", h.GetManagedRepoArchTree)
 	authed.GET("/managed-repos/linkage-summary", h.GetManagedReposLinkageSummary)
 	authed.GET("/managed-repos/:id/branches_audit", h.GetManagedRepoBranchAudit)
+	authed.GET("/managed-repos/:id/members", h.GetManagedRepoMembers)
 	authed.POST("/managed-repos/:id/branches_audit/notify", h.NotifyBranchOwner)
 
 	authed.GET("/managed-approvals/capabilities", h.GetApprovalCapabilities)

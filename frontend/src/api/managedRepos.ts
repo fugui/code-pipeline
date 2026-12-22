@@ -7,6 +7,7 @@ import type {
   MessageResponse,
 } from '../types';
 import { buildQueryString, request } from './client';
+import type { ManagedRepoMembersResponse } from '../pages/managed-repos/types';
 import type { ApiContext } from './auth';
 
 export interface LinkageSummaryResponse {
@@ -247,13 +248,11 @@ export function cleanupManagedRepoBranches(
   });
 }
 
-export function grantManagedAcl(
-  payload: Record<string, unknown>,
+export function getManagedRepoMembers(
+  repoId: number,
   ctx?: ApiContext,
-): Promise<MessageResponse> {
-  return request<MessageResponse>('/managed-acl', {
-    method: 'POST',
-    body: payload,
+): Promise<ManagedRepoMembersResponse> {
+  return request<ManagedRepoMembersResponse>(`/managed-repos/${repoId}/members`, {
     ...ctx,
   });
 }

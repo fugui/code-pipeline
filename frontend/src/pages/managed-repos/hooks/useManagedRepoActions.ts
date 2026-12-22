@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import type React from 'react'
 import { useConfirm } from '@code/common'
 import {
@@ -41,10 +41,10 @@ import {
   getCodeHubOAuthStatus,
   getErrorMessage,
   getManagedRepoBranchesAudit,
+  getManagedRepoMembers,
   getRepoComplianceHistory,
   getRepoComplianceReport,
   getRepoRemediationLogs,
-  grantManagedAcl,
   listRepoComplianceExemptions,
   notifyManagedRepoBranchOwner,
   offboardManagedReposFromBench,
@@ -60,9 +60,10 @@ import {
   updateManagedRepo,
 } from '../../../api'
 import type {
-  AclRecord,
   BranchMonitor,
   ManagedGroup,
+  ManagedRepoMember,
+  ManagedRepoMembersResponse,
   ManagedRepository,
   SystemProductOption,
   SystemSubsystemOption,
@@ -199,15 +200,11 @@ export function useManagedRepoActions({
   const [bindReason, setBindReason] = useState('')
   const [isSubmittingArchBind, setIsSubmittingArchBind] = useState(false)
 
-  // ACL 状态
-  const [acls, setAcls] = useState<AclRecord[]>([])
-  const [showAddAclModal, setShowAddAclModal] = useState(false)
-  const [aclTargetType, setAclTargetType] = useState<'group' | 'repository'>('repository')
-  const [aclTargetID, setAclTargetID] = useState<number>(0)
-  const [newAclPrincipalType, setNewAclPrincipalType] = useState<'user' | 'user_group'>('user')
-  const [newAclPrincipalID, setNewAclPrincipalID] = useState<number>(0)
-  const [newAclPrincipalName, setNewAclPrincipalName] = useState('')
-  const [newAclLevel, setNewAclLevel] = useState<number>(30)
+  // 远端成员与权限只读视图状态（懒加载 + 竞态保护）
+  const [repoMembers, setRepoMembers] = useState<ManagedRepoMembersResponse | null>(null)
+  const [isLoadingRepoMembers, setIsLoadingRepoMembers] = useState(false)
+  const [repoMembersError, setRepoMembersError] = useState('')
+  const membersRequestRepoIdRef = useRef<number | null>(null)
 
   // 未合并分支强二次确认弹窗状态
   const [unmergedCleanupModalBranches, setUnmergedCleanupModalBranches] = useState<string[] | null>(null)
@@ -301,42 +298,35 @@ export function useManagedRepoActions({
     [apiBase, token, showToast],
   )
 
-  const fetchAcls = useCallback((_targetType: 'group' | 'repository', _targetId: number) => {
-    setAcls([
-      {
-        id: 1,
-        principal_type: 'user',
-        principal_name: '架构师B (arch-b)',
-        access_level: 50,
-        sync_status: 'synced',
-        updated_at: '2026-07-17 12:00',
-      },
-      {
-        id: 2,
-        principal_type: 'user_group',
-        principal_name: '研发一部前端组 (fe-group)',
-        access_level: 30,
-        sync_status: 'synced',
-        updated_at: '2026-07-17 14:30',
-      },
-      {
-        id: 3,
-        principal_type: 'user',
-        principal_name: '开发者C (dev-c)',
-        access_level: 30,
-        sync_status: 'synced',
-        updated_at: '2026-07-17 15:10',
-      },
-    ])
-  }, [])
-
-  const handleOpenAclManager = useCallback(
-    (type: 'group' | 'repository', targetId: number) => {
-      setAclTargetType(type)
-      setAclTargetID(targetId)
-      fetchAcls(type, targetId)
+  const fetchRepoMembers = useCallback(
+    async (repoId: number, force = false) => {
+      if (!force && repoMembers?.repo_id === repoId) {
+        return
+      }
+      membersRequestRepoIdRef.current = repoId
+      setIsLoadingRepoMembers(true)
+      setRepoMembersError('')
+      try {
+        const res = await getManagedRepoMembers(repoId, { apiBase, token })
+        if (membersRequestRepoIdRef.current !== repoId) {
+          return
+        }
+        setRepoMembers({
+          ...res,
+          items: Array.isArray(res.items) ? (res.items as ManagedRepoMember[]) : [],
+        })
+      } catch (err) {
+        if (membersRequestRepoIdRef.current !== repoId) {
+          return
+        }
+        setRepoMembersError(getErrorMessage(err, '获取远端仓库成员失败'))
+      } finally {
+        if (membersRequestRepoIdRef.current === repoId) {
+          setIsLoadingRepoMembers(false)
+        }
+      }
     },
-    [fetchAcls],
+    [apiBase, token, repoMembers?.repo_id],
   )
 
   const fetchRepoComplianceData = useCallback(
@@ -419,8 +409,11 @@ export function useManagedRepoActions({
       setComplianceHistory([])
       setRemediationLogs([])
       setComplianceExemptions([])
+      membersRequestRepoIdRef.current = null
+      setRepoMembers(null)
+      setRepoMembersError('')
+      setIsLoadingRepoMembers(false)
       fetchBranchAudits(repo.id)
-      handleOpenAclManager('repository', repo.id)
       setActiveTab(targetTab)
       if (targetTab === 'links') {
         fetchArchTree()
@@ -428,8 +421,11 @@ export function useManagedRepoActions({
       if (targetTab === 'compliance') {
         void fetchRepoComplianceData(repo.id)
       }
+      if (targetTab === 'acl') {
+        void fetchRepoMembers(repo.id, true)
+      }
     },
-    [initEditFormForRepo, fetchBranchAudits, handleOpenAclManager, fetchArchTree, fetchRepoComplianceData],
+    [initEditFormForRepo, fetchBranchAudits, fetchArchTree, fetchRepoComplianceData, fetchRepoMembers],
   )
 
   const handleDrawerTabChange = useCallback(
@@ -442,9 +438,21 @@ export function useManagedRepoActions({
         initEditFormForRepo(activeRepo)
       } else if (tab === 'compliance' && !complianceReport && !isLoadingCompliance) {
         void fetchRepoComplianceData(activeRepo.id)
+      } else if (tab === 'acl' && repoMembers?.repo_id !== activeRepo.id && !isLoadingRepoMembers) {
+        void fetchRepoMembers(activeRepo.id)
       }
     },
-    [activeRepo, complianceReport, isLoadingCompliance, fetchArchTree, initEditFormForRepo, fetchRepoComplianceData],
+    [
+      activeRepo,
+      complianceReport,
+      isLoadingCompliance,
+      repoMembers?.repo_id,
+      isLoadingRepoMembers,
+      fetchArchTree,
+      initEditFormForRepo,
+      fetchRepoComplianceData,
+      fetchRepoMembers,
+    ],
   )
 
   const handleTriggerComplianceAudit = useCallback(
@@ -623,6 +631,10 @@ export function useManagedRepoActions({
     setBindOwnerId('')
     setBindDepartmentId('')
     setBindReason('')
+    membersRequestRepoIdRef.current = null
+    setRepoMembers(null)
+    setRepoMembersError('')
+    setIsLoadingRepoMembers(false)
     setComplianceReport(null)
     setComplianceHistory([])
     setRemediationLogs([])
@@ -1300,45 +1312,6 @@ export function useManagedRepoActions({
     ],
   )
 
-  const handleAddAcl = useCallback(
-    (e: React.FormEvent) => {
-      e.preventDefault()
-      if (!newAclPrincipalID || !newAclPrincipalName) return
-
-      grantManagedAcl(
-        {
-          target_type: aclTargetType,
-          target_id: aclTargetID,
-          principal_type: newAclPrincipalType,
-          principal_id: newAclPrincipalID,
-          principal_name: newAclPrincipalName,
-          access_level: newAclLevel,
-        },
-        { apiBase, token },
-      )
-        .then(() => {
-          showToast('success', '授权成功！已将角色配置下发至 Git 平台。')
-          setShowAddAclModal(false)
-          setNewAclPrincipalID(0)
-          setNewAclPrincipalName('')
-          fetchAcls(aclTargetType, aclTargetID)
-        })
-        .catch(err => showToast('error', getErrorMessage(err, '授权同步失败')))
-    },
-    [
-      aclTargetType,
-      aclTargetID,
-      newAclPrincipalType,
-      newAclPrincipalID,
-      newAclPrincipalName,
-      newAclLevel,
-      apiBase,
-      token,
-      showToast,
-      fetchAcls,
-    ],
-  )
-
   return {
     activeRepo,
     branches,
@@ -1362,7 +1335,10 @@ export function useManagedRepoActions({
     isLoadingRemediationPlan,
     isApplyingRemediation,
     rollingBackLogId,
-    acls,
+    repoMembers,
+    isLoadingRepoMembers,
+    repoMembersError,
+    fetchRepoMembers,
     selectedRepoIds,
     setSelectedRepoIds,
     busyActionRepoId,
@@ -1400,16 +1376,6 @@ export function useManagedRepoActions({
     bindReason,
     setBindReason,
     isSubmittingArchBind,
-    showAddAclModal,
-    setShowAddAclModal,
-    newAclPrincipalType,
-    setNewAclPrincipalType,
-    newAclPrincipalID,
-    setNewAclPrincipalID,
-    newAclPrincipalName,
-    setNewAclPrincipalName,
-    newAclLevel,
-    setNewAclLevel,
     unmergedCleanupModalBranches,
     setUnmergedCleanupModalBranches,
     unmergedCleanupConfirmInput,
@@ -1517,6 +1483,5 @@ export function useManagedRepoActions({
     openCreateRepoDrawer,
     handleCreateRepo,
     handleCreateBranch,
-    handleAddAcl,
   }
 }

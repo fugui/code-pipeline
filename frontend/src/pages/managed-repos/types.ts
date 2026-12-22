@@ -1,12 +1,36 @@
 import type { Department } from '@code/common'
 
-export interface AclRecord {
+export interface ManagedRepoMember {
   id: number
-  principal_type: 'user' | 'user_group' | string
-  principal_name: string
+  name: string
+  name_cn?: string
+  username: string
+  email?: string
   access_level: number
-  sync_status: string
-  updated_at: string
+  role_names: string[]
+  is_committer: boolean
+  is_current_source_member: boolean
+  inherit_from?: string
+  inherit_from_path?: string
+  join_way?: string
+  expires_at?: string | null
+  state?: string
+  web_url?: string
+}
+
+export interface ManagedRepoMembersSummary {
+  total: number
+  direct: number
+  inherited: number
+  committer: number
+}
+
+export interface ManagedRepoMembersResponse {
+  repo_id: number
+  repo_name: string
+  fetched_at: string
+  summary: ManagedRepoMembersSummary
+  items: ManagedRepoMember[]
 }
 
 export interface ManagedGroup {

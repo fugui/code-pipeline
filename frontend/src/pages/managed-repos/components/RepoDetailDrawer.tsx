@@ -27,8 +27,8 @@ import type {
 } from '../../../types'
 import {
   formatLastCommitTime,
-  type AclRecord,
   type BranchMonitor,
+  type ManagedRepoMembersResponse,
   type ManagedRepository,
   type SystemProductOption,
   type SystemSubsystemOption,
@@ -48,7 +48,9 @@ export interface RepoDetailDrawerProps {
   selectedBranchNames: string[]
   auditingRepoId: number | null
   isCleaningBranches: boolean
-  acls: AclRecord[]
+  repoMembers: ManagedRepoMembersResponse | null
+  isLoadingRepoMembers: boolean
+  repoMembersError: string
   linkageMap: Record<string, ManagedRepoLinkageItem>
   isAdmin: boolean
   currentUserId?: number
@@ -94,7 +96,7 @@ export interface RepoDetailDrawerProps {
   onRenewComplianceExemption: (repoId: number, exemptionId: number, payload: { expires_at: string; reason: string }) => Promise<void>
   onRevokeComplianceExemption: (repoId: number, exemptionId: number) => Promise<void>
   onNotifyOwner: (repoId: number, branchName: string, author: string) => void
-  onOpenAddAcl: () => void
+  onRefreshRepoMembers: () => void
   onNavigateBenchRepo: (benchRepoId: number) => void
   onNavigateArchTree: (elementId?: number) => void
   onNavigateApprovals: () => void
@@ -127,7 +129,9 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
   selectedBranchNames,
   auditingRepoId,
   isCleaningBranches,
-  acls,
+  repoMembers,
+  isLoadingRepoMembers,
+  repoMembersError,
   linkageMap,
   isAdmin,
   currentUserId,
@@ -173,7 +177,7 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
   onRenewComplianceExemption,
   onRevokeComplianceExemption,
   onNotifyOwner,
-  onOpenAddAcl,
+  onRefreshRepoMembers,
   onNavigateBenchRepo,
   onNavigateArchTree,
   onNavigateApprovals,
@@ -384,7 +388,8 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
               onClick={() => onTabChange('acl')}
               className={`code-mrepo-tab ${effectiveTab === 'acl' ? 'code-mrepo-tab--active' : ''}`.trim()}
             >
-              <Users size={14} /> 权限同步
+              <Users size={14} /> 成员与权限
+              {repoMembers?.repo_id === activeRepo.id ? ` (${repoMembers.summary.total})` : ''}
             </button>
             {isAdmin && (
               <button
@@ -415,7 +420,12 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
           )}
 
           {effectiveTab === 'acl' && (
-            <DrawerAclTab acls={acls} onOpenAddAcl={onOpenAddAcl} />
+            <DrawerAclTab
+              membersData={repoMembers?.repo_id === activeRepo.id ? repoMembers : null}
+              isLoading={isLoadingRepoMembers}
+              error={repoMembersError}
+              onRefresh={onRefreshRepoMembers}
+            />
           )}
 
           {effectiveTab === 'links' && (

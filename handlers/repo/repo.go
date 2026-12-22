@@ -147,6 +147,22 @@ func (h *Handler) ConfigureManagedACL(c *gin.Context) {
 	})
 }
 
+// GetManagedRepoMembers 实时获取指定被管代码仓在远端托管平台的全量成员与权限视图（只读）
+func (h *Handler) GetManagedRepoMembers(c *gin.Context) {
+	repoID, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil || repoID == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid repository ID"})
+		return
+	}
+
+	res, err := h.repoSvc.GetRemoteMembers(c.Request.Context(), uint(repoID))
+	if err != nil {
+		httpx.RespondServiceError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, res)
+}
+
 // GetManagedRepoBranchAudit 获取某代码仓在本地缓存的非活动分支分析列表
 func (h *Handler) GetManagedRepoBranchAudit(c *gin.Context) {
 	repoID, err := strconv.ParseUint(c.Param("id"), 10, 32)

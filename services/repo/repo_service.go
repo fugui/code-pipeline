@@ -8,8 +8,10 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"code-pipeline/models"
 	"code-pipeline/repositories"
@@ -919,5 +921,170 @@ func (s *RepoService) GetLinkageSummary(ctx context.Context, filter repositories
 	return &ManagedRepoLinkageSummaryResult{
 		Items: items,
 		Stats: stats,
+	}, nil
+}
+
+// ManagedRepoMemberVO 表示单个远端代码仓成员与权限视图（只读）。
+type ManagedRepoMemberVO struct {
+	ID                    uint     `json:"id"`
+	Name                  string   `json:"name"`
+	NameCn                string   `json:"name_cn,omitempty"`
+	Username              string   `json:"username"`
+	Email                 string   `json:"email,omitempty"`
+	AccessLevel           int      `json:"access_level"`
+	RoleNames             []string `json:"role_names"`
+	IsCommitter           bool     `json:"is_committer"`
+	IsCurrentSourceMember bool     `json:"is_current_source_member"`
+	InheritFrom           string   `json:"inherit_from,omitempty"`
+	InheritFromPath       string   `json:"inherit_from_path,omitempty"`
+	JoinWay               string   `json:"join_way,omitempty"`
+	ExpiresAt             *string  `json:"expires_at,omitempty"`
+	State                 string   `json:"state,omitempty"`
+	WebURL                string   `json:"web_url,omitempty"`
+}
+
+// ManagedRepoMembersSummary 汇总远端成员统计信息。
+type ManagedRepoMembersSummary struct {
+	Total     int `json:"total"`
+	Direct    int `json:"direct"`
+	Inherited int `json:"inherited"`
+	Committer int `json:"committer"`
+}
+
+// ManagedRepoMembersResult 封装单个被管代码仓的远端成员只读查询结果。
+type ManagedRepoMembersResult struct {
+	RepoID    uint                      `json:"repo_id"`
+	RepoName  string                    `json:"repo_name"`
+	FetchedAt time.Time                 `json:"fetched_at"`
+	Summary   ManagedRepoMembersSummary `json:"summary"`
+	Items     []ManagedRepoMemberVO     `json:"items"`
+}
+
+func accessLevelDisplayName(level int) string {
+	switch {
+	case level >= 50:
+		return "Owner"
+	case level >= 40:
+		return "Maintainer"
+	case level >= 30:
+		return "Developer"
+	case level >= 20:
+		return "Reporter"
+	case level >= 10:
+		return "Guest"
+	default:
+		return "Custom"
+	}
+}
+
+func derefTrimmedString(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return strings.TrimSpace(*p)
+}
+
+func extractMemberRoleNames(m codehub.RemoteRepoMember) []string {
+	seen := make(map[string]bool)
+	roles := make([]string, 0, len(m.NewMemberRoles))
+	for _, r := range m.NewMemberRoles {
+		name := strings.TrimSpace(r.RoleName)
+		if name == "" {
+			continue
+		}
+		key := strings.ToLower(name)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		roles = append(roles, name)
+	}
+	if len(roles) == 0 && m.AccessLevel > 0 {
+		roles = append(roles, accessLevelDisplayName(m.AccessLevel))
+	}
+	return roles
+}
+
+// GetRemoteMembers 实时拉取远端托管平台仓库全量成员与权限（直属/继承、角色、Committer 与有效期）。
+func (s *RepoService) GetRemoteMembers(ctx context.Context, repoID uint) (*ManagedRepoMembersResult, error) {
+	if repoID == 0 {
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "Invalid repository ID")
+	}
+	repo, err := s.managedRepo.FindByID(ctx, repoID)
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			return nil, svcerr.NewServiceError(http.StatusNotFound, "目标代码仓不存在")
+		}
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询目标代码仓失败", err)
+	}
+	if s.codehubClient == nil {
+		return nil, svcerr.NewServiceError(http.StatusServiceUnavailable, "CodeHub 客户端未初始化")
+	}
+
+	rawMembers, err := s.codehubClient.GetRemoteRepoMembers(ctx, strconv.FormatUint(uint64(repo.ID), 10))
+	if err != nil {
+		return nil, svcerr.WrapServiceError(http.StatusBadGateway, fmt.Sprintf("获取远端代码仓成员失败: %v", err), err)
+	}
+
+	items := make([]ManagedRepoMemberVO, 0, len(rawMembers))
+	var summary ManagedRepoMembersSummary
+	summary.Total = len(rawMembers)
+
+	for _, m := range rawMembers {
+		inheritFrom := derefTrimmedString(m.InheritFrom)
+		inheritPath := derefTrimmedString(m.InheritFromPath)
+		isDirect := m.IsCurrentSourceMember || (inheritFrom == "" && inheritPath == "")
+		if isDirect {
+			summary.Direct++
+		} else {
+			summary.Inherited++
+		}
+		isCommitter := m.IsCommitter()
+		if isCommitter {
+			summary.Committer++
+		}
+		items = append(items, ManagedRepoMemberVO{
+			ID:                    m.ID,
+			Name:                  strings.TrimSpace(m.Name),
+			NameCn:                strings.TrimSpace(m.NameCn),
+			Username:              strings.TrimSpace(m.Username),
+			Email:                 strings.TrimSpace(m.Email),
+			AccessLevel:           m.AccessLevel,
+			RoleNames:             extractMemberRoleNames(m),
+			IsCommitter:           isCommitter,
+			IsCurrentSourceMember: isDirect,
+			InheritFrom:           inheritFrom,
+			InheritFromPath:       inheritPath,
+			JoinWay:               strings.TrimSpace(m.JoinWay),
+			ExpiresAt:             m.ExpiresAt,
+			State:                 strings.TrimSpace(m.State),
+			WebURL:                strings.TrimSpace(m.WebURL),
+		})
+	}
+
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].AccessLevel != items[j].AccessLevel {
+			return items[i].AccessLevel > items[j].AccessLevel
+		}
+		if items[i].IsCommitter != items[j].IsCommitter {
+			return items[i].IsCommitter
+		}
+		if items[i].IsCurrentSourceMember != items[j].IsCurrentSourceMember {
+			return items[i].IsCurrentSourceMember
+		}
+		ui := strings.ToLower(items[i].Username)
+		uj := strings.ToLower(items[j].Username)
+		if ui != uj {
+			return ui < uj
+		}
+		return items[i].ID < items[j].ID
+	})
+
+	return &ManagedRepoMembersResult{
+		RepoID:    repo.ID,
+		RepoName:  repo.Name,
+		FetchedAt: time.Now(),
+		Summary:   summary,
+		Items:     items,
 	}, nil
 }

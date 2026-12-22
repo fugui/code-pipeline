@@ -18,7 +18,7 @@ import { CreateGroupModal } from './components/CreateGroupModal'
 import { CreateRepoModal } from './components/CreateRepoModal'
 import { BatchEditModal } from './components/BatchEditModal'
 import { ActionDropdownMenu, type ActionDropdownItem } from './components/ActionDropdownMenu'
-import { AclModal, CreateBranchModal, UnmergedCleanupModal } from './components/AclModal'
+import { CreateBranchModal, UnmergedCleanupModal } from './components/AclModal'
 import { ComplianceRemediationModal } from './components/ComplianceRemediationModal'
 import './ManagedRepos.css'
 
@@ -375,7 +375,9 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         selectedBranchNames={actions.selectedBranchNames}
         auditingRepoId={actions.auditingRepoId}
         isCleaningBranches={actions.isCleaningBranches}
-        acls={actions.acls}
+        repoMembers={actions.repoMembers}
+        isLoadingRepoMembers={actions.isLoadingRepoMembers}
+        repoMembersError={actions.repoMembersError}
         linkageMap={data.linkageMap}
         isAdmin={isAdmin}
         currentUserId={data.currentUser?.id}
@@ -426,7 +428,11 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         onRenewComplianceExemption={actions.handleRenewComplianceExemption}
         onRevokeComplianceExemption={actions.handleRevokeComplianceExemption}
         onNotifyOwner={actions.handleNotifyOwner}
-        onOpenAddAcl={() => actions.setShowAddAclModal(true)}
+        onRefreshRepoMembers={() => {
+          if (actions.activeRepo) {
+            void actions.fetchRepoMembers(actions.activeRepo.id, true)
+          }
+        }}
         onNavigateBenchRepo={handleNavigateBenchRepo}
         onNavigateArchTree={handleNavigateArchTree}
         onNavigateApprovals={handleNavigateApprovals}
@@ -640,20 +646,6 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         onBranchSourceChange={actions.setNewBranchSource}
         onBranchNameErrorChange={actions.setBranchNameError}
         onSubmit={actions.handleCreateBranch}
-      />
-
-      <AclModal
-        open={actions.showAddAclModal}
-        principalType={actions.newAclPrincipalType}
-        principalID={actions.newAclPrincipalID}
-        principalName={actions.newAclPrincipalName}
-        accessLevel={actions.newAclLevel}
-        onClose={() => actions.setShowAddAclModal(false)}
-        onPrincipalTypeChange={actions.setNewAclPrincipalType}
-        onPrincipalIDChange={actions.setNewAclPrincipalID}
-        onPrincipalNameChange={actions.setNewAclPrincipalName}
-        onAccessLevelChange={actions.setNewAclLevel}
-        onSubmit={actions.handleAddAcl}
       />
 
       <UnmergedCleanupModal

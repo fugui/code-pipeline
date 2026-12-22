@@ -1282,11 +1282,6 @@
   font-weight: 600;
 }
 
-.code-mrepo-status-synced {
-  color: var(--color-success);
-  font-weight: 600;
-}
-
 .code-mrepo-branch-row-actions {
   display: inline-flex;
   gap: 6px;
@@ -1318,18 +1313,106 @@
   border: 1px solid var(--color-border-primary);
 }
 
-/* ACL Tab */
+/* 成员与权限只读 Tab */
 .code-mrepo-acl-desc {
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--color-text-secondary);
-}
-
-.code-mrepo-acl-badge {
-  font-size: 10px;
 }
 
 .code-mrepo-acl-name {
   font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.code-mrepo-member-header {
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.code-mrepo-member-header-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.code-mrepo-member-fetched {
+  font-size: 11px;
+  color: var(--color-text-muted);
+}
+
+.code-mrepo-member-summary {
+  padding: 10px 14px;
+}
+
+.code-mrepo-member-stat-num {
+  font-size: 18px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-primary);
+}
+
+.code-mrepo-member-stat-num--primary {
+  color: var(--color-primary);
+}
+
+.code-mrepo-member-stat-num--success {
+  color: var(--color-success);
+}
+
+.code-mrepo-member-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.code-mrepo-member-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-danger-border);
+  background: var(--color-danger-subtle);
+  color: var(--color-danger);
+  font-size: 12.5px;
+}
+
+.code-mrepo-member-empty {
+  text-align: center;
+  padding: 28px 16px;
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+
+.code-mrepo-member-empty-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.code-mrepo-member-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.code-mrepo-member-sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--color-text-secondary);
+}
+
+.code-mrepo-member-inherit {
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* 台账与架构 Tab */
@@ -1701,11 +1784,6 @@
   gap: 20px;
   align-items: center;
   margin-top: 4px;
-}
-
-.code-mrepo-radio-row--acl {
-  display: flex;
-  gap: 16px;
 }
 
 .code-mrepo-radio-label {
