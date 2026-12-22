@@ -11,7 +11,7 @@ interface ChipDef {
   key: LinkageFilterKey
   label: string
   count: number
-  variant: '' | 'success' | 'danger' | 'warning'
+  variant: '' | 'success' | 'info' | 'danger' | 'warning'
 }
 
 export const LinkageSummaryBar: React.FC<LinkageSummaryBarProps> = ({
@@ -27,6 +27,7 @@ export const LinkageSummaryBar: React.FC<LinkageSummaryBarProps> = ({
     ],
     [
       { key: 'linked_arch', label: '已绑架构', count: linkageStats.linked_arch, variant: 'success' },
+      { key: 'exempt_arch', label: '已豁免', count: linkageStats.exempt_arch, variant: 'info' },
       { key: 'unlinked_arch', label: '未关联架构', count: linkageStats.unlinked_arch, variant: '' },
     ],
     [

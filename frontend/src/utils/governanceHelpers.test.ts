@@ -4,6 +4,7 @@ import {
   STANDARD_EXEMPT_TAGS,
   buildTrendPolylinePoints,
   computeExemptionDaysLeft,
+  findMatchedExemptTag,
   formatDeltaPercent,
   formatDeltaScore,
   getQuadrantMeta,
@@ -77,5 +78,8 @@ describe('governanceHelpers', () => {
     assert.equal(hasExemptTag('legacy, 公共'), true);
     assert.equal(hasExemptTag('legacy, backend'), false);
     assert.equal(hasExemptTag('custom-exempt', ['custom-exempt']), true);
+    assert.equal(findMatchedExemptTag('legacy, 公共, 文档'), '公共');
+    assert.equal(findMatchedExemptTag('legacy, TOOL, backend'), 'TOOL');
+    assert.equal(findMatchedExemptTag('legacy, backend'), null);
   });
 });

@@ -84,16 +84,31 @@ export function toggleTagInString(raw: string, tag: string): string {
 }
 
 /**
+ * 查找标签字符串中命中的首个标准豁免标签（大小写不敏感），未命中返回 null。
+ */
+export function findMatchedExemptTag(
+  raw: string,
+  exemptTags: readonly string[] = STANDARD_EXEMPT_TAGS,
+): string | null {
+  const list = parseTagList(raw);
+  if (list.length === 0 || exemptTags.length === 0) return null;
+  const allowedSet = new Set(exemptTags.map((t) => t.trim().toLowerCase()).filter(Boolean));
+  for (const tag of list) {
+    if (allowedSet.has(tag.toLowerCase())) {
+      return tag;
+    }
+  }
+  return null;
+}
+
+/**
  * 判断标签字符串是否包含至少一个标准豁免标签（大小写不敏感）。
  */
 export function hasExemptTag(
   raw: string,
   exemptTags: readonly string[] = STANDARD_EXEMPT_TAGS,
 ): boolean {
-  const list = parseTagList(raw);
-  if (list.length === 0 || exemptTags.length === 0) return false;
-  const allowedSet = new Set(exemptTags.map((t) => t.trim().toLowerCase()).filter(Boolean));
-  return list.some((t) => allowedSet.has(t.toLowerCase()));
+  return findMatchedExemptTag(raw, exemptTags) !== null;
 }
 
 export function getQuadrantMeta(quadrant: string | undefined | null): QuadrantMeta {

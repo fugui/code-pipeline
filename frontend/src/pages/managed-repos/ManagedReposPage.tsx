@@ -16,8 +16,8 @@ import { RepoTable } from './components/RepoTable'
 import { RepoDetailDrawer } from './components/RepoDetailDrawer'
 import { CreateGroupModal } from './components/CreateGroupModal'
 import { CreateRepoModal } from './components/CreateRepoModal'
-import { EditRepoModal } from './components/EditRepoModal'
 import { BatchEditModal } from './components/BatchEditModal'
+import { ActionDropdownMenu, type ActionDropdownItem } from './components/ActionDropdownMenu'
 import { AclModal, CreateBranchModal, UnmergedCleanupModal } from './components/AclModal'
 import { ComplianceRemediationModal } from './components/ComplianceRemediationModal'
 import './ManagedRepos.css'
@@ -147,6 +147,32 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
     ? data.selectedGroup.full_path.split('/').filter(Boolean)
     : []
 
+  const groupMenuItems: ActionDropdownItem[] =
+    isAdmin && data.selectedGroup
+      ? !data.selectedGroup.parent_id
+        ? [
+            {
+              key: 'delete-root-group',
+              label: '移除根组',
+              icon: <Trash2 size={13} />,
+              tone: 'danger',
+              title: '从系统移除根组及其辖下所有同步数据',
+              onClick: () => actions.handleDeleteGroup(data.selectedGroup!),
+            },
+          ]
+        : [
+            {
+              key: 'toggle-hide-group',
+              label: data.selectedGroup.is_hidden ? '显示此组' : '隐藏此组',
+              icon: data.selectedGroup.is_hidden ? <Eye size={13} /> : <EyeOff size={13} />,
+              title: data.selectedGroup.is_hidden
+                ? '取消屏蔽隐藏，使此组重新在大盘和树节点中展示'
+                : '将该组屏蔽隐藏，默认不参与展示',
+              onClick: () => actions.handleToggleGroupHide(data.selectedGroup!),
+            },
+          ]
+      : []
+
   return (
     <div className={`code-split-layout${isEmbedded ? ' code-split-layout--embedded' : ''} code-mrepo-layout`}>
       <GroupTreeSidebar
@@ -166,7 +192,7 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
       />
 
       <div className="code-split-main code-mrepo-main-col">
-        {/* 当前组信息与快捷操作 */}
+        {/* 当前组信息与快捷操作（紧凑单行） */}
         <div className="code-card flex-between code-mrepo-header-card">
           <div className="code-mrepo-header-main">
             <h2 className="code-mrepo-header-title">
@@ -207,39 +233,11 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
                 </span>
               )}
             </h2>
-            <p className="code-mrepo-header-subtitle">
-              所有的代码仓创建与保护分支拉取，均受到统一策略校验和标准化下发。
-            </p>
           </div>
 
           <div className="flex-center gap-sm code-mrepo-header-actions">
             {isAdmin && data.selectedGroup && (
               <>
-                {!data.selectedGroup.parent_id ? (
-                  <button
-                    type="button"
-                    onClick={() => actions.handleDeleteGroup(data.selectedGroup!)}
-                    className="btn btn-danger code-mrepo-header-action-btn"
-                    title="从系统移除根组及其辖下所有同步数据"
-                  >
-                    <Trash2 size={15} />
-                    移除根组
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => actions.handleToggleGroupHide(data.selectedGroup!)}
-                    className="btn btn-secondary code-mrepo-header-action-btn"
-                    title={
-                      data.selectedGroup.is_hidden
-                        ? '取消屏蔽隐藏，使此组重新在大盘和树节点中展示'
-                        : '将该组屏蔽隐藏，默认不参与展示'
-                    }
-                  >
-                    {data.selectedGroup.is_hidden ? <Eye size={15} /> : <EyeOff size={15} />}
-                    {data.selectedGroup.is_hidden ? '显示此组' : '隐藏此组'}
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={actions.handleSyncGroup}
@@ -250,6 +248,11 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
                   <RefreshCw size={15} className={actions.isSyncingGroup ? 'animate-spin' : ''} />
                   同步此组
                 </button>
+                <ActionDropdownMenu
+                  items={groupMenuItems}
+                  ariaLabel="当前分组更多操作"
+                  triggerTitle="分组更多操作"
+                />
               </>
             )}
             <button
@@ -274,6 +277,7 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
             complianceRules={data.complianceRules}
             showArchived={data.showArchived}
             repoSearchQuery={data.repoSearchQuery}
+            hasActiveFilters={hasActiveFilters}
             systemProducts={data.systemProducts}
             systemSubsystems={data.systemSubsystems}
             selectedRepoIds={actions.selectedRepoIds}
@@ -308,6 +312,7 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
               data.fetchRepos(data.selectedGroup?.id, checked)
             }}
             onRepoSearchChange={data.setRepoSearchQuery}
+            onResetFilters={handleResetFilters}
             onBatchOffboard={() => actions.handleOffboardRepos(actions.selectedRepoIds)}
             onOpenBatchEdit={actions.openBatchEditDrawer}
             onClearSelection={() => actions.setSelectedRepoIds([])}
@@ -315,6 +320,7 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
 
           <RepoTable
             isAdmin={isAdmin}
+            currentUserId={data.currentUser?.id}
             isEmbedded={isEmbedded}
             paginatedRepos={data.paginatedRepos}
             totalItems={data.totalItems}
@@ -322,9 +328,10 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
             hasAnyGroups={data.groups.length > 0}
             linkageMap={data.linkageMap}
             complianceMap={data.complianceMap}
+            exemptRepoTags={data.exemptRepoTags}
             selectedRepoIds={actions.selectedRepoIds}
             busyActionRepoId={actions.busyActionRepoId}
-            isAuditing={actions.isAuditing}
+            auditingRepoId={actions.auditingRepoId}
             sortField={data.sortField}
             sortOrder={data.sortOrder}
             onSort={data.handleSort}
@@ -366,7 +373,7 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         branches={actions.branches}
         branchStatusFilter={actions.branchStatusFilter}
         selectedBranchNames={actions.selectedBranchNames}
-        isAuditing={actions.isAuditing}
+        auditingRepoId={actions.auditingRepoId}
         isCleaningBranches={actions.isCleaningBranches}
         acls={actions.acls}
         linkageMap={data.linkageMap}
@@ -385,6 +392,12 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         exemptRepoTags={data.exemptRepoTags}
         systemUsers={data.systemUsers}
         systemDepartments={data.systemDepartments}
+        systemProducts={data.systemProducts}
+        systemSubsystems={data.systemSubsystems}
+        editProductID={actions.editProductID}
+        editForm={actions.editForm}
+        editMemberQuery={actions.editMemberQuery}
+        isSavingEdit={actions.isSavingEdit}
         bindArchMode={actions.bindArchMode}
         bindArchBindings={actions.bindArchBindings}
         bindExemptTags={actions.bindExemptTags}
@@ -418,9 +431,15 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         onNavigateArchTree={handleNavigateArchTree}
         onNavigateApprovals={handleNavigateApprovals}
         onOpenEditDrawer={actions.openEditDrawer}
+        onToggleArchive={actions.handleToggleRepoArchive}
         onRetrySync={actions.handleRetrySync}
         onOffboardRepo={(repoId) => actions.handleOffboardRepos([repoId])}
         onRefreshArchTree={data.fetchArchTree}
+        onEditProductIDChange={actions.setEditProductID}
+        onEditFormChange={actions.setEditForm}
+        onEditMemberQueryChange={actions.setEditMemberQuery}
+        onResetEditForm={actions.handleResetEditForm}
+        onSubmitEditRepo={actions.handleSaveEditRepo}
         onBindArchModeChange={actions.setBindArchMode}
         onBindArchBindingsChange={actions.setBindArchBindings}
         onBindExemptTagsChange={actions.setBindExemptTags}
@@ -593,24 +612,6 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
           </div>
         </form>
       </Modal>
-
-      <EditRepoModal
-        editingRepo={actions.editingRepo}
-        editProductID={actions.editProductID}
-        editForm={actions.editForm}
-        editMemberQuery={actions.editMemberQuery}
-        isSavingEdit={actions.isSavingEdit}
-        systemUsers={data.systemUsers}
-        systemDepartments={data.systemDepartments}
-        systemProducts={data.systemProducts}
-        systemSubsystems={data.systemSubsystems}
-        exemptRepoTags={data.exemptRepoTags}
-        onClose={() => actions.setEditingRepo(null)}
-        onEditProductIDChange={actions.setEditProductID}
-        onEditFormChange={actions.setEditForm}
-        onEditMemberQueryChange={actions.setEditMemberQuery}
-        onSubmit={actions.handleSaveEditRepo}
-      />
 
       <BatchEditModal
         open={actions.showBatchEditDrawer}

@@ -1,8 +1,11 @@
+import { STANDARD_EXEMPT_TAGS, hasExemptTag } from './governanceHelpers.ts';
+
 export type LinkageFilterKey =
   | 'all'
   | 'linked_bench'
   | 'unlinked_bench'
   | 'linked_arch'
+  | 'exempt_arch'
   | 'unlinked_arch'
   | 'sync_failed'
   | 'archived_warning';
@@ -46,6 +49,7 @@ export interface ManagedRepoLinkageStats {
   linked_bench: number;
   unlinked_bench: number;
   linked_arch: number;
+  exempt_arch: number;
   unlinked_arch: number;
   sync_failed: number;
   archived_still_active: number;
@@ -53,12 +57,13 @@ export interface ManagedRepoLinkageStats {
 
 export interface ManagedRepoLinkageCandidate {
   id: number;
+  tags?: string;
   is_archived?: boolean;
   sync_to_bench?: boolean;
   bench_sync_status?: string;
 }
 
-export type ManagedDrawerTab = 'branches' | 'acl' | 'links' | 'compliance';
+export type ManagedDrawerTab = 'links' | 'branches' | 'compliance' | 'acl' | 'settings';
 
 export interface ManagedRepoDeepLink {
   repoId: number;
@@ -104,6 +109,7 @@ export interface BatchEditManagedRepoForm {
 export function computeManagedRepoLinkageStats(
   repos: ManagedRepoLinkageCandidate[],
   linkageMap: Record<string, ManagedRepoLinkageItem | undefined>,
+  exemptTags: readonly string[] = STANDARD_EXEMPT_TAGS,
 ): ManagedRepoLinkageStats {
   const stats: ManagedRepoLinkageStats = {
     total: repos.length,
@@ -111,6 +117,7 @@ export function computeManagedRepoLinkageStats(
     linked_bench: 0,
     unlinked_bench: 0,
     linked_arch: 0,
+    exempt_arch: 0,
     unlinked_arch: 0,
     sync_failed: 0,
     archived_still_active: 0,
@@ -138,6 +145,8 @@ export function computeManagedRepoLinkageStats(
     const archCount = linkage?.arch_modules?.length ?? 0;
     if (archCount > 0) {
       stats.linked_arch += 1;
+    } else if (hasExemptTag(repo.tags || '', exemptTags)) {
+      stats.exempt_arch += 1;
     } else {
       stats.unlinked_arch += 1;
     }
@@ -153,6 +162,7 @@ export function matchesLinkageFilter(
   repo: ManagedRepoLinkageCandidate,
   linkage: ManagedRepoLinkageItem | undefined,
   filter: LinkageFilterKey,
+  exemptTags: readonly string[] = STANDARD_EXEMPT_TAGS,
 ): boolean {
   switch (filter) {
     case 'all':
@@ -163,8 +173,10 @@ export function matchesLinkageFilter(
       return !linkage?.bench_repo;
     case 'linked_arch':
       return (linkage?.arch_modules?.length ?? 0) > 0;
+    case 'exempt_arch':
+      return (linkage?.arch_modules?.length ?? 0) === 0 && hasExemptTag(repo.tags || '', exemptTags);
     case 'unlinked_arch':
-      return (linkage?.arch_modules?.length ?? 0) === 0;
+      return (linkage?.arch_modules?.length ?? 0) === 0 && !hasExemptTag(repo.tags || '', exemptTags);
     case 'sync_failed':
       return repo.bench_sync_status === 'failed';
     case 'archived_warning':
@@ -175,7 +187,7 @@ export function matchesLinkageFilter(
 }
 
 /**
- * 解析 URL 查询参数中的深链目标（?repo_id=<id>&tab=links|branches|acl|compliance）。
+ * 解析 URL 查询参数中的深链目标（?repo_id=<id>&tab=links|branches|acl|compliance|settings）。
  */
 export function parseManagedRepoDeepLink(searchParams: URLSearchParams): ManagedRepoDeepLink | null {
   const rawId = searchParams.get('repo_id');
@@ -188,7 +200,11 @@ export function parseManagedRepoDeepLink(searchParams: URLSearchParams): Managed
 
   const rawTab = searchParams.get('tab');
   const tab: ManagedDrawerTab =
-    rawTab === 'branches' || rawTab === 'acl' || rawTab === 'links' || rawTab === 'compliance'
+    rawTab === 'branches' ||
+    rawTab === 'acl' ||
+    rawTab === 'links' ||
+    rawTab === 'compliance' ||
+    rawTab === 'settings'
       ? rawTab
       : 'links';
 

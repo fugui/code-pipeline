@@ -150,7 +150,7 @@ export function useManagedRepoActions({
   const [activeRepo, setActiveRepo] = useState<ManagedRepository | null>(null)
   const [branches, setBranches] = useState<BranchMonitor[]>([])
   const [branchStatusFilter, setBranchStatusFilter] = useState<string>('all')
-  const [isAuditing, setIsAuditing] = useState(false)
+  const [auditingRepoId, setAuditingRepoId] = useState<number | null>(null)
   const [selectedBranchNames, setSelectedBranchNames] = useState<string[]>([])
   const [isCleaningBranches, setIsCleaningBranches] = useState(false)
   const [activeTab, setActiveTab] = useState<ManagedDrawerTab>('branches')
@@ -176,8 +176,7 @@ export function useManagedRepoActions({
   const [isBatchProcessing, setIsBatchProcessing] = useState(false)
   const [isSyncingGroup, setIsSyncingGroup] = useState(false)
 
-  // 单个编辑元数据抽屉状态
-  const [editingRepo, setEditingRepo] = useState<ManagedRepository | null>(null)
+  // 单个编辑元数据表单状态（已合并入单仓管控抽屉「基本信息」Tab）
   const [editProductID, setEditProductID] = useState<number | ''>('')
   const [editForm, setEditForm] = useState<EditManagedRepoForm>(INITIAL_EDIT_FORM)
   const [editMemberQuery, setEditMemberQuery] = useState('')
@@ -377,9 +376,37 @@ export function useManagedRepoActions({
     [apiBase, token],
   )
 
+  const initEditFormForRepo = useCallback(
+    (repo: ManagedRepository) => {
+      const subObj = systemSubsystems.find(s => s.id === repo.subsystem_id)
+      const resolvedProdId = repo.subsystem?.parent_id ?? subObj?.parent_id ?? ''
+      setEditProductID(resolvedProdId || '')
+      setEditMemberQuery('')
+      setEditForm({
+        owner_id: repo.owner_id || '',
+        department_id: repo.department_id ?? '',
+        subsystem_id: repo.subsystem_id ?? '',
+        default_branch: repo.default_branch || 'master',
+        language: repo.language || 'C',
+        machine_types: repo.machine_type
+          ? repo.machine_type
+              .split(',')
+              .map(s => s.trim())
+              .filter(Boolean)
+          : [],
+        tags: repo.tags || '',
+        related_members: Array.isArray(repo.related_members) ? repo.related_members : [],
+        description: repo.description || '',
+        sync_to_bench: Boolean(repo.sync_to_bench),
+      })
+    },
+    [systemSubsystems],
+  )
+
   const handleOpenControlDrawer = useCallback(
-    (repo: ManagedRepository, targetTab: ManagedDrawerTab = 'branches') => {
+    (repo: ManagedRepository, targetTab: ManagedDrawerTab = 'links') => {
       setActiveRepo(repo)
+      initEditFormForRepo(repo)
       setBindArchMode('existing')
       setBindArchBindings([])
       setBindExemptTags('')
@@ -402,7 +429,7 @@ export function useManagedRepoActions({
         void fetchRepoComplianceData(repo.id)
       }
     },
-    [fetchBranchAudits, handleOpenAclManager, fetchArchTree, fetchRepoComplianceData],
+    [initEditFormForRepo, fetchBranchAudits, handleOpenAclManager, fetchArchTree, fetchRepoComplianceData],
   )
 
   const handleDrawerTabChange = useCallback(
@@ -411,11 +438,13 @@ export function useManagedRepoActions({
       if (!activeRepo) return
       if (tab === 'links') {
         fetchArchTree()
+      } else if (tab === 'settings') {
+        initEditFormForRepo(activeRepo)
       } else if (tab === 'compliance' && !complianceReport && !isLoadingCompliance) {
         void fetchRepoComplianceData(activeRepo.id)
       }
     },
-    [activeRepo, complianceReport, isLoadingCompliance, fetchArchTree, fetchRepoComplianceData],
+    [activeRepo, complianceReport, isLoadingCompliance, fetchArchTree, initEditFormForRepo, fetchRepoComplianceData],
   )
 
   const handleTriggerComplianceAudit = useCallback(
@@ -602,14 +631,14 @@ export function useManagedRepoActions({
 
   const handleTriggerAudit = useCallback(
     (repoId: number) => {
-      setIsAuditing(true)
+      setAuditingRepoId(repoId)
       triggerManagedRepoBranchAudit(repoId, { apiBase, token })
         .then(() => {
           showToast('success', '分支活跃度增量分析审计成功！')
           fetchBranchAudits(repoId, branchStatusFilter)
         })
         .catch(err => showToast('error', `启动审计失败: ${getErrorMessage(err, '审计分析请求失败')}`))
-        .finally(() => setIsAuditing(false))
+        .finally(() => setAuditingRepoId(prev => (prev === repoId ? null : prev)))
     },
     [apiBase, token, showToast, fetchBranchAudits, branchStatusFilter],
   )
@@ -860,41 +889,31 @@ export function useManagedRepoActions({
 
   const openEditDrawer = useCallback(
     (repo: ManagedRepository) => {
-      const subObj = systemSubsystems.find(s => s.id === repo.subsystem_id)
-      const resolvedProdId = repo.subsystem?.parent_id ?? subObj?.parent_id ?? ''
-      setEditingRepo(repo)
-      setEditProductID(resolvedProdId || '')
-      setEditMemberQuery('')
-      setEditForm({
-        owner_id: repo.owner_id || '',
-        department_id: repo.department_id ?? '',
-        subsystem_id: repo.subsystem_id ?? '',
-        default_branch: repo.default_branch || 'master',
-        language: repo.language || 'C',
-        machine_types: repo.machine_type
-          ? repo.machine_type
-              .split(',')
-              .map(s => s.trim())
-              .filter(Boolean)
-          : [],
-        tags: repo.tags || '',
-        related_members: Array.isArray(repo.related_members) ? repo.related_members : [],
-        description: repo.description || '',
-        sync_to_bench: Boolean(repo.sync_to_bench),
-      })
+      if (activeRepo?.id === repo.id) {
+        initEditFormForRepo(repo)
+        setActiveTab('settings')
+        return
+      }
+      handleOpenControlDrawer(repo, 'settings')
     },
-    [systemSubsystems],
+    [activeRepo?.id, initEditFormForRepo, handleOpenControlDrawer],
   )
+
+  const handleResetEditForm = useCallback(() => {
+    if (activeRepo) {
+      initEditFormForRepo(activeRepo)
+    }
+  }, [activeRepo, initEditFormForRepo])
 
   const handleSaveEditRepo = useCallback(
     async (e: React.FormEvent) => {
       e.preventDefault()
-      if (!editingRepo) return
+      if (!activeRepo) return
       setIsSavingEdit(true)
       try {
         const data = await updateManagedRepo(
-          editingRepo.id,
-          buildEditRepoPayload(editForm, Boolean(editingRepo.sync_to_bench)),
+          activeRepo.id,
+          buildEditRepoPayload(editForm, Boolean(activeRepo.sync_to_bench)),
           {
             apiBase,
             token,
@@ -903,17 +922,17 @@ export function useManagedRepoActions({
         if (data.sync_warning) {
           showToast('warning', `本地已保存，但同步 CodeBench 失败：${data.sync_warning}`)
         } else {
-          showToast('success', `代码仓 "${editingRepo.name}" 元数据已更新`)
+          showToast('success', `代码仓 "${activeRepo.name}" 元数据已更新`)
         }
-        setEditingRepo(null)
         fetchRepos(selectedGroup?.id)
+        fetchLinkageSummary()
       } catch (err) {
         showToast('error', getErrorMessage(err, '保存元数据失败'))
       } finally {
         setIsSavingEdit(false)
       }
     },
-    [editingRepo, editForm, apiBase, token, showToast, fetchRepos, selectedGroup?.id],
+    [activeRepo, editForm, apiBase, token, showToast, fetchRepos, fetchLinkageSummary, selectedGroup?.id],
   )
 
   const openBatchEditDrawer = useCallback(() => {
@@ -1325,7 +1344,7 @@ export function useManagedRepoActions({
     branches,
     branchStatusFilter,
     setBranchStatusFilter,
-    isAuditing,
+    auditingRepoId,
     selectedBranchNames,
     setSelectedBranchNames,
     isCleaningBranches,
@@ -1349,8 +1368,6 @@ export function useManagedRepoActions({
     busyActionRepoId,
     isBatchProcessing,
     isSyncingGroup,
-    editingRepo,
-    setEditingRepo,
     editProductID,
     setEditProductID,
     editForm,
@@ -1358,6 +1375,7 @@ export function useManagedRepoActions({
     editMemberQuery,
     setEditMemberQuery,
     isSavingEdit,
+    handleResetEditForm,
     showBatchEditDrawer,
     setShowBatchEditDrawer,
     batchProductID,

@@ -12,14 +12,14 @@ import {
   Edit3,
   ExternalLink,
   FolderPlus,
-  GitBranch,
-  Layers,
   Plus,
   RefreshCw,
   RotateCcw,
   Shield,
+  SlidersHorizontal,
 } from 'lucide-react'
 import type { ManagedDrawerTab, ManagedRepoLinkageItem } from '../../../utils/managedRepoLinkage'
+import { findMatchedExemptTag } from '../../../utils/governanceHelpers'
 import { getComplianceGradeTone } from '../../../utils/complianceHelpers'
 import type { RepoComplianceReport } from '../../../types'
 import {
@@ -29,9 +29,11 @@ import {
   type RepoSortField,
   type SortOrder,
 } from '../types'
+import { ActionDropdownMenu, type ActionDropdownItem } from './ActionDropdownMenu'
 
 export interface RepoTableProps {
   isAdmin: boolean
+  currentUserId?: number
   isEmbedded: boolean
   paginatedRepos: ManagedRepository[]
   totalItems: number
@@ -39,9 +41,10 @@ export interface RepoTableProps {
   hasAnyGroups: boolean
   linkageMap: Record<string, ManagedRepoLinkageItem>
   complianceMap: Record<string, RepoComplianceReport>
+  exemptRepoTags: string[]
   selectedRepoIds: number[]
   busyActionRepoId: number | null
-  isAuditing: boolean
+  auditingRepoId: number | null
   sortField: RepoSortField
   sortOrder: SortOrder
   onSort: (field: 'name' | 'branch_count' | 'last_commit_time') => void
@@ -60,6 +63,7 @@ export interface RepoTableProps {
 
 export const RepoTable: React.FC<RepoTableProps> = ({
   isAdmin,
+  currentUserId,
   isEmbedded,
   paginatedRepos,
   totalItems,
@@ -67,9 +71,10 @@ export const RepoTable: React.FC<RepoTableProps> = ({
   hasAnyGroups,
   linkageMap,
   complianceMap,
+  exemptRepoTags,
   selectedRepoIds,
   busyActionRepoId,
-  isAuditing,
+  auditingRepoId,
   sortField,
   sortOrder,
   onSort,
@@ -104,24 +109,21 @@ export const RepoTable: React.FC<RepoTableProps> = ({
                   />
                 </th>
               )}
-              <th className="code-mrepo-th-id">仓库 ID</th>
               <th
                 onClick={() => onSort('name')}
                 className="cursor-pointer"
                 title="点击按仓库名称排序"
               >
-                仓库名称 {sortField === 'name' ? (sortOrder === 'asc' ? '↑' : '↓') : '↕'}
+                仓库信息 {sortField === 'name' ? (sortOrder === 'asc' ? '↑' : '↓') : '↕'}
               </th>
-              <th>所属嵌套组</th>
-              <th>Bench 纳管态</th>
-              <th>架构关联</th>
+              <th>纳管与架构</th>
               <th>合规状态</th>
               <th
                 onClick={() => onSort('branch_count')}
                 className="cursor-pointer"
                 title="点击按分支总数排序"
               >
-                分支数 (活/僵/已合并){' '}
+                分支健康{' '}
                 {sortField === 'branch_count' ? (sortOrder === 'asc' ? '↑' : '↓') : '↕'}
               </th>
               <th
@@ -129,7 +131,7 @@ export const RepoTable: React.FC<RepoTableProps> = ({
                 className="cursor-pointer"
                 title="点击按最新提交时间排序"
               >
-                最新提交时间{' '}
+                最新提交{' '}
                 {sortField === 'last_commit_time' ? (sortOrder === 'asc' ? '↑' : '↓') : '↕'}
               </th>
               <th className="code-mrepo-th-actions">操作</th>
@@ -139,7 +141,7 @@ export const RepoTable: React.FC<RepoTableProps> = ({
             {paginatedRepos.length === 0 ? (
               <EmptyState
                 inTable
-                colSpan={isAdmin ? 10 : 9}
+                colSpan={isAdmin ? 7 : 6}
                 type={hasActiveFilters ? 'search' : 'folder'}
                 title={hasActiveFilters ? '未找到匹配的被管代码仓' : '暂无被管代码仓'}
                 description={
@@ -185,8 +187,64 @@ export const RepoTable: React.FC<RepoTableProps> = ({
                 const linkage = linkageMap[String(r.id)]
                 const benchRepo = linkage?.bench_repo || null
                 const archModules = linkage?.arch_modules || []
+                const matchedExemptTag =
+                  archModules.length === 0 ? findMatchedExemptTag(r.tags || '', exemptRepoTags) : null
                 const isChecked = selectedRepoIds.includes(r.id)
                 const isRowBusy = busyActionRepoId === r.id
+                const isRowAuditing = auditingRepoId === r.id
+                const isOwner = Boolean(currentUserId && r.owner_id > 0 && r.owner_id === currentUserId)
+                const needsBenchSync = Boolean(
+                  isAdmin &&
+                    (r.bench_sync_status === 'failed' ||
+                      linkage?.metadata_drift ||
+                      (r.sync_to_bench && !benchRepo)),
+                )
+
+                const menuItems: ActionDropdownItem[] = []
+                if (isAdmin) {
+                  menuItems.push({
+                    key: 'edit',
+                    label: '编辑元数据',
+                    icon: <Edit3 size={13} />,
+                    onClick: () => onOpenEditDrawer(r),
+                  })
+                }
+                menuItems.push({
+                  key: 'audit',
+                  label: isRowAuditing ? '分支审计中...' : '触发分支审计',
+                  icon: <RefreshCw size={13} className={isRowAuditing ? 'animate-spin' : ''} />,
+                  disabled: isRowAuditing || r.is_archived,
+                  title: r.is_archived ? '已归档仓库无法审计分析' : '手动即时触发该代码仓的分支审计分析',
+                  onClick: () => onTriggerAudit(r.id),
+                })
+                if (needsBenchSync) {
+                  menuItems.push({
+                    key: 'retry-sync',
+                    label: r.bench_sync_status === 'failed' ? '重试同步 CodeBench' : '立即同步 CodeBench',
+                    icon: <RotateCcw size={13} />,
+                    disabled: isRowBusy,
+                    onClick: () => onRetrySync(r.id),
+                  })
+                }
+                if (!r.is_archived && (isAdmin || isOwner)) {
+                  menuItems.push({
+                    key: 'archive',
+                    label: '发起归档审批',
+                    icon: <Archive size={13} />,
+                    tone: 'danger',
+                    dividerBefore: true,
+                    onClick: () => onToggleArchive(r),
+                  })
+                } else if (r.is_archived && isAdmin) {
+                  menuItems.push({
+                    key: 'restore',
+                    label: '恢复归档',
+                    icon: <RotateCcw size={13} />,
+                    tone: 'success',
+                    dividerBefore: true,
+                    onClick: () => onToggleArchive(r),
+                  })
+                }
 
                 return (
                   <tr key={r.id} className={r.is_archived ? 'code-mrepo-row--archived' : ''}>
@@ -200,7 +258,6 @@ export const RepoTable: React.FC<RepoTableProps> = ({
                         />
                       </td>
                     )}
-                    <td className="text-secondary">{r.id}</td>
                     <td className="code-mrepo-td-name">
                       <div className="code-mrepo-name-col">
                         <div className="code-mrepo-name-row">
@@ -218,6 +275,7 @@ export const RepoTable: React.FC<RepoTableProps> = ({
                           ) : (
                             <span>{r.name}</span>
                           )}
+                          <span className="code-mrepo-id-tag">#{r.id}</span>
                           {r.is_archived && (
                             <span className="code-mrepo-tag-badge code-mrepo-tag-badge--archived">
                               已归档
@@ -242,59 +300,44 @@ export const RepoTable: React.FC<RepoTableProps> = ({
                               )
                             })}
                         </div>
-                        {(r.owner || r.subsystem || r.department) && (
-                          <div className="code-mrepo-submeta">
-                            {r.owner && <span>责任人: {r.owner.name || r.owner.username}</span>}
-                            {r.subsystem && (
-                              <span>
-                                子系统:{' '}
-                                {r.subsystem.parent?.name
-                                  ? `${r.subsystem.parent.name} / ${r.subsystem.name}`
-                                  : r.subsystem.name}
-                              </span>
-                            )}
-                            {r.department &&
-                              (() => {
-                                const fullPath = getDepartmentDisplayPath(r.department)
-                                return (
-                                  <span title={fullPath}>
-                                    部门: {getShortDepartmentPath(fullPath, 2)}
-                                  </span>
-                                )
-                              })()}
-                          </div>
-                        )}
+                        <div className="code-mrepo-submeta">
+                          <span className="code-mrepo-submeta-group" title={r.group?.full_path || 'Default'}>
+                            {r.group?.full_path || 'Default'}
+                          </span>
+                          {r.owner && <span>责任人: {r.owner.name || r.owner.username}</span>}
+                          {r.department &&
+                            (() => {
+                              const fullPath = getDepartmentDisplayPath(r.department)
+                              return (
+                                <span title={fullPath}>
+                                  {getShortDepartmentPath(fullPath, 2)}
+                                </span>
+                              )
+                            })()}
+                          {r.subsystem && (
+                            <span>
+                              {r.subsystem.parent?.name
+                                ? `${r.subsystem.parent.name} / ${r.subsystem.name}`
+                                : r.subsystem.name}
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </td>
                     <td className="code-mrepo-td-cell">
-                      <span className="code-badge code-mrepo-tag-badge--group">
-                        {r.group?.full_path || 'Default'}
-                      </span>
-                    </td>
-                    <td className="code-mrepo-td-cell">
                       <div className="code-mrepo-cell-stack">
-                        {r.bench_sync_status === 'failed' ? (
-                          <div className="code-mrepo-cell-row">
-                            <span
-                              className="code-mrepo-pill code-mrepo-pill--danger"
-                              title={r.bench_sync_error || '推送至 CodeBench 失败'}
+                        <div className="code-mrepo-cell-row">
+                          {r.bench_sync_status === 'failed' ? (
+                            <button
+                              type="button"
+                              onClick={() => onOpenControlDrawer(r, 'links')}
+                              className="code-mrepo-pill code-mrepo-pill--danger code-mrepo-pill--clickable"
+                              title={r.bench_sync_error || '推送至 CodeBench 失败，点击查看详情'}
                             >
                               <AlertTriangle size={11} /> 同步失败
-                            </span>
-                            {isAdmin && (
-                              <button
-                                type="button"
-                                disabled={isRowBusy}
-                                onClick={() => onRetrySync(r.id)}
-                                className="code-mrepo-inline-action"
-                              >
-                                <RotateCcw size={11} /> 重试
-                              </button>
-                            )}
-                          </div>
-                        ) : benchRepo ? (
-                          <>
-                            <div className="code-mrepo-cell-row">
+                            </button>
+                          ) : benchRepo ? (
+                            <>
                               {isEmbedded ? (
                                 <button
                                   type="button"
@@ -314,94 +357,74 @@ export const RepoTable: React.FC<RepoTableProps> = ({
                                   台账已停用
                                 </span>
                               )}
-                            </div>
-                            {linkage?.metadata_drift && (
-                              <div className="code-mrepo-cell-row--tight">
+                              {linkage?.metadata_drift && (
                                 <span
                                   className="code-mrepo-pill code-mrepo-pill--warning"
-                                  title="上游元数据与 CodeBench 台账存在差异"
+                                  title="上游元数据与 CodeBench 台账存在差异，可在更多菜单重新同步"
                                 >
-                                  元数据漂移
+                                  漂移
                                 </span>
-                                {isAdmin && (
-                                  <button
-                                    type="button"
-                                    disabled={isRowBusy}
-                                    onClick={() => onRetrySync(r.id)}
-                                    className="code-mrepo-inline-action"
-                                    title="重新对齐至 CodeBench"
-                                  >
-                                    同步
-                                  </button>
-                                )}
-                              </div>
-                            )}
-                            {r.is_archived && benchRepo.is_active && (
-                              <span
-                                className="code-mrepo-pill code-mrepo-pill--warning"
-                                title="托管平台已归档，但 CodeBench 仍处于活跃状态"
-                              >
-                                归档仍活跃
-                              </span>
-                            )}
-                          </>
-                        ) : r.sync_to_bench ? (
-                          <div className="code-mrepo-cell-row">
+                              )}
+                              {r.is_archived && benchRepo.is_active && (
+                                <span
+                                  className="code-mrepo-pill code-mrepo-pill--warning"
+                                  title="托管平台已归档，但 CodeBench 仍处于活跃状态"
+                                >
+                                  归档仍活跃
+                                </span>
+                              )}
+                            </>
+                          ) : r.sync_to_bench ? (
                             <span className="code-mrepo-pill code-mrepo-pill--warning">待同步</span>
-                            {isAdmin && (
-                              <button
-                                type="button"
-                                disabled={isRowBusy}
-                                onClick={() => onRetrySync(r.id)}
-                                className="code-mrepo-inline-action"
-                              >
-                                <RotateCcw size={11} /> 同步
-                              </button>
-                            )}
-                          </div>
-                        ) : (
-                          <div className="code-mrepo-cell-row">
+                          ) : (
                             <span
                               className="code-mrepo-pill code-mrepo-pill--muted"
                               title="请在「台账与架构」中申请绑定架构模块或提交公共/工具仓豁免纳管"
                             >
                               未纳管
                             </span>
-                          </div>
-                        )}
-                      </div>
-                    </td>
-                    <td className="code-mrepo-td-cell">
-                      <div className="code-mrepo-cell-stack">
-                        {archModules.length > 0 ? (
-                          <button
-                            type="button"
-                            onClick={() => onOpenControlDrawer(r, 'links')}
-                            className="code-mrepo-pill code-mrepo-pill--primary code-mrepo-pill--clickable"
-                            title={archModules.map(m => m.full_path).join('\n')}
-                          >
-                            <Layers size={11} /> 已绑 {archModules.length} 模块
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => onOpenControlDrawer(r, 'links')}
-                            className="code-mrepo-pill code-mrepo-pill--muted code-mrepo-pill--clickable"
-                            title="点击申请绑定架构模块或豁免纳管"
-                          >
-                            未绑模块
-                          </button>
-                        )}
-                        {linkage?.pending_arch_bind_approval_id && (
-                          <button
-                            type="button"
-                            onClick={() => onOpenControlDrawer(r, 'links')}
-                            className="code-mrepo-pill code-mrepo-pill--warning code-mrepo-pill--clickable"
-                            title={`架构绑定审批单 #${linkage.pending_arch_bind_approval_id} 待审核`}
-                          >
-                            绑定审批中 #{linkage.pending_arch_bind_approval_id}
-                          </button>
-                        )}
+                          )}
+                        </div>
+                        <div className="code-mrepo-cell-row">
+                          {archModules.length > 0 ? (
+                            <button
+                              type="button"
+                              onClick={() => onOpenControlDrawer(r, 'links')}
+                              className="code-mrepo-pill code-mrepo-pill--primary code-mrepo-pill--clickable"
+                              title={archModules.map(m => m.full_path).join('\n')}
+                            >
+                              已绑 {archModules.length} 模块
+                            </button>
+                          ) : matchedExemptTag ? (
+                            <button
+                              type="button"
+                              onClick={() => onOpenControlDrawer(r, 'links')}
+                              className="code-mrepo-pill code-mrepo-pill--info code-mrepo-pill--clickable"
+                              title={`命中豁免标签：${r.tags || matchedExemptTag}`}
+                            >
+                              已豁免 · {matchedExemptTag}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => onOpenControlDrawer(r, 'links')}
+                              className="code-mrepo-pill code-mrepo-pill--muted code-mrepo-pill--clickable"
+                              title="点击申请绑定架构模块或豁免纳管"
+                            >
+                              未绑架构
+                            </button>
+                          )}
+                          {linkage?.pending_arch_bind_approval_id && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenControlDrawer(r, 'links')}
+                              className="code-mrepo-pill code-mrepo-pill--warning code-mrepo-pill--clickable"
+                              title={`架构绑定/豁免审批单 #${linkage.pending_arch_bind_approval_id} 待审核`}
+                            >
+                              审批中 #{linkage.pending_arch_bind_approval_id}
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </td>
                     <td className="code-mrepo-td-cell">
@@ -445,10 +468,13 @@ export const RepoTable: React.FC<RepoTableProps> = ({
                       })()}
                     </td>
                     <td className="code-mrepo-td-cell">
-                      <div className="code-mrepo-cell-row">
-                        <span className="code-mrepo-branch-total" title="分支总数">
-                          共 {r.branch_count || 0}
-                        </span>
+                      <button
+                        type="button"
+                        onClick={() => onOpenControlDrawer(r, 'branches')}
+                        className="code-mrepo-branch-trigger"
+                        title="点击查看分支审计与清理详情"
+                      >
+                        <span className="code-mrepo-branch-total">共 {r.branch_count || 0}</span>
                         {(r.branch_count || 0) > 0 && (
                           <>
                             <span
@@ -471,7 +497,7 @@ export const RepoTable: React.FC<RepoTableProps> = ({
                             </span>
                           </>
                         )}
-                      </div>
+                      </button>
                     </td>
                     <td className="code-mrepo-td-time">
                       {formatLastCommitTime(r.last_commit_time)}
@@ -480,49 +506,17 @@ export const RepoTable: React.FC<RepoTableProps> = ({
                       <div className="code-mrepo-row-actions">
                         <button
                           type="button"
-                          onClick={() => onOpenControlDrawer(r, 'branches')}
+                          onClick={() => onOpenControlDrawer(r, 'links')}
                           className="btn btn-secondary btn-small"
-                          title="查看仓库管控大盘、分支审计与台账架构"
+                          title="打开单仓管控工作台"
                         >
-                          <GitBranch size={13} /> 管控
+                          <SlidersHorizontal size={13} /> 管控
                         </button>
-                        {isAdmin && (
-                          <button
-                            type="button"
-                            onClick={() => onOpenEditDrawer(r)}
-                            className="btn btn-secondary btn-small"
-                            title="编辑仓库元数据（单向同步至 CodeBench）"
-                          >
-                            <Edit3 size={13} /> 编辑
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          disabled={isAuditing || r.is_archived}
-                          onClick={() => onTriggerAudit(r.id)}
-                          className="btn btn-secondary btn-small"
-                          title={
-                            r.is_archived
-                              ? '已归档仓库无法审计分析'
-                              : '手动即时触发该代码仓的分支审计分析'
-                          }
-                        >
-                          <RefreshCw size={13} className={isAuditing ? 'animate-spin' : ''} />
-                        </button>
-                        {isAdmin && (
-                          <button
-                            type="button"
-                            onClick={() => onToggleArchive(r)}
-                            className={`btn btn-secondary btn-small ${r.is_archived ? 'code-mrepo-archive-btn--archived' : 'code-mrepo-archive-btn'}`}
-                            title={
-                              r.is_archived
-                                ? '恢复归档（需填写原因，管理员可执行）'
-                                : '发起 R2 归档审批单（不可直接绕过审批）'
-                            }
-                          >
-                            <Archive size={13} /> {r.is_archived ? '恢复归档' : '发起归档'}
-                          </button>
-                        )}
+                        <ActionDropdownMenu
+                          items={menuItems}
+                          ariaLabel={`仓库 ${r.name} 更多操作`}
+                          triggerTitle="更多操作"
+                        />
                       </div>
                     </td>
                   </tr>

@@ -81,10 +81,47 @@ describe('computeManagedRepoLinkageStats & matchesLinkageFilter', () => {
       linked_bench: 2,
       unlinked_bench: 2,
       linked_arch: 1,
+      exempt_arch: 0,
       unlinked_arch: 3,
       sync_failed: 1,
       archived_still_active: 1,
     });
+  });
+
+  it('将命中豁免标签的未绑仓计入 exempt_arch 而非 unlinked_arch，已绑仓优先计入 linked_arch', () => {
+    const exemptRepos = [
+      { id: 1, tags: '公共, 文档' },
+      { id: 2, tags: '公共' },
+      { id: 3, tags: 'backend' },
+    ];
+    const exemptLinkage: Record<string, ManagedRepoLinkageItem> = {
+      '1': {
+        bench_repo: null,
+        match_type: 'none',
+        metadata_drift: false,
+        arch_modules: [
+          {
+            id: 501,
+            identifier: 'MOD_A',
+            name_cn: '模块A',
+            name_en: 'Module A',
+            type: 'module',
+            full_path: '产品 / 子系统 / 模块A',
+          },
+        ],
+      },
+      '2': { bench_repo: null, match_type: 'none', metadata_drift: false, arch_modules: [] },
+      '3': { bench_repo: null, match_type: 'none', metadata_drift: false, arch_modules: [] },
+    };
+
+    const stats = computeManagedRepoLinkageStats(exemptRepos, exemptLinkage);
+    assert.equal(stats.linked_arch, 1);
+    assert.equal(stats.exempt_arch, 1);
+    assert.equal(stats.unlinked_arch, 1);
+    assert.equal(matchesLinkageFilter(exemptRepos[0], exemptLinkage['1'], 'exempt_arch'), false);
+    assert.equal(matchesLinkageFilter(exemptRepos[1], exemptLinkage['2'], 'exempt_arch'), true);
+    assert.equal(matchesLinkageFilter(exemptRepos[1], exemptLinkage['2'], 'unlinked_arch'), false);
+    assert.equal(matchesLinkageFilter(exemptRepos[2], exemptLinkage['3'], 'unlinked_arch'), true);
   });
 
   it('空列表与缺失 linkageMap 条目时统计指标安全归零', () => {
@@ -94,6 +131,7 @@ describe('computeManagedRepoLinkageStats & matchesLinkageFilter', () => {
       linked_bench: 0,
       unlinked_bench: 0,
       linked_arch: 0,
+      exempt_arch: 0,
       unlinked_arch: 0,
       sync_failed: 0,
       archived_still_active: 0,
@@ -129,6 +167,7 @@ describe('computeManagedRepoLinkageStats & matchesLinkageFilter', () => {
       linked_bench: 1,
       unlinked_bench: 1,
       linked_arch: 0,
+      exempt_arch: 0,
       unlinked_arch: 2,
       sync_failed: 0,
       archived_still_active: 0,
@@ -195,6 +234,10 @@ describe('parseManagedRepoDeepLink', () => {
     assert.deepEqual(
       parseManagedRepoDeepLink(new URLSearchParams('repo_id=101&tab=compliance')),
       { repoId: 101, tab: 'compliance' },
+    );
+    assert.deepEqual(
+      parseManagedRepoDeepLink(new URLSearchParams('repo_id=102&tab=settings')),
+      { repoId: 102, tab: 'settings' },
     );
     assert.deepEqual(
       parseManagedRepoDeepLink(new URLSearchParams('repo_id=42&tab=unknown')),

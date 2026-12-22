@@ -395,14 +395,14 @@ export function useManagedReposData({
   )
 
   const linkageStats = useMemo(
-    () => computeManagedRepoLinkageStats(repos, linkageMap),
-    [repos, linkageMap],
+    () => computeManagedRepoLinkageStats(repos, linkageMap, exemptRepoTags),
+    [repos, linkageMap, exemptRepoTags],
   )
 
   const filteredRepos = useMemo(
     () =>
       repos.filter(r => {
-        if (!matchesLinkageFilter(r, linkageMap[String(r.id)], linkageFilter)) {
+        if (!matchesLinkageFilter(r, linkageMap[String(r.id)], linkageFilter, exemptRepoTags)) {
           return false
         }
         if (
@@ -438,6 +438,7 @@ export function useManagedReposData({
       filterProductID,
       systemSubsystems,
       repoSearchQuery,
+      exemptRepoTags,
     ],
   )
 

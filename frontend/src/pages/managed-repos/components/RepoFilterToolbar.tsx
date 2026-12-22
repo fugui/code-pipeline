@@ -1,5 +1,5 @@
-import React from 'react'
-import { AlertTriangle, Edit3, Search, X } from 'lucide-react'
+import React, { useState } from 'react'
+import { AlertTriangle, ChevronDown, ChevronUp, Edit3, RotateCcw, Search, SlidersHorizontal, X } from 'lucide-react'
 import type { ComplianceRule } from '../../../types'
 import type { SystemProductOption, SystemSubsystemOption } from '../types'
 
@@ -13,6 +13,7 @@ export interface RepoFilterToolbarProps {
   complianceRules: ComplianceRule[]
   showArchived: boolean
   repoSearchQuery: string
+  hasActiveFilters: boolean
   systemProducts: SystemProductOption[]
   systemSubsystems: SystemSubsystemOption[]
   selectedRepoIds: number[]
@@ -24,6 +25,7 @@ export interface RepoFilterToolbarProps {
   onFailedKeyChange: (value: string) => void
   onShowArchivedChange: (checked: boolean) => void
   onRepoSearchChange: (value: string) => void
+  onResetFilters: () => void
   onBatchOffboard: () => void
   onOpenBatchEdit: () => void
   onClearSelection: () => void
@@ -39,6 +41,7 @@ export const RepoFilterToolbar: React.FC<RepoFilterToolbarProps> = ({
   complianceRules,
   showArchived,
   repoSearchQuery,
+  hasActiveFilters,
   systemProducts,
   systemSubsystems,
   selectedRepoIds,
@@ -50,10 +53,15 @@ export const RepoFilterToolbar: React.FC<RepoFilterToolbarProps> = ({
   onFailedKeyChange,
   onShowArchivedChange,
   onRepoSearchChange,
+  onResetFilters,
   onBatchOffboard,
   onOpenBatchEdit,
   onClearSelection,
 }) => {
+  const advancedActiveCount = (filterComplianceGrade ? 1 : 0) + (filterFailedKey ? 1 : 0)
+  const [advancedOpen, setAdvancedOpen] = useState(advancedActiveCount > 0)
+  const isAdvancedVisible = advancedOpen || advancedActiveCount > 0
+
   return (
     <>
       <div className="flex-between code-mrepo-filter-bar">
@@ -122,34 +130,6 @@ export const RepoFilterToolbar: React.FC<RepoFilterToolbarProps> = ({
               })}
           </select>
 
-          <select
-            value={filterComplianceGrade}
-            onChange={(e) => onComplianceGradeChange(e.target.value)}
-            className="code-select code-mrepo-filter-select"
-            aria-label="按合规等级筛选"
-          >
-            <option value="">全部合规等级</option>
-            <option value="A">A 级 (≥90分)</option>
-            <option value="B">B 级 (70-89分)</option>
-            <option value="C">C 级 (50-69分)</option>
-            <option value="D">D 级 (&lt;50分)</option>
-            <option value="unaudited">未巡检</option>
-          </select>
-
-          <select
-            value={filterFailedKey}
-            onChange={(e) => onFailedKeyChange(e.target.value)}
-            className="code-select code-mrepo-filter-select--wide"
-            aria-label="按缺失合规规则筛选"
-          >
-            <option value="">全部缺失规则</option>
-            {complianceRules.map(rule => (
-              <option key={rule.check_key} value={rule.check_key}>
-                缺失：{rule.label}
-              </option>
-            ))}
-          </select>
-
           <label
             className={`code-mrepo-archive-toggle${showArchived ? ' code-mrepo-archive-toggle--active' : ''}`}
           >
@@ -161,8 +141,84 @@ export const RepoFilterToolbar: React.FC<RepoFilterToolbarProps> = ({
             />
             <span>含已归档</span>
           </label>
+
+          <button
+            type="button"
+            onClick={() => setAdvancedOpen(prev => !prev)}
+            className={`btn btn-secondary btn-small code-mrepo-adv-toggle${advancedActiveCount > 0 ? ' code-mrepo-adv-toggle--active' : ''}`}
+            aria-expanded={isAdvancedVisible}
+          >
+            <SlidersHorizontal size={13} />
+            <span>高级筛选</span>
+            {advancedActiveCount > 0 && (
+              <span className="code-mrepo-filter-badge">{advancedActiveCount}</span>
+            )}
+            {isAdvancedVisible ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+          </button>
+
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={onResetFilters}
+              className="btn btn-secondary btn-small"
+              title="清空所有筛选条件"
+            >
+              <RotateCcw size={13} /> 重置
+            </button>
+          )}
         </div>
       </div>
+
+      {isAdvancedVisible && (
+        <div className="code-mrepo-advanced-filters">
+          <div className="code-mrepo-advanced-item">
+            <span className="code-mrepo-meta-label">合规等级</span>
+            <select
+              value={filterComplianceGrade}
+              onChange={(e) => onComplianceGradeChange(e.target.value)}
+              className="code-select code-mrepo-filter-select"
+              aria-label="按合规等级筛选"
+            >
+              <option value="">全部合规等级</option>
+              <option value="A">A 级 (≥90分)</option>
+              <option value="B">B 级 (70-89分)</option>
+              <option value="C">C 级 (50-69分)</option>
+              <option value="D">D 级 (&lt;50分)</option>
+              <option value="unaudited">未巡检</option>
+            </select>
+          </div>
+
+          <div className="code-mrepo-advanced-item">
+            <span className="code-mrepo-meta-label">缺失合规规则</span>
+            <select
+              value={filterFailedKey}
+              onChange={(e) => onFailedKeyChange(e.target.value)}
+              className="code-select code-mrepo-filter-select--wide"
+              aria-label="按缺失合规规则筛选"
+            >
+              <option value="">全部缺失规则</option>
+              {complianceRules.map(rule => (
+                <option key={rule.check_key} value={rule.check_key}>
+                  缺失：{rule.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {advancedActiveCount > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                onComplianceGradeChange('')
+                onFailedKeyChange('')
+              }}
+              className="btn btn-secondary btn-small"
+            >
+              清空合规筛选
+            </button>
+          )}
+        </div>
+      )}
 
       {summaryBar}
 
