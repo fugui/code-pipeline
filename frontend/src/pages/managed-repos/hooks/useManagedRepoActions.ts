@@ -6,6 +6,10 @@ import {
   buildRepoCreateApprovalPayload,
   type RepoCreateDraft,
 } from '../../../utils/approvalHelpers'
+import {
+  buildOAuthReturnToPath,
+  resolveManagedRepoResourcePath,
+} from '../../../utils/complianceHelpers'
 import { STANDARD_EXEMPT_TAGS } from '../../../utils/governanceHelpers'
 import type {
   ApplyRemediationRequest,
@@ -490,19 +494,34 @@ export function useManagedRepoActions({
     [apiBase, token],
   )
 
-  const handleAuthorizeCodeHubOAuth = useCallback(async () => {
-    try {
-      const returnTo = `${window.location.pathname}${window.location.search}`
-      const res = await getCodeHubOAuthAuthorizeUrl({ apiBase, token, returnTo })
-      if (!res?.authorize_url) {
-        showToast('error', '未获取到有效的 CodeHub 授权地址')
-        return
+  const handleAuthorizeCodeHubOAuth = useCallback(
+    async (repoPathOverride?: string) => {
+      try {
+        const returnTo = buildOAuthReturnToPath(
+          window.location.pathname,
+          window.location.search,
+          activeRepo?.id,
+        )
+        const targetRepoPath =
+          (repoPathOverride || '').trim() ||
+          resolveManagedRepoResourcePath(activeRepo, remediationPlan?.repo_path)
+        const res = await getCodeHubOAuthAuthorizeUrl({
+          apiBase,
+          token,
+          returnTo,
+          resources: targetRepoPath ? [targetRepoPath] : undefined,
+        })
+        if (!res?.authorize_url) {
+          showToast('error', '未获取到有效的 CodeHub 授权地址')
+          return
+        }
+        window.location.href = res.authorize_url
+      } catch (err) {
+        showToast('error', `发起 CodeHub 授权失败: ${getErrorMessage(err, '请求失败')}`)
       }
-      window.location.href = res.authorize_url
-    } catch (err) {
-      showToast('error', `发起 CodeHub 授权失败: ${getErrorMessage(err, '请求失败')}`)
-    }
-  }, [apiBase, token, showToast])
+    },
+    [apiBase, token, activeRepo, remediationPlan?.repo_path, showToast],
+  )
 
   const handleRevokeCodeHubOAuth = useCallback(
     async () => {

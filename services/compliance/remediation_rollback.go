@@ -78,7 +78,7 @@ func (s *RemediationService) Rollback(
 	}
 	defer unlock()
 
-	client, identity := s.resolveIdentity(ctx, operatorID)
+	client, identity := s.resolveIdentity(ctx, operatorID, repo)
 	currentBeforeRollback, err := s.captureSnapshot(ctx, client, identity, repo)
 	if err != nil {
 		return nil, err

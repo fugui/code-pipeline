@@ -37,7 +37,7 @@ func (s *RemediationService) InitializeSafeBaselineForNewRepo(ctx context.Contex
 		return "partial_failed", err
 	}
 
-	client, identity := s.resolveIdentity(ctx, operatorID)
+	client, identity := s.resolveIdentity(ctx, operatorID, repo)
 	snap, snapErr := s.captureSnapshot(ctx, client, identity, repo)
 	if snapErr != nil {
 		return "partial_failed", snapErr

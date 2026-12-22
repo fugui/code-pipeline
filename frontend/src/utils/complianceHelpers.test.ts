@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   COMPLIANCE_DIMENSION_ORDER,
+  buildOAuthReturnToPath,
   canRollbackRemediationLog,
   computeAuditJobProgress,
   getDefaultSelectedRemediationKeys,
@@ -9,9 +10,11 @@ import {
   groupRemediationPlanItems,
   hasPermissionDeniedResult,
   hasSelectedBlockingKey,
+  isRepoCoveredByOAuthGrant,
   matchesComplianceFilter,
   normalizeCheckStatus,
   parseBaselineGroupIds,
+  resolveManagedRepoResourcePath,
   summarizeComplianceReport,
 } from './complianceHelpers.ts';
 import type {
@@ -336,5 +339,62 @@ describe('parseBaselineGroupIds', () => {
     assert.deepEqual(parseBaselineGroupIds('not-json'), []);
     assert.deepEqual(parseBaselineGroupIds([10, 20, 10, 0, -1]), [10, 20]);
     assert.deepEqual(parseBaselineGroupIds('[3, 5, 3]'), [3, 5]);
+  });
+});
+
+describe('OAuth 按仓授权辅助函数', () => {
+  it('resolveManagedRepoResourcePath 按计划路径 > URL > group/name 优先级提取', () => {
+    assert.equal(
+      resolveManagedRepoResourcePath(
+        {
+          name: 'fallback-name',
+          http_url: 'https://codehub.example.com/CMC/from-url.git',
+          group: { full_path: 'ORG/grp' },
+        },
+        ' /CMC/from-plan/ ',
+      ),
+      'CMC/from-plan',
+    );
+    assert.equal(
+      resolveManagedRepoResourcePath({
+        name: 'demo1',
+        http_url: 'https://codehub.example.com/CMC/team/demo1.git/',
+      }),
+      'CMC/team/demo1',
+    );
+    assert.equal(
+      resolveManagedRepoResourcePath({
+        name: 'demo2',
+        ssh_url: 'git@codehub.example.com:CMC/demo2.git',
+      }),
+      'CMC/demo2',
+    );
+    assert.equal(
+      resolveManagedRepoResourcePath({
+        name: 'demo3',
+        group: { full_path: '/ORG/sub/' },
+      }),
+      'ORG/sub/demo3',
+    );
+    assert.equal(resolveManagedRepoResourcePath(null), '');
+  });
+
+  it('isRepoCoveredByOAuthGrant 区分通用授权与仓库级授权失配', () => {
+    assert.equal(isRepoCoveredByOAuthGrant(undefined, 'CMC/demo1'), true);
+    assert.equal(isRepoCoveredByOAuthGrant([], 'CMC/demo1'), true);
+    assert.equal(isRepoCoveredByOAuthGrant(['CMC/demo1', 'ORG/repo2'], ' /CMC/demo1/ '), true);
+    assert.equal(isRepoCoveredByOAuthGrant(['CMC/demo1'], 'CMC/demo2'), false);
+    assert.equal(isRepoCoveredByOAuthGrant(['CMC/demo1'], ''), false);
+  });
+
+  it('buildOAuthReturnToPath 清理旧回调参数并保留当前仓合规抽屉上下文', () => {
+    assert.equal(
+      buildOAuthReturnToPath('/pipeline/managed-repos', '?group_id=3&codehub_oauth=error', 101),
+      '/pipeline/managed-repos?group_id=3&repo_id=101&tab=compliance',
+    );
+    assert.equal(
+      buildOAuthReturnToPath('/pipeline/managed-repos', '?codehub_oauth=success', null),
+      '/pipeline/managed-repos',
+    );
   });
 });

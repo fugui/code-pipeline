@@ -121,3 +121,17 @@ func ParseCodeHubOAuthResources(csv string) []string {
 	}
 	return out
 }
+
+// ContainsCodeHubOAuthResource 判断已授权仓库清单是否精确覆盖目标仓库路径（均做首尾空白与斜杠归一化）。
+func ContainsCodeHubOAuthResource(granted []string, target string) bool {
+	normTarget := strings.Trim(strings.TrimSpace(target), "/")
+	if normTarget == "" {
+		return false
+	}
+	for _, item := range granted {
+		if strings.Trim(strings.TrimSpace(item), "/") == normTarget {
+			return true
+		}
+	}
+	return false
+}

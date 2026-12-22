@@ -7,6 +7,7 @@ import type {
   RemediationPlanItem,
   RepoComplianceReport,
 } from '../types.ts';
+import { normalizeRepoWebUrl } from './repoLinks.ts';
 
 export const COMPLIANCE_DIMENSION_ORDER = [
   'global_config',
@@ -377,4 +378,79 @@ export function parseBaselineGroupIds(
     }
   }
   return result;
+}
+
+export interface ManagedRepoPathCandidate {
+  name?: string;
+  http_url?: string;
+  ssh_url?: string;
+  group?: { full_path?: string };
+}
+
+function trimSlashes(value?: string | null): string {
+  return (value || '').trim().replace(/^\/+|\/+$/g, '');
+}
+
+/**
+ * 解析被管代码仓用于 CodeHub OAuth 仓库级授权的规范路径（如 org/team/repo）。
+ * 优先级：后端计划返回的 repo_path > HTTP/SSH URL 路径 > group.full_path/name。
+ */
+export function resolveManagedRepoResourcePath(
+  repo: ManagedRepoPathCandidate | null | undefined,
+  planRepoPath?: string | null,
+): string {
+  const fromPlan = trimSlashes(planRepoPath);
+  if (fromPlan) {
+    return fromPlan;
+  }
+  const webUrl = normalizeRepoWebUrl(repo?.http_url, repo?.ssh_url);
+  if (webUrl) {
+    try {
+      const fromUrl = trimSlashes(new URL(webUrl).pathname);
+      if (fromUrl) {
+        return fromUrl;
+      }
+    } catch {
+      // URL 解析失败时继续回落组路径与仓库名拼接
+    }
+  }
+  return [trimSlashes(repo?.group?.full_path), trimSlashes(repo?.name)]
+    .filter(Boolean)
+    .join('/');
+}
+
+/**
+ * 判断用户当前 OAuth 授权范围是否覆盖目标代码仓。
+ * granted_resources 为空代表无仓库级限制的通用授权，视为覆盖全部仓库。
+ */
+export function isRepoCoveredByOAuthGrant(
+  grantedResources: string[] | null | undefined,
+  repoPath: string,
+): boolean {
+  if (!Array.isArray(grantedResources) || grantedResources.length === 0) {
+    return true;
+  }
+  const target = trimSlashes(repoPath);
+  if (!target) {
+    return false;
+  }
+  return grantedResources.some((item) => trimSlashes(item) === target);
+}
+
+/**
+ * 构造 CodeHub OAuth 授权回调后的站内回跳路径，清理旧结果参数并保留当前代码仓合规抽屉上下文。
+ */
+export function buildOAuthReturnToPath(
+  pathname: string,
+  search: string,
+  repoId?: number | null,
+): string {
+  const params = new URLSearchParams(search);
+  params.delete('codehub_oauth');
+  if (repoId && Number.isInteger(repoId) && repoId > 0) {
+    params.set('repo_id', String(repoId));
+    params.set('tab', 'compliance');
+  }
+  const qs = params.toString();
+  return `${pathname}${qs ? `?${qs}` : ''}`;
 }

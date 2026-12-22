@@ -66,6 +66,15 @@
   align-self: center;
 }
 
+.code-mrepo-rem-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex-shrink: 0;
+  align-self: center;
+}
+
 .code-mrepo-rem-banner-icon {
   flex-shrink: 0;
   margin-top: 2px;

@@ -27,6 +27,8 @@ import {
   groupRemediationPlanItems,
   hasPermissionDeniedResult,
   hasSelectedBlockingKey,
+  isRepoCoveredByOAuthGrant,
+  resolveManagedRepoResourcePath,
 } from '../../../utils/complianceHelpers'
 import type { ManagedDrawerTab } from '../../../utils/managedRepoLinkage'
 import type { ManagedRepository } from '../types'
@@ -47,7 +49,7 @@ export interface ComplianceRemediationModalProps {
   onApply: (repoId: number, payload: ApplyRemediationRequest) => void
   onOpenEditDrawer: (repo: ManagedRepository) => void
   onSwitchDrawerTab: (tab: ManagedDrawerTab) => void
-  onAuthorizeIdentity: () => void
+  onAuthorizeIdentity: (repoPath?: string) => void
   onRevokeIdentity: () => void
 }
 
@@ -127,10 +129,17 @@ export const ComplianceRemediationModal: React.FC<ComplianceRemediationModalProp
     grantedResources.length > 2
       ? `${grantedResources.slice(0, 2).join('、')} 等 ${grantedResources.length} 个仓库`
       : grantedResources.join('、')
+  const currentRepoPath = useMemo(
+    () => resolveManagedRepoResourcePath(activeRepo, plan?.repo_path),
+    [activeRepo, plan?.repo_path],
+  )
+  const oauthCoversCurrentRepo =
+    oauthAuthorized && isRepoCoveredByOAuthGrant(grantedResources, currentRepoPath)
+  const oauthScopeMismatch = oauthAuthorized && !oauthCoversCurrentRepo
 
   const renderIdentityBanner = () => {
     if (!oauthEnabled || executionResult || isApplying) return null
-    if (oauthAuthorized) {
+    if (oauthAuthorized && oauthCoversCurrentRepo) {
       return (
         <div
           className="code-mrepo-rem-banner code-mrepo-rem-banner--success"
@@ -154,6 +163,40 @@ export const ComplianceRemediationModal: React.FC<ComplianceRemediationModalProp
         </div>
       )
     }
+    if (oauthScopeMismatch) {
+      return (
+        <div
+          className="code-mrepo-rem-banner code-mrepo-rem-banner--warning"
+          title={grantedResources.length > 0 ? `当前已授权仓库：${grantedResources.join(', ')}` : undefined}
+        >
+          <ShieldAlert size={16} className="code-mrepo-rem-banner-icon" />
+          <div>
+            您当前的 CodeHub 授权仅绑定仓库 <strong>{grantedResourcesSummary}</strong>，未覆盖当前仓库{' '}
+            <strong>{currentRepoPath || activeRepo?.name || '当前仓库'}</strong>，本次修复将回落至
+            <strong>平台服务账号</strong>（<code>{hintAccount}</code>）执行。如需以本人身份执行，请为当前仓库重新授权。
+          </div>
+          <div className="code-mrepo-rem-banner-actions">
+            <button
+              type="button"
+              className="btn btn-primary btn-small"
+              onClick={() => onAuthorizeIdentity(currentRepoPath)}
+            >
+              <KeyRound size={12} />
+              为当前仓库授权
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-small"
+              disabled={isRevokingIdentity}
+              onClick={onRevokeIdentity}
+            >
+              <Link2Off size={12} />
+              {isRevokingIdentity ? '解除中...' : '解除授权'}
+            </button>
+          </div>
+        </div>
+      )
+    }
     if (oauthInvalid) {
       return (
         <div
@@ -168,7 +211,7 @@ export const ComplianceRemediationModal: React.FC<ComplianceRemediationModalProp
           <button
             type="button"
             className="btn btn-primary btn-small code-mrepo-rem-banner-action"
-            onClick={onAuthorizeIdentity}
+            onClick={() => onAuthorizeIdentity(currentRepoPath)}
           >
             <KeyRound size={12} />
             重新授权
@@ -186,7 +229,7 @@ export const ComplianceRemediationModal: React.FC<ComplianceRemediationModalProp
         <button
           type="button"
           className="btn btn-primary btn-small code-mrepo-rem-banner-action"
-          onClick={onAuthorizeIdentity}
+          onClick={() => onAuthorizeIdentity(currentRepoPath)}
         >
           <KeyRound size={12} />
           授权本人身份

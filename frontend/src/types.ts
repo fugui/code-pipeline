@@ -458,6 +458,7 @@ export interface RemediationPlanItem {
 export interface RemediationPlan {
   repo_id: number
   repo_name: string
+  repo_path?: string
   baseline_id: number
   plan_hash: string
   can_apply: boolean

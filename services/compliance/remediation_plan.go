@@ -26,7 +26,7 @@ func (s *RemediationService) Plan(ctx context.Context, repoID, userID uint, role
 		return nil, svcerr.NewServiceError(http.StatusForbidden, "仅仓库负责人或平台管理员可执行合规修复预览")
 	}
 
-	client, identity := s.resolveIdentity(ctx, userID)
+	client, identity := s.resolveIdentity(ctx, userID, repo)
 	baseline, rules, err := s.loadBaselineRules(ctx, repo)
 	if err != nil {
 		return nil, err
@@ -51,6 +51,7 @@ func (s *RemediationService) Plan(ctx context.Context, repoID, userID uint, role
 	return &RemediationPlan{
 		RepoID:             repo.ID,
 		RepoName:           repo.Name,
+		RepoPath:           s.resolveRepoResourcePath(ctx, repo),
 		BaselineID:         baseline.ID,
 		PlanHash:           ComputePlanHash(snap, baseline.ID),
 		CanApply:           canApply,

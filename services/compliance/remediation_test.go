@@ -658,9 +658,10 @@ func TestRemediationService_InitBaselineAndTwoStepProtectedBranch(t *testing.T) 
 }
 
 type fakeOAuthTokenResolver struct {
-	enabled bool
-	tokens  map[uint]string
-	errs    map[uint]error
+	enabled          bool
+	tokens           map[uint]string
+	errs             map[uint]error
+	grantedResources map[uint][]string
 }
 
 func (f *fakeOAuthTokenResolver) Enabled() bool {
@@ -675,6 +676,22 @@ func (f *fakeOAuthTokenResolver) ResolveAccessToken(_ context.Context, userID ui
 		return tok, "cache", nil
 	}
 	return "", "", svcerr.ErrOAuthUnavailable
+}
+
+func (f *fakeOAuthTokenResolver) Status(_ context.Context, userID uint) models.UserOAuthStatus {
+	tok := ""
+	if f != nil && f.tokens != nil {
+		tok = f.tokens[userID]
+	}
+	var granted []string
+	if f != nil && f.grantedResources != nil {
+		granted = f.grantedResources[userID]
+	}
+	return models.UserOAuthStatus{
+		Enabled:          f.Enabled(),
+		Authorized:       tok != "",
+		GrantedResources: granted,
+	}
 }
 
 func TestComplianceRemediation_BatchPlanAndApply(t *testing.T) {
@@ -773,9 +790,10 @@ func TestComplianceRemediation_OAuthResolveIdentityAndErrorMessages(t *testing.T
 		UserAPIBaseURL: userBaseSrv.URL,
 	}
 	oauthResolver := &fakeOAuthTokenResolver{
-		enabled: true,
-		tokens:  make(map[uint]string),
-		errs:    make(map[uint]error),
+		enabled:          true,
+		tokens:           make(map[uint]string),
+		errs:             make(map[uint]error),
+		grantedResources: make(map[uint][]string),
 	}
 	cfg := &models.Config{CodeHubOAuth: oauthCfg}
 	svc := &RemediationService{
@@ -785,7 +803,7 @@ func TestComplianceRemediation_OAuthResolveIdentityAndErrorMessages(t *testing.T
 	}
 
 	// 1. 未授权回落服务身份
-	cSvc, idSvc := svc.resolveIdentity(ctx, 10)
+	cSvc, idSvc := svc.resolveIdentity(ctx, 10, nil)
 	if idSvc != "service(fallback:no_token)" {
 		t.Fatalf("expected service fallback identity, got %q", idSvc)
 	}
@@ -795,7 +813,7 @@ func TestComplianceRemediation_OAuthResolveIdentityAndErrorMessages(t *testing.T
 
 	// 2. 授权后走用户 Bearer + user_api_base_url + 默认移除 private-token
 	oauthResolver.tokens[10] = "user-oauth-at-1"
-	cUser, idUser := svc.resolveIdentity(ctx, 10)
+	cUser, idUser := svc.resolveIdentity(ctx, 10, nil)
 	if idUser != "user:10(cache)" {
 		t.Fatalf("expected user:10(cache), got %q", idUser)
 	}
@@ -815,7 +833,7 @@ func TestComplianceRemediation_OAuthResolveIdentityAndErrorMessages(t *testing.T
 
 	// 3. keep_service_token_with_bearer=true 保留 private-token
 	cfg.CodeHubOAuth.KeepServiceToken = true
-	cKeep, _ := svc.resolveIdentity(ctx, 10)
+	cKeep, _ := svc.resolveIdentity(ctx, 10, nil)
 	if _, err := cKeep.GetRemoteRepoDetail(ctx, "101"); err != nil {
 		t.Fatalf("keep_service_token call failed: %v", err)
 	}
@@ -827,7 +845,33 @@ func TestComplianceRemediation_OAuthResolveIdentityAndErrorMessages(t *testing.T
 	}
 	mu.Unlock()
 
-	// 4. 用户身份 403/401 错误提示文案
+	// 4. 仓库路径提取与 granted_resources 匹配/失配回落防护
+	repoHTTP := &models.ManagedRepository{Name: "demo1", HTTPURL: "https://codehub.example.com/CMC/demo1.git"}
+	repoSSH := &models.ManagedRepository{Name: "other-repo", SSHURL: "git@codehub.example.com:CMC/other-repo.git"}
+	repoGroup := &models.ManagedRepository{Name: "group-repo", ManagedGroup: models.ManagedGroup{FullPath: "ORG/team"}}
+	if got := svc.resolveRepoResourcePath(ctx, repoHTTP); got != "CMC/demo1" {
+		t.Fatalf("expected HTTP repo path CMC/demo1, got %q", got)
+	}
+	if got := svc.resolveRepoResourcePath(ctx, repoSSH); got != "CMC/other-repo" {
+		t.Fatalf("expected SSH repo path CMC/other-repo, got %q", got)
+	}
+	if got := svc.resolveRepoResourcePath(ctx, repoGroup); got != "ORG/team/group-repo" {
+		t.Fatalf("expected group repo path ORG/team/group-repo, got %q", got)
+	}
+	// 无仓库级限制（通用授权）对任意仓库放行用户身份
+	if _, idAny := svc.resolveIdentity(ctx, 10, repoSSH); idAny != "user:10(cache)" {
+		t.Fatalf("expected generic grant to allow any repo, got %q", idAny)
+	}
+	// 仅授权 CMC/demo1 时，命中放行，未命中安全回落服务身份
+	oauthResolver.grantedResources[10] = []string{"CMC/demo1"}
+	if _, idMatch := svc.resolveIdentity(ctx, 10, repoHTTP); idMatch != "user:10(cache)" {
+		t.Fatalf("expected matching repo grant to use user identity, got %q", idMatch)
+	}
+	if _, idMismatch := svc.resolveIdentity(ctx, 10, repoSSH); idMismatch != "service(fallback:resource_mismatch)" {
+		t.Fatalf("expected mismatched repo grant to fallback service(fallback:resource_mismatch), got %q", idMismatch)
+	}
+
+	// 5. 用户身份 403/401 错误提示文案
 	msg403 := svc.formatCodeHubErrMsgForIdentity("", idUser, &codehub.CodeHubAPIError{
 		HTTPStatus: http.StatusForbidden,
 		Code:       codehub.ErrCodeNoWritePermission,
@@ -917,9 +961,10 @@ func TestComplianceRemediation_OAuthApplyAndRollbackWithDB(t *testing.T) {
 		UserAPIBaseURL: userBaseSrv.URL,
 	}
 	oauthResolver := &fakeOAuthTokenResolver{
-		enabled: true,
-		tokens:  make(map[uint]string),
-		errs:    make(map[uint]error),
+		enabled:          true,
+		tokens:           make(map[uint]string),
+		errs:             make(map[uint]error),
+		grantedResources: make(map[uint][]string),
 	}
 
 	store := repositories.NewStore(db)
@@ -931,15 +976,28 @@ func TestComplianceRemediation_OAuthApplyAndRollbackWithDB(t *testing.T) {
 	remSvc := NewRemediationService(compSvc, r.Compliance, r.ManagedRepos, chClient, r.CodeRepos, r.Pipelines, r.Committers, cfg)
 	remSvc.SetOAuthTokenResolver(oauthResolver)
 
+	grp := &models.ManagedGroup{ID: 55, Name: "CMC", Path: "CMC", FullPath: "CMC"}
+	if err := db.Create(grp).Error; err != nil {
+		t.Fatalf("create group: %v", err)
+	}
 	repo := &models.ManagedRepository{
-		ID:            101,
-		Name:          "oauth-repo",
-		OwnerID:       10,
-		DefaultBranch: "main",
-		IsActive:      true,
+		ID:             101,
+		ManagedGroupID: grp.ID,
+		Name:           "oauth-repo",
+		OwnerID:        10,
+		DefaultBranch:  "main",
+		IsActive:       true,
 	}
 	if err := db.Create(repo).Error; err != nil {
 		t.Fatalf("create repo: %v", err)
+	}
+
+	plan, err := remSvc.Plan(ctx, 101, 10, adminRoles)
+	if err != nil {
+		t.Fatalf("Plan failed: %v", err)
+	}
+	if plan.RepoPath != "CMC/oauth-repo" {
+		t.Fatalf("expected plan.RepoPath CMC/oauth-repo, got %q", plan.RepoPath)
 	}
 
 	// 未授权 Apply → service(fallback:no_token)
@@ -992,5 +1050,17 @@ func TestComplianceRemediation_OAuthApplyAndRollbackWithDB(t *testing.T) {
 	_ = json.Unmarshal(resp403.Log.ItemResults, &results)
 	if len(results) != 1 || !strings.Contains(results[0].ErrorReason, "本人") {
 		t.Fatalf("expected user-specific 403 reason, got %+v", results)
+	}
+
+	// 用户仅授权了其他仓时，Apply 自动回落服务账号并记录 resource_mismatch
+	oauthResolver.grantedResources[10] = []string{"CMC/other-repo"}
+	respMismatch, err := remSvc.Apply(ctx, 101, 10, "dev", adminRoles, ApplyRemediationRequest{
+		CheckKeys: []string{"non_open_source_required"},
+	})
+	if err != nil {
+		t.Fatalf("mismatch Apply failed: %v", err)
+	}
+	if respMismatch.Log.ExecIdentity != "service(fallback:resource_mismatch)" {
+		t.Fatalf("expected service(fallback:resource_mismatch), got %q", respMismatch.Log.ExecIdentity)
 	}
 }

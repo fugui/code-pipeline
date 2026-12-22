@@ -87,7 +87,7 @@ func (s *RemediationService) applyInternal(
 	}
 	defer unlock()
 
-	client, identity := s.resolveIdentity(ctx, operatorID)
+	client, identity := s.resolveIdentity(ctx, operatorID, repo)
 	beforeSnap, err := s.captureSnapshot(ctx, client, identity, repo)
 	if err != nil {
 		return nil, err
