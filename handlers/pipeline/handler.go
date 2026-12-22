@@ -76,6 +76,7 @@ func (h *Handler) RegisterRoutes(pub, authed, admin *gin.RouterGroup) {
 	authed.GET("/dashboard/stats", h.GetDashboardStats)
 
 	// 管理员专属写/管控接口
+	admin.DELETE("/mr/hook", h.ClearMrEvents)
 	admin.POST("/repos/:id/webhook", h.RegisterRepoWebhook)
 
 	admin.POST("/pipeline-groups", h.CreatePipelineGroup)

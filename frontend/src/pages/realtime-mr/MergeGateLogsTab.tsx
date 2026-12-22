@@ -11,6 +11,7 @@ import {
 import { ExternalLink, FileText, History, RefreshCw, Trash2, X } from 'lucide-react';
 import { MergeGateLog } from '../../types';
 import { cleanupMergeGateLogs, getErrorMessage, listMergeGateLogs } from '../../api';
+import { RetentionCleanupModal } from './RetentionCleanupModal';
 
 export interface MergeGateLogsTabProps {
   apiBase: string;
@@ -62,7 +63,6 @@ export const MergeGateLogsTab: React.FC<MergeGateLogsTabProps> = ({
   const [gateLogLoading, setGateLogLoading] = useState(false);
 
   const [viewingLog, setViewingLog] = useState<MergeGateLog | null>(null);
-  const [cleanDays, setCleanDays] = useState(30);
   const [cleaning, setCleaning] = useState(false);
   const [cleanModalOpen, setCleanModalOpen] = useState(false);
 
@@ -176,14 +176,10 @@ export const MergeGateLogsTab: React.FC<MergeGateLogsTabProps> = ({
     );
   };
 
-  const handleExecuteClean = async () => {
-    if (cleanDays <= 0) {
-      showToast('保留天数必须大于 0', 'warning');
-      return;
-    }
+  const handleExecuteClean = async (days: number) => {
     setCleaning(true);
     try {
-      const data = await cleanupMergeGateLogs(cleanDays, { apiBase, token });
+      const data = await cleanupMergeGateLogs(days, { apiBase, token });
       showToast(data.message || '门禁日志已成功清理', 'success');
       setCleanModalOpen(false);
       if (logPage !== 1) {
@@ -498,50 +494,15 @@ export const MergeGateLogsTab: React.FC<MergeGateLogsTabProps> = ({
       </Modal>
 
       {/* 清理历史日志弹窗 */}
-      <Modal
+      <RetentionCleanupModal
         open={cleanModalOpen}
         onClose={() => setCleanModalOpen(false)}
         title="清理门禁拦截日志"
-        width="sm"
-        footer={
-          <div className="code-mr-hook-modal-footer code-mr-hook-modal-footer--gap">
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={() => setCleanModalOpen(false)}
-              disabled={cleaning}
-            >
-              取消
-            </button>
-            <button
-              type="button"
-              className="btn btn-danger"
-              onClick={handleExecuteClean}
-              disabled={cleaning}
-            >
-              {cleaning ? '正在清理...' : '确认执行清理'}
-            </button>
-          </div>
-        }
-      >
-        <p className="code-mr-hook-clean-desc">
-          清理将永久删除指定天数之前的门禁拦截日志记录，此操作不可撤销。
-        </p>
-        <div>
-          <label className="code-mr-hook-clean-label">保留最近天数：</label>
-          <div className="code-mr-hook-clean-input-row">
-            <input
-              type="number"
-              min="1"
-              max="3650"
-              className="code-input code-mr-hook-clean-input"
-              value={cleanDays}
-              onChange={e => setCleanDays(Math.max(1, parseInt(e.target.value, 10) || 1))}
-            />
-            <span className="code-mr-hook-clean-unit">天以前的记录将被删除</span>
-          </div>
-        </div>
-      </Modal>
+        description="清理将永久删除指定天数之前的门禁拦截日志记录，此操作不可撤销。"
+        defaultDays={30}
+        cleaning={cleaning}
+        onConfirm={handleExecuteClean}
+      />
     </>
   );
 };

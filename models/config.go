@@ -264,6 +264,9 @@ type ComplianceConfig struct {
 	ScheduleTime          string `yaml:"schedule_time"`
 }
 
+// DefaultMrEventRetentionDays 定义 MR 实时事件流默认后台自动保留天数。
+const DefaultMrEventRetentionDays = 15
+
 // DefaultExemptRepoTags 返回系统默认的公共/工具/验证仓标准豁免标签列表（每次返回新切片防止外部篡改）。
 func DefaultExemptRepoTags() []string {
 	return []string{
@@ -292,6 +295,18 @@ type GovernanceConfig struct {
 	OverdueEscalationCooldownHours int      `yaml:"overdue_escalation_cooldown_hours"`
 	ExemptionRemindDays            []int    `yaml:"exemption_remind_days"`
 	DailySnapshotRetentionDays     int      `yaml:"daily_snapshot_retention_days"`
+	MrEventRetentionDays           int      `yaml:"mr_event_retention_days"`
+}
+
+// EffectiveMrEventRetentionDays 返回 MR 实时事件流后台自动保留天数（nil 或 0 回退默认 15 天；负数表示显式关闭返回 0）。
+func (c *Config) EffectiveMrEventRetentionDays() int {
+	if c == nil || c.Governance.MrEventRetentionDays == 0 {
+		return DefaultMrEventRetentionDays
+	}
+	if c.Governance.MrEventRetentionDays < 0 {
+		return 0
+	}
+	return c.Governance.MrEventRetentionDays
 }
 
 // NotificationConfig 配置站内通知的可插拔外部 Webhook 推送通道。
@@ -631,6 +646,9 @@ func applyDefaults() {
 	}
 	if AppConfig.Governance.DailySnapshotRetentionDays <= 0 {
 		AppConfig.Governance.DailySnapshotRetentionDays = 180
+	}
+	if AppConfig.Governance.MrEventRetentionDays == 0 {
+		AppConfig.Governance.MrEventRetentionDays = DefaultMrEventRetentionDays
 	}
 	if AppConfig.Notification.WebhookTimeout <= 0 {
 		AppConfig.Notification.WebhookTimeout = 5 * time.Second

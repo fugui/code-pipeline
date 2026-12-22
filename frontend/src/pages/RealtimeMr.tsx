@@ -1,10 +1,16 @@
 import { useEffect, useState, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Modal, Pagination, usePagination, useToast } from '@code/common';
-import { Activity, Code2, ExternalLink, RefreshCw, ShieldAlert, X } from 'lucide-react';
-import { getErrorMessage, listMergeGateLogs, listRealtimeMrHooks } from '../api';
+import { Activity, Code2, ExternalLink, RefreshCw, ShieldAlert, Trash2, X } from 'lucide-react';
+import {
+  cleanupRealtimeMrHooks,
+  getErrorMessage,
+  listMergeGateLogs,
+  listRealtimeMrHooks,
+} from '../api';
 import type { MrEvent } from '../types';
 import { MergeGateLogsTab } from './realtime-mr/MergeGateLogsTab';
+import { RetentionCleanupModal } from './realtime-mr/RetentionCleanupModal';
 import {
   buildRealtimeMrTabSearchParams,
   computeRowSequence,
@@ -41,8 +47,10 @@ export default function RealtimeMr({
   const [gateLogsTotal, setGateLogsTotal] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
 
-  // Modal detail view state
+  // Modal detail & cleanup state
   const [viewingEvent, setViewingEvent] = useState<MrEvent | null>(null);
+  const [cleanModalOpen, setCleanModalOpen] = useState(false);
+  const [cleaning, setCleaning] = useState(false);
 
   useEffect(() => {
     setRepoInput(repoFilter);
@@ -157,6 +165,31 @@ export default function RealtimeMr({
       },
       { replace: true },
     );
+  };
+
+  const handleExecuteCleanEvents = async (days: number) => {
+    setCleaning(true);
+    try {
+      const data = await cleanupRealtimeMrHooks(days, { apiBase, token });
+      showToast(data.message || '历史 MR 事件已成功清理', 'success');
+      setCleanModalOpen(false);
+      if (page !== 1) {
+        setSearchParams(
+          prev => {
+            const next = new URLSearchParams(prev);
+            next.delete('page');
+            return next;
+          },
+          { replace: true },
+        );
+      } else {
+        fetchEvents();
+      }
+    } catch (err) {
+      showToast(getErrorMessage(err, '清理历史 MR 事件失败'), 'error');
+    } finally {
+      setCleaning(false);
+    }
   };
 
   const getActionBadgeClass = (action: string) => {
@@ -295,6 +328,16 @@ export default function RealtimeMr({
                 <RefreshCw size={15} className={loading ? 'code-mr-hook-spin' : ''} />
                 手动刷新
               </button>
+              {isSuperAdmin && (
+                <button
+                  type="button"
+                  className="btn btn-danger btn-small code-mr-hook-clean-btn"
+                  onClick={() => setCleanModalOpen(true)}
+                >
+                  <Trash2 size={14} />
+                  清理历史事件
+                </button>
+              )}
             </div>
           </div>
 
@@ -494,6 +537,17 @@ export default function RealtimeMr({
           </div>
         )}
       </Modal>
+
+      {/* 清理历史 MR 事件弹窗 */}
+      <RetentionCleanupModal
+        open={cleanModalOpen}
+        onClose={() => setCleanModalOpen(false)}
+        title="清理历史 MR 事件"
+        description="清理将永久删除指定天数之前的 MR 实时事件记录（含原始 Webhook Payload），此操作不可撤销。系统后台默认每日自动清理超过 15 天的历史事件。"
+        defaultDays={15}
+        cleaning={cleaning}
+        onConfirm={handleExecuteCleanEvents}
+      />
     </div>
   );
 }

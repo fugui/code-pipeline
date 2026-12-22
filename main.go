@@ -78,6 +78,7 @@ func main() {
 	svcContainer.Governance.StartBackground(context.Background())
 	svcContainer.ComplianceScheduler.Start(context.Background())
 	svcContainer.OAuthTokenManager.StartBackground(context.Background())
+	svcContainer.MR.StartBackground(context.Background())
 
 	appHandlers := handlers.New(svcContainer, &models.AppConfig, database.DB)
 
@@ -94,6 +95,8 @@ func main() {
 			commonAudit.Middleware("pipeline"),
 		},
 		OnShutdown: func(ctx context.Context) {
+			svcContainer.MR.Stop()
+			svcContainer.MR.Wait()
 			svcContainer.OAuthTokenManager.Stop()
 			svcContainer.ComplianceScheduler.Stop()
 			svcContainer.ComplianceScheduler.Wait()

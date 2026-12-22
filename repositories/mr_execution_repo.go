@@ -2,6 +2,7 @@ package repositories
 
 import (
 	"context"
+	"time"
 
 	"code-pipeline/models"
 
@@ -42,6 +43,7 @@ type MrExecutionRepository interface {
 	CreateMrEvent(ctx context.Context, event *models.MrEvent) error
 	ListMrEventsPaginated(ctx context.Context, filter MrEventListFilter) ([]models.MrEvent, int64, error)
 	FindMrEventByID(ctx context.Context, id uint) (*models.MrEvent, error)
+	DeleteMrEventsBefore(ctx context.Context, cutoff time.Time) (int64, error)
 
 	FindExecutionReportByTaskID(ctx context.Context, taskID string) (*models.ExecutionReport, error)
 	FindExecutionReportByID(ctx context.Context, id uint) (*models.ExecutionReport, error)
@@ -92,6 +94,11 @@ func (r *GormMrExecutionRepository) FindMrEventByID(ctx context.Context, id uint
 		return nil, mapNotFound(err)
 	}
 	return &event, nil
+}
+
+func (r *GormMrExecutionRepository) DeleteMrEventsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	res := r.db.WithContext(ctx).Where("created_at < ?", cutoff).Delete(&models.MrEvent{})
+	return res.RowsAffected, res.Error
 }
 
 func (r *GormMrExecutionRepository) FindExecutionReportByTaskID(ctx context.Context, taskID string) (*models.ExecutionReport, error) {

@@ -209,6 +209,7 @@ governance:
   overdue_escalation_cooldown_hours: 72                                # R4 认领超期升级通知最小冷却小时数（防重复骚扰）
   exemption_remind_days: [7, 3]                                        # R5 豁免到期主动提醒档期（提前天数）
   daily_snapshot_retention_days: 180                                   # R6 每日治理汇总快照保留天数
+  mr_event_retention_days: 15                                          # MR 实时事件流（mr_events）后台自动保留天数（默认 15 天；设为 -1 关闭后台自动清理）
 
 # ── 站内通知与外部推送预留配置 ──
 notification:

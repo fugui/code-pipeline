@@ -1,9 +1,12 @@
 package pipeline
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
 
+	commonAudit "code-common/backend/audit"
+	"code-pipeline/models"
 	"code-pipeline/repositories"
 
 	"code-pipeline/handlers/httpx"
@@ -53,4 +56,29 @@ func (h *Handler) GetMrEventDetail(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, event)
+}
+
+// ClearMrEvents 清理指定天数之前的 MR 实时事件记录
+func (h *Handler) ClearMrEvents(c *gin.Context) {
+	days, err := strconv.Atoi(c.Query("days"))
+	if err != nil || days <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "必须指定保留天数 days (且 days > 0)"})
+		return
+	}
+
+	deleted, err := h.mrSvc.ClearMrEvents(c.Request.Context(), days)
+	if err != nil {
+		httpx.RespondServiceError(c, err)
+		return
+	}
+
+	commonAudit.SetAuditContext(c, "mr_event", "clear_events", models.AuditLevelP0,
+		fmt.Sprintf("清理 %d 天前的 MR 实时事件，共删除 %d 条", days, deleted),
+		"mr_event", fmt.Sprintf("days=%d", days), "MR 实时事件清理",
+		nil, map[string]interface{}{"days": days, "deleted": deleted})
+
+	c.JSON(http.StatusOK, gin.H{
+		"deleted": deleted,
+		"message": fmt.Sprintf("成功清理 %d 天前的 MR 实时事件，共删除 %d 条", days, deleted),
+	})
 }

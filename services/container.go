@@ -192,6 +192,12 @@ func NewContainer(db *gorm.DB, cfg *models.Config, opts *ContainerOptions) *Cont
 	managedReposSvc.SetBranchClaimNotifier(governanceSvc)
 	managedReposSvc.SetConfig(cfg)
 
+	mrSvc := pipelinesvc.NewMRService(store.MrExec)
+	mrSvc.SetConfig(cfg)
+	if db != nil {
+		mrSvc.SetCycleLocker(newAdvisoryCycleLocker(db, 74202613))
+	}
+
 	return &Container{
 		Store:           store,
 		Cfg:             cfg,
@@ -208,7 +214,7 @@ func NewContainer(db *gorm.DB, cfg *models.Config, opts *ContainerOptions) *Cont
 		Auth:                  authsvc.NewAuthService(store.Users, cfg),
 		SystemOptions:         authsvc.NewSystemOptionsService(store.Users, cfg),
 		Languages:             langService,
-		MR:                    pipelinesvc.NewMRService(store.MrExec),
+		MR:                    mrSvc,
 		Execution:             pipelinesvc.NewExecutionService(store.MrExec, store.Pipelines, store.ManagedRepos, store.CodeRepos, cfg),
 		Repos:                 pipelinesvc.NewCIRepoService(store.CodeRepos, store.Users, store.Pipelines, pClient, chClient, cfg),
 		Pipelines:             pipelinesvc.NewPipelineService(store.Pipelines, store, pClient, cfg),

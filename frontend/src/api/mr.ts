@@ -1,4 +1,4 @@
-import type { MrEvent, PagedResponse } from '../types';
+import type { MessageResponse, MrEvent, PagedResponse } from '../types';
 import { buildQueryString, request } from './client';
 import type { ApiContext } from './auth';
 
@@ -20,4 +20,15 @@ export function listRealtimeMrHooks(
     author: params.author,
   });
   return request<PagedResponse<MrEvent>>(`/mr/hook${qs}`, { ...ctx });
+}
+
+export function cleanupRealtimeMrHooks(
+  days: number,
+  ctx?: ApiContext,
+): Promise<MessageResponse> {
+  const qs = buildQueryString({ days });
+  return request<MessageResponse>(`/mr/hook${qs}`, {
+    method: 'DELETE',
+    ...ctx,
+  });
 }
