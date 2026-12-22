@@ -51,10 +51,10 @@ export const ManagedCommittersPage: React.FC<ManagedCommittersProps> = ({
   const [searchParams] = useSearchParams()
   const isLegacyGateLogsTab = searchParams.get('tab') === 'gate-logs'
 
-  // 兼容旧链接 /managed-repos/committers?tab=gate-logs -> /mr/hook?tab=gate-logs
+  // 兼容旧链接 /managed-repos/committers?tab=gate-logs -> /mr/gate-logs
   useEffect(() => {
     if (isLegacyGateLogsTab) {
-      navigateModule('/mr/hook?tab=gate-logs', { replace: true })
+      navigateModule('/mr/gate-logs', { replace: true })
     }
   }, [isLegacyGateLogsTab, navigateModule])
 

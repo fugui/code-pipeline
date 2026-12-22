@@ -1,38 +1,8 @@
-export type RealtimeMrTab = 'events' | 'gate-logs';
-
-const TAB_SPECIFIC_KEYS = ['page', 'repo', 'author', 'username', 'passed', 'project_id'] as const;
-
 /**
- * 解析 URL query 中的 tab 参数，仅允许 'gate-logs'，其余回退至 'events'
+ * 判断查询参数是否为旧版双 Tab 门禁拦截日志链接（?tab=gate-logs）
  */
-export function resolveRealtimeMrTab(tabParam: string | null): RealtimeMrTab {
-  return tabParam === 'gate-logs' ? 'gate-logs' : 'events';
-}
-
-/**
- * 构建切换 Tab 后的 URLSearchParams：
- * - 仅保留 pageSize（如有）
- * - 显式清除 page 与两个 Tab 各自专属的筛选参数
- * - nextTab 为 'gate-logs' 时设置 tab=gate-logs，为 'events' 时删除 tab
- */
-export function buildRealtimeMrTabSearchParams(
-  prev: URLSearchParams,
-  nextTab: RealtimeMrTab,
-): URLSearchParams {
-  const next = new URLSearchParams();
-  const pageSize = prev.get('pageSize');
-  if (pageSize) {
-    next.set('pageSize', pageSize);
-  }
-  for (const [key, value] of prev.entries()) {
-    if (key === 'tab' || key === 'pageSize') continue;
-    if ((TAB_SPECIFIC_KEYS as readonly string[]).includes(key)) continue;
-    next.set(key, value);
-  }
-  if (nextTab === 'gate-logs') {
-    next.set('tab', 'gate-logs');
-  }
-  return next;
+export function isLegacyGateLogsQuery(params: URLSearchParams): boolean {
+  return params.get('tab') === 'gate-logs';
 }
 
 /**

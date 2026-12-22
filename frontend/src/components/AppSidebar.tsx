@@ -9,6 +9,7 @@ import {
   LogOut,
   Eye,
   Shield,
+  ShieldAlert,
   FileText,
   Server,
   Users,
@@ -82,7 +83,14 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
             onClick={() => goTo('/mr/hook')}
             className={`btn code-pipeline-sidebar__nav-btn ${isActive('/mr/hook') ? 'btn-primary' : 'btn-secondary'}`}
           >
-            <Eye size={16} /> 实时MR看护
+            <Eye size={16} /> MR 实时事件流
+          </button>
+          <button
+            type="button"
+            onClick={() => goTo('/mr/gate-logs')}
+            className={`btn code-pipeline-sidebar__nav-btn ${isActive('/mr/gate-logs') ? 'btn-primary' : 'btn-secondary'}`}
+          >
+            <ShieldAlert size={16} /> 门禁拦截日志
           </button>
           <button
             type="button"

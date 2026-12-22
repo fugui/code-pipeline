@@ -13,6 +13,7 @@ import { ManagedGovernance } from '../pages/ManagedGovernance';
 import { ManagedNotifications } from '../pages/ManagedNotifications';
 import { PipelineConfig } from '../pages/PipelineConfig';
 import RealtimeMr from '../pages/RealtimeMr';
+import { MergeGateLogs } from '../pages/MergeGateLogs';
 
 export interface RouteContextProps {
   isEmbedded: boolean;
@@ -159,6 +160,7 @@ export const PipelineRoutes: React.FC<RouteContextProps & { allowPrefixFallback?
     <Route path="managed-repos/*" element={<ManagedRepos isAdmin={isAdmin} isEmbedded={isEmbedded} canManageArch={canManageArch} apiBase={apiBase} token={token} />} />
     <Route path="pipeline-config" element={<PipelineConfigRoute isAdmin={isAdmin} token={token} apiBase={apiBase} />} />
     <Route path="mr/hook" element={<RealtimeMr apiBase={apiBase} token={token} isSuperAdmin={isSuperAdmin} />} />
+    <Route path="mr/gate-logs" element={<MergeGateLogs apiBase={apiBase} token={token} isSuperAdmin={isSuperAdmin} />} />
     <Route path="mr/list" element={<Navigate to="../mr/hook" replace />} />
     {allowPrefixFallback && (
       <Route

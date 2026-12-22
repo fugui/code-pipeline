@@ -9,15 +9,15 @@ import {
   useToast,
 } from '@code/common';
 import { ExternalLink, FileText, History, RefreshCw, Trash2, X } from 'lucide-react';
-import { MergeGateLog } from '../../types';
-import { cleanupMergeGateLogs, getErrorMessage, listMergeGateLogs } from '../../api';
-import { RetentionCleanupModal } from './RetentionCleanupModal';
+import { MergeGateLog } from '../types';
+import { cleanupMergeGateLogs, getErrorMessage, listMergeGateLogs } from '../api';
+import { RetentionCleanupModal } from './realtime-mr/RetentionCleanupModal';
+import './RealtimeMr.css';
 
-export interface MergeGateLogsTabProps {
+export interface MergeGateLogsProps {
   apiBase: string;
   token: string | null;
-  isSuperAdmin: boolean;
-  onTotalChange?: (total: number) => void;
+  isSuperAdmin?: boolean;
 }
 
 type PassedFilter = 'all' | 'false' | 'true';
@@ -37,11 +37,10 @@ const formatTime = (ts: string): string => {
   }
 };
 
-export const MergeGateLogsTab: React.FC<MergeGateLogsTabProps> = ({
+export const MergeGateLogs: React.FC<MergeGateLogsProps> = ({
   apiBase,
   token,
-  isSuperAdmin,
-  onTotalChange,
+  isSuperAdmin = false,
 }) => {
   const { showToast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -116,10 +115,8 @@ export const MergeGateLogsTab: React.FC<MergeGateLogsTabProps> = ({
         },
         { apiBase, token },
       );
-      const nextTotal = data.total || 0;
       setGateLogs(data.items || []);
-      setGateLogTotal(nextTotal);
-      onTotalChange?.(nextTotal);
+      setGateLogTotal(data.total || 0);
     } catch (err) {
       console.error('Failed to fetch gate logs:', err);
       showToast(getErrorMessage(err, '获取门禁日志失败'), 'error');
@@ -134,7 +131,6 @@ export const MergeGateLogsTab: React.FC<MergeGateLogsTabProps> = ({
     urlUsername,
     passedFilter,
     urlProjectId,
-    onTotalChange,
     showToast,
   ]);
 
@@ -165,7 +161,6 @@ export const MergeGateLogsTab: React.FC<MergeGateLogsTabProps> = ({
     setSearchParams(
       prev => {
         const next = new URLSearchParams();
-        next.set('tab', 'gate-logs');
         const pageSize = prev.get('pageSize');
         if (pageSize) {
           next.set('pageSize', pageSize);
@@ -250,7 +245,19 @@ export const MergeGateLogsTab: React.FC<MergeGateLogsTabProps> = ({
   };
 
   return (
-    <>
+    <div className="code-page code-mr-hook-page">
+      <div className="code-page-header code-mr-hook-header">
+        <div className="code-mr-hook-header-main">
+          <div className="code-mr-hook-header-title-row">
+            <h2 className="code-mr-hook-title">门禁拦截日志</h2>
+            <span className="code-mr-hook-count-badge">共 {gateLogTotal} 条</span>
+          </div>
+          <p className="code-mr-hook-subtitle">
+            实时审计代码合入门禁校验（Committer 权限等）的拦截与放行流水，支持按操作人、代码仓与校验结果快速排障。
+          </p>
+        </div>
+      </div>
+
       <div className="code-page-toolbar code-mr-hook-toolbar">
         <div className="code-mr-hook-filters">
           <div className="code-mr-hook-filter-field">
@@ -503,6 +510,8 @@ export const MergeGateLogsTab: React.FC<MergeGateLogsTabProps> = ({
         cleaning={cleaning}
         onConfirm={handleExecuteClean}
       />
-    </>
+    </div>
   );
 };
+
+export default MergeGateLogs;

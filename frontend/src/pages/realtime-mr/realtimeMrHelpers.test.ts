@@ -1,51 +1,18 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  buildRealtimeMrTabSearchParams,
   computeRowSequence,
+  isLegacyGateLogsQuery,
   parseInterfaceFiles,
-  resolveRealtimeMrTab,
 } from './realtimeMrHelpers.ts';
 
-describe('resolveRealtimeMrTab', () => {
-  it('仅当参数严格为 gate-logs 时返回 gate-logs，其余回退 events', () => {
-    assert.equal(resolveRealtimeMrTab('gate-logs'), 'gate-logs');
-    assert.equal(resolveRealtimeMrTab('events'), 'events');
-    assert.equal(resolveRealtimeMrTab(null), 'events');
-    assert.equal(resolveRealtimeMrTab(''), 'events');
-    assert.equal(resolveRealtimeMrTab('unknown'), 'events');
-  });
-});
-
-describe('buildRealtimeMrTabSearchParams', () => {
-  it('从 events 切到 gate-logs 时重置 page 与筛选条件并保留 pageSize', () => {
-    const prev = new URLSearchParams('page=3&pageSize=50&repo=foo&author=bar&extra=1');
-    const next = buildRealtimeMrTabSearchParams(prev, 'gate-logs');
-    assert.equal(next.get('tab'), 'gate-logs');
-    assert.equal(next.get('pageSize'), '50');
-    assert.equal(next.get('extra'), '1');
-    assert.equal(next.get('page'), null);
-    assert.equal(next.get('repo'), null);
-    assert.equal(next.get('author'), null);
-  });
-
-  it('从 gate-logs 切回 events 时移除 tab、page 与门禁筛选条件并保留 pageSize', () => {
-    const prev = new URLSearchParams(
-      'tab=gate-logs&page=4&pageSize=25&username=alice&passed=false&project_id=101',
-    );
-    const next = buildRealtimeMrTabSearchParams(prev, 'events');
-    assert.equal(next.get('tab'), null);
-    assert.equal(next.get('page'), null);
-    assert.equal(next.get('pageSize'), '25');
-    assert.equal(next.get('username'), null);
-    assert.equal(next.get('passed'), null);
-    assert.equal(next.get('project_id'), null);
-  });
-
-  it('未传 pageSize 时不写入空参数', () => {
-    const prev = new URLSearchParams('page=2&repo=demo');
-    const next = buildRealtimeMrTabSearchParams(prev, 'gate-logs');
-    assert.equal(next.toString(), 'tab=gate-logs');
+describe('isLegacyGateLogsQuery', () => {
+  it('仅当 tab=gate-logs 时返回 true', () => {
+    assert.equal(isLegacyGateLogsQuery(new URLSearchParams('tab=gate-logs')), true);
+    assert.equal(isLegacyGateLogsQuery(new URLSearchParams('tab=gate-logs&page=2')), true);
+    assert.equal(isLegacyGateLogsQuery(new URLSearchParams('tab=events')), false);
+    assert.equal(isLegacyGateLogsQuery(new URLSearchParams('page=1')), false);
+    assert.equal(isLegacyGateLogsQuery(new URLSearchParams('')), false);
   });
 });
 

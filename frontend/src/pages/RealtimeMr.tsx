@@ -1,22 +1,19 @@
 import { useEffect, useState, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Modal, Pagination, usePagination, useToast } from '@code/common';
-import { Activity, Code2, ExternalLink, RefreshCw, ShieldAlert, Trash2, X } from 'lucide-react';
+import { Code2, ExternalLink, RefreshCw, Trash2, X } from 'lucide-react';
 import {
   cleanupRealtimeMrHooks,
   getErrorMessage,
-  listMergeGateLogs,
   listRealtimeMrHooks,
 } from '../api';
 import type { MrEvent } from '../types';
-import { MergeGateLogsTab } from './realtime-mr/MergeGateLogsTab';
+import { usePipelineNavigate } from '../utils/routing';
 import { RetentionCleanupModal } from './realtime-mr/RetentionCleanupModal';
 import {
-  buildRealtimeMrTabSearchParams,
   computeRowSequence,
+  isLegacyGateLogsQuery,
   parseInterfaceFiles,
-  resolveRealtimeMrTab,
-  type RealtimeMrTab,
 } from './realtime-mr/realtimeMrHelpers';
 import './RealtimeMr.css';
 
@@ -32,10 +29,19 @@ export default function RealtimeMr({
   isSuperAdmin = false,
 }: RealtimeMrProps) {
   const { showToast } = useToast();
+  const { navigateModule } = usePipelineNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { page, pageSize } = usePagination({ defaultPageSize: 25 });
 
-  const activeTab: RealtimeMrTab = resolveRealtimeMrTab(searchParams.get('tab'));
+  const isLegacyGateLogs = isLegacyGateLogsQuery(searchParams);
+
+  // 兼容旧链接 /mr/hook?tab=gate-logs -> /mr/gate-logs
+  useEffect(() => {
+    if (isLegacyGateLogs) {
+      navigateModule('/mr/gate-logs', { replace: true });
+    }
+  }, [isLegacyGateLogs, navigateModule]);
+
   const repoFilter = searchParams.get('repo') || '';
   const authorFilter = searchParams.get('author') || '';
 
@@ -43,8 +49,7 @@ export default function RealtimeMr({
   const [authorInput, setAuthorInput] = useState(authorFilter);
 
   const [items, setItems] = useState<MrEvent[]>([]);
-  const [eventsTotal, setEventsTotal] = useState<number | null>(null);
-  const [gateLogsTotal, setGateLogsTotal] = useState<number | null>(null);
+  const [eventsTotal, setEventsTotal] = useState(0);
   const [loading, setLoading] = useState(false);
 
   // Modal detail & cleanup state
@@ -62,7 +67,7 @@ export default function RealtimeMr({
 
   // 防抖同步筛选输入至 URL，避免初次挂载时误重置 page
   useEffect(() => {
-    if (activeTab !== 'events') return;
+    if (isLegacyGateLogs) return;
     const trimmedRepo = repoInput.trim();
     const trimmedAuthor = authorInput.trim();
     if (trimmedRepo === repoFilter && trimmedAuthor === authorFilter) {
@@ -89,7 +94,7 @@ export default function RealtimeMr({
       );
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [activeTab, repoInput, authorInput, repoFilter, authorFilter, setSearchParams]);
+  }, [isLegacyGateLogs, repoInput, authorInput, repoFilter, authorFilter, setSearchParams]);
 
   const fetchEvents = useCallback(() => {
     setLoading(true);
@@ -116,40 +121,9 @@ export default function RealtimeMr({
   }, [page, pageSize, repoFilter, authorFilter, apiBase, token, showToast]);
 
   useEffect(() => {
-    if (activeTab === 'events') {
-      fetchEvents();
-    }
-  }, [activeTab, fetchEvents]);
-
-  // 轻量预取非激活 Tab 的总条数以展示徽标
-  useEffect(() => {
-    let cancelled = false;
-    if (activeTab === 'events' && gateLogsTotal === null) {
-      listMergeGateLogs({ page: 1, page_size: 1 }, { apiBase, token })
-        .then(data => {
-          if (!cancelled) setGateLogsTotal(data.total || 0);
-        })
-        .catch(() => {
-          // 徽标预取失败静默忽略，切换到对应 Tab 后会正式请求并提示错误
-        });
-    } else if (activeTab === 'gate-logs' && eventsTotal === null) {
-      listRealtimeMrHooks({ page: 1, pageSize: 1 }, { apiBase, token })
-        .then(data => {
-          if (!cancelled) setEventsTotal(data.total || 0);
-        })
-        .catch(() => {
-          // 徽标预取失败静默忽略
-        });
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [activeTab, eventsTotal, gateLogsTotal, apiBase, token]);
-
-  const handleTabChange = (nextTab: RealtimeMrTab) => {
-    if (nextTab === activeTab) return;
-    setSearchParams(buildRealtimeMrTabSearchParams(searchParams, nextTab), { replace: true });
-  };
+    if (isLegacyGateLogs) return;
+    fetchEvents();
+  }, [isLegacyGateLogs, fetchEvents]);
 
   const handleClearFilters = () => {
     setRepoInput('');
@@ -218,12 +192,15 @@ export default function RealtimeMr({
     }
   };
 
+  if (isLegacyGateLogs) {
+    return null;
+  }
+
   const viewingInterfaceFiles =
     viewingEvent && viewingEvent.is_proto_change
       ? parseInterfaceFiles(viewingEvent.interface_files)
       : [];
 
-  const totalEventsDisplay = eventsTotal ?? 0;
   const hasEventFilters = Boolean(repoInput.trim() || authorInput.trim());
 
   return (
@@ -232,267 +209,222 @@ export default function RealtimeMr({
       <div className="code-page-header code-mr-hook-header">
         <div className="code-mr-hook-header-main">
           <div className="code-mr-hook-header-title-row">
-            <h2 className="code-mr-hook-title">代码实时看护</h2>
+            <h2 className="code-mr-hook-title">MR 实时事件流</h2>
             <span className="code-mr-hook-live-badge">
               <span className="code-mr-hook-live-dot" />
               LIVE 实时监听中
             </span>
           </div>
           <p className="code-mr-hook-subtitle">
-            实时捕获研发托管平台 MR Webhook 事件，并审计合入门禁拦截与放行流水。
+            实时捕获研发托管平台 MR Webhook 推送与接口变更，支持手动及后台每日自动清理（默认保留 15 天）。
           </p>
         </div>
       </div>
 
-      {/* Tabs */}
-      <div className="code-mr-hook-tabs" role="tablist" aria-label="代码实时看护视图">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'events'}
-          className={`code-mr-hook-tab ${
-            activeTab === 'events' ? 'code-mr-hook-tab--active' : ''
-          }`}
-          onClick={() => handleTabChange('events')}
-        >
-          <Activity size={15} />
-          <span>MR 实时事件流</span>
-          {eventsTotal !== null && (
-            <span className="code-mr-hook-tab-badge">{eventsTotal}</span>
+      {/* Stats & Filters Card */}
+      <div className="code-page-toolbar code-mr-hook-toolbar">
+        <div className="code-mr-hook-filters">
+          <div className="code-mr-hook-filter-field">
+            <label className="code-mr-hook-filter-label">代码仓名称</label>
+            <input
+              type="text"
+              className="code-mr-hook-input"
+              placeholder="搜索代码仓..."
+              value={repoInput}
+              onChange={e => setRepoInput(e.target.value)}
+            />
+          </div>
+          <div className="code-mr-hook-filter-field">
+            <label className="code-mr-hook-filter-label">提交人 / 责任人</label>
+            <input
+              type="text"
+              className="code-mr-hook-input"
+              placeholder="搜索推送作者..."
+              value={authorInput}
+              onChange={e => setAuthorInput(e.target.value)}
+            />
+          </div>
+          {hasEventFilters && (
+            <button
+              type="button"
+              className="code-mr-hook-clear-btn"
+              onClick={handleClearFilters}
+            >
+              <X size={14} />
+              清除筛选
+            </button>
           )}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'gate-logs'}
-          className={`code-mr-hook-tab ${
-            activeTab === 'gate-logs' ? 'code-mr-hook-tab--active' : ''
-          }`}
-          onClick={() => handleTabChange('gate-logs')}
-        >
-          <ShieldAlert size={15} />
-          <span>合入门禁拦截日志</span>
-          {gateLogsTotal !== null && (
-            <span className="code-mr-hook-tab-badge">{gateLogsTotal}</span>
+        </div>
+
+        <div className="code-mr-hook-actions">
+          <span className="code-mr-hook-count">
+            已接收 <strong>{eventsTotal}</strong> 个实时推送事件
+          </span>
+          <button
+            type="button"
+            className="code-mr-hook-refresh-btn"
+            onClick={fetchEvents}
+            disabled={loading}
+          >
+            <RefreshCw size={15} className={loading ? 'code-mr-hook-spin' : ''} />
+            手动刷新
+          </button>
+          {isSuperAdmin && (
+            <button
+              type="button"
+              className="btn btn-danger btn-small code-mr-hook-clean-btn"
+              onClick={() => setCleanModalOpen(true)}
+            >
+              <Trash2 size={14} />
+              清理历史事件
+            </button>
           )}
-        </button>
+        </div>
       </div>
 
-      {activeTab === 'events' ? (
-        <>
-          {/* Stats & Filters Card */}
-          <div className="code-page-toolbar code-mr-hook-toolbar">
-            <div className="code-mr-hook-filters">
-              <div className="code-mr-hook-filter-field">
-                <label className="code-mr-hook-filter-label">代码仓名称</label>
-                <input
-                  type="text"
-                  className="code-mr-hook-input"
-                  placeholder="搜索代码仓..."
-                  value={repoInput}
-                  onChange={e => setRepoInput(e.target.value)}
-                />
-              </div>
-              <div className="code-mr-hook-filter-field">
-                <label className="code-mr-hook-filter-label">提交人 / 责任人</label>
-                <input
-                  type="text"
-                  className="code-mr-hook-input"
-                  placeholder="搜索推送作者..."
-                  value={authorInput}
-                  onChange={e => setAuthorInput(e.target.value)}
-                />
-              </div>
-              {hasEventFilters && (
-                <button
-                  type="button"
-                  className="code-mr-hook-clear-btn"
-                  onClick={handleClearFilters}
-                >
-                  <X size={14} />
-                  清除筛选
-                </button>
-              )}
-            </div>
-
-            <div className="code-mr-hook-actions">
-              <span className="code-mr-hook-count">
-                已接收 <strong>{totalEventsDisplay}</strong> 个实时推送事件
-              </span>
-              <button
-                type="button"
-                className="code-mr-hook-refresh-btn"
-                onClick={fetchEvents}
-                disabled={loading}
-              >
-                <RefreshCw size={15} className={loading ? 'code-mr-hook-spin' : ''} />
-                手动刷新
-              </button>
-              {isSuperAdmin && (
-                <button
-                  type="button"
-                  className="btn btn-danger btn-small code-mr-hook-clean-btn"
-                  onClick={() => setCleanModalOpen(true)}
-                >
-                  <Trash2 size={14} />
-                  清理历史事件
-                </button>
-              )}
-            </div>
+      {/* Table Card */}
+      <div className="code-card code-page-main-card code-mr-hook-table-card">
+        {loading && items.length === 0 ? (
+          <div className="code-page-state code-mr-hook-loading">
+            <div className="code-mr-hook-spinner" />
+            数据加载中，请稍候...
           </div>
-
-          {/* Table Card */}
-          <div className="code-card code-page-main-card code-mr-hook-table-card">
-            {loading && items.length === 0 ? (
-              <div className="code-page-state code-mr-hook-loading">
-                <div className="code-mr-hook-spinner" />
-                数据加载中，请稍候...
-              </div>
-            ) : (
-              <div className="code-table-wrap code-table-wrap--borderless">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th className="code-mr-hook-col-id">ID</th>
-                      <th className="code-mr-hook-col-repo">代码仓</th>
-                      <th>Merge Request 标题</th>
-                      <th className="code-mr-hook-col-change">变更类型</th>
-                      <th className="code-mr-hook-col-branch">源分支</th>
-                      <th className="code-mr-hook-col-branch">目标分支</th>
-                      <th className="code-mr-hook-col-author">提交人</th>
-                      <th className="code-mr-hook-col-action">状态/动作</th>
-                      <th className="code-mr-hook-col-time">接收时间</th>
-                      <th className="code-mr-hook-col-payload">Payload</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {items.length === 0 ? (
-                      <tr>
-                        <td colSpan={10} className="code-mr-hook-empty-cell">
-                          暂无 Merge Request 推送事件记录。
+        ) : (
+          <div className="code-table-wrap code-table-wrap--borderless">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th className="code-mr-hook-col-id">ID</th>
+                  <th className="code-mr-hook-col-repo">代码仓</th>
+                  <th>Merge Request 标题</th>
+                  <th className="code-mr-hook-col-change">变更类型</th>
+                  <th className="code-mr-hook-col-branch">源分支</th>
+                  <th className="code-mr-hook-col-branch">目标分支</th>
+                  <th className="code-mr-hook-col-author">提交人</th>
+                  <th className="code-mr-hook-col-action">状态/动作</th>
+                  <th className="code-mr-hook-col-time">接收时间</th>
+                  <th className="code-mr-hook-col-payload">Payload</th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.length === 0 ? (
+                  <tr>
+                    <td colSpan={10} className="code-mr-hook-empty-cell">
+                      暂无 Merge Request 推送事件记录。
+                    </td>
+                  </tr>
+                ) : (
+                  items.map((item, idx) => {
+                    const files = item.is_proto_change
+                      ? parseInterfaceFiles(item.interface_files)
+                      : [];
+                    return (
+                      <tr key={item.id} className="code-mr-hook-row">
+                        <td className="code-mr-hook-cell-id">
+                          #{computeRowSequence(page, pageSize, idx)}
+                        </td>
+                        <td className="code-mr-hook-cell-repo">
+                          {item.repo_url ? (
+                            <a
+                              href={item.repo_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="code-mr-hook-repo-link"
+                              title={item.repo_url}
+                            >
+                              <span className="code-mr-hook-repo-name">{item.repo_name}</span>
+                              <ExternalLink size={13} />
+                            </a>
+                          ) : (
+                            item.repo_name
+                          )}
+                        </td>
+                        <td>
+                          {item.mr_url ? (
+                            <a
+                              href={item.mr_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="code-mr-hook-mr-link"
+                              title="在托管平台查看合并请求"
+                            >
+                              <span className="code-mr-hook-mr-title">
+                                {item.title || `合并请求 #${item.mr_num}`}
+                              </span>
+                              <ExternalLink size={13} />
+                            </a>
+                          ) : (
+                            <span className="code-mr-hook-mr-title-text">
+                              {item.title || `合并请求 #${item.mr_num}`}
+                            </span>
+                          )}
+                        </td>
+                        <td>
+                          <div className="code-mr-hook-change-cell">
+                            {item.is_proto_change ? (
+                              <span className="code-mr-hook-proto-badge">
+                                ⚡ 接口变更
+                              </span>
+                            ) : (
+                              <span className="code-mr-hook-normal-badge">
+                                普通代码
+                              </span>
+                            )}
+                            {files.length > 0 && (
+                              <span
+                                className="code-mr-hook-proto-files"
+                                title={`变更文件列表：\n${files.join('\n')}`}
+                              >
+                                {files.length === 1
+                                  ? files[0]
+                                  : `${files[0]} 等 ${files.length} 个文件`}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td>
+                          <span className="code-mr-hook-branch-tag">{item.source_branch}</span>
+                        </td>
+                        <td>
+                          <span className="code-mr-hook-branch-tag">{item.target_branch}</span>
+                        </td>
+                        <td className="code-mr-hook-cell-author">{item.author}</td>
+                        <td>
+                          <span className={getActionBadgeClass(item.action)}>
+                            {item.action.toUpperCase()}
+                          </span>
+                        </td>
+                        <td className="code-mr-hook-cell-time">
+                          {item.created_at
+                            ? item.created_at.replace('T', ' ').substring(0, 19)
+                            : '-'}
+                        </td>
+                        <td className="code-mr-hook-cell-payload">
+                          <button
+                            type="button"
+                            onClick={() => setViewingEvent(item)}
+                            className="code-mr-hook-payload-btn"
+                            title="查看原始 JSON"
+                          >
+                            <Code2 size={15} />
+                          </button>
                         </td>
                       </tr>
-                    ) : (
-                      items.map((item, idx) => {
-                        const files = item.is_proto_change
-                          ? parseInterfaceFiles(item.interface_files)
-                          : [];
-                        return (
-                          <tr key={item.id} className="code-mr-hook-row">
-                            <td className="code-mr-hook-cell-id">
-                              #{computeRowSequence(page, pageSize, idx)}
-                            </td>
-                            <td className="code-mr-hook-cell-repo">
-                              {item.repo_url ? (
-                                <a
-                                  href={item.repo_url}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="code-mr-hook-repo-link"
-                                  title={item.repo_url}
-                                >
-                                  <span className="code-mr-hook-repo-name">{item.repo_name}</span>
-                                  <ExternalLink size={13} />
-                                </a>
-                              ) : (
-                                item.repo_name
-                              )}
-                            </td>
-                            <td>
-                              {item.mr_url ? (
-                                <a
-                                  href={item.mr_url}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="code-mr-hook-mr-link"
-                                  title="在托管平台查看合并请求"
-                                >
-                                  <span className="code-mr-hook-mr-title">
-                                    {item.title || `合并请求 #${item.mr_num}`}
-                                  </span>
-                                  <ExternalLink size={13} />
-                                </a>
-                              ) : (
-                                <span className="code-mr-hook-mr-title-text">
-                                  {item.title || `合并请求 #${item.mr_num}`}
-                                </span>
-                              )}
-                            </td>
-                            <td>
-                              <div className="code-mr-hook-change-cell">
-                                {item.is_proto_change ? (
-                                  <span className="code-mr-hook-proto-badge">
-                                    ⚡ 接口变更
-                                  </span>
-                                ) : (
-                                  <span className="code-mr-hook-normal-badge">
-                                    普通代码
-                                  </span>
-                                )}
-                                {files.length > 0 && (
-                                  <span
-                                    className="code-mr-hook-proto-files"
-                                    title={`变更文件列表：\n${files.join('\n')}`}
-                                  >
-                                    {files.length === 1
-                                      ? files[0]
-                                      : `${files[0]} 等 ${files.length} 个文件`}
-                                  </span>
-                                )}
-                              </div>
-                            </td>
-                            <td>
-                              <span className="code-mr-hook-branch-tag">{item.source_branch}</span>
-                            </td>
-                            <td>
-                              <span className="code-mr-hook-branch-tag">{item.target_branch}</span>
-                            </td>
-                            <td className="code-mr-hook-cell-author">{item.author}</td>
-                            <td>
-                              <span className={getActionBadgeClass(item.action)}>
-                                {item.action.toUpperCase()}
-                              </span>
-                            </td>
-                            <td className="code-mr-hook-cell-time">
-                              {item.created_at
-                                ? item.created_at.replace('T', ' ').substring(0, 19)
-                                : '-'}
-                            </td>
-                            <td className="code-mr-hook-cell-payload">
-                              <button
-                                type="button"
-                                onClick={() => setViewingEvent(item)}
-                                className="code-mr-hook-payload-btn"
-                                title="查看原始 JSON"
-                              >
-                                <Code2 size={15} />
-                              </button>
-                            </td>
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            )}
-
-            {/* Pagination Footer */}
-            {totalEventsDisplay > 0 && (
-              <div className="code-page-pagination code-page-pagination--framed">
-                <Pagination totalItems={totalEventsDisplay} defaultPageSize={25} />
-              </div>
-            )}
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
           </div>
-        </>
-      ) : (
-        <MergeGateLogsTab
-          apiBase={apiBase}
-          token={token}
-          isSuperAdmin={isSuperAdmin}
-          onTotalChange={setGateLogsTotal}
-        />
-      )}
+        )}
+
+        {/* Pagination Footer */}
+        {eventsTotal > 0 && (
+          <div className="code-page-pagination code-page-pagination--framed">
+            <Pagination totalItems={eventsTotal} defaultPageSize={25} />
+          </div>
+        )}
+      </div>
 
       {/* Modal Detail Payload View */}
       <Modal
