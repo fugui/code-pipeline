@@ -16,6 +16,8 @@ import {
   listBranchClaims,
 } from '../../api'
 import { formatDateTime, formatShortDate } from '../../utils/governanceHelpers'
+import { ExternalRepoLink } from '../../components/RepoExternalLink'
+import { deriveBranchWebUrl, normalizeRepoWebUrl } from '../../utils/repoLinks'
 
 interface BranchClaimsPanelProps {
   isAdmin: boolean
@@ -308,8 +310,21 @@ export const BranchClaimsPanel: React.FC<BranchClaimsPanelProps> = ({
                   return (
                     <tr key={c.id}>
                       <td>
-                        <strong>{c.repo_name}</strong>
-                        <div className="code-branch-health-subtext">{c.branch_name}</div>
+                        <div className="code-repo-group-cell">
+                          <ExternalRepoLink
+                            href={normalizeRepoWebUrl(c.repo_url)}
+                            label={c.repo_name}
+                            variant="primary"
+                            iconSize={12}
+                          />
+                          <ExternalRepoLink
+                            href={deriveBranchWebUrl(c.repo_url, c.branch_name)}
+                            label={c.branch_name}
+                            variant="muted"
+                            iconSize={11}
+                            className="code-repo-group-cell__sub"
+                          />
+                        </div>
                       </td>
                       <td>
                         {c.last_author || '-'}

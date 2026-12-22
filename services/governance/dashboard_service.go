@@ -22,6 +22,7 @@ type LeaderboardRow struct {
 	ScopeType             string   `json:"scope_type"` // department | managed_group
 	ScopeID               uint     `json:"scope_id"`
 	ScopeName             string   `json:"scope_name"`
+	SampleRepoURL         string   `json:"sample_repo_url,omitempty"`
 	TotalRepos            int      `json:"total_repos"`
 	ExemptRepos           int      `json:"exempt_repos"`
 	ArchBoundRepos        int      `json:"arch_bound_repos"`
@@ -190,6 +191,9 @@ func (s *Service) GetLeaderboard(ctx context.Context, groupBy, sortBy, order str
 				},
 			}
 			buckets[scopeID] = b
+		}
+		if groupBy == models.GovernanceScopeManagedGroup && b.row.SampleRepoURL == "" {
+			b.row.SampleRepoURL = firstNonEmptyRepoURL(it.HTTPURL, it.SSHURL)
 		}
 		b.row.TotalRepos++
 		if it.Quadrant == QuadrantExempt {

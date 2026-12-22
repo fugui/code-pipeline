@@ -41,6 +41,8 @@ type ManagedRepoDashboardCounts struct {
 type StaleRepoTopItem struct {
 	RepoID             uint   `json:"repo_id"`
 	RepoName           string `json:"repo_name"`
+	HTTPURL            string `json:"http_url,omitempty"`
+	SSHURL             string `json:"ssh_url,omitempty"`
 	StaleUnmergedCount int    `json:"stale_unmerged_count"`
 }
 
@@ -303,7 +305,7 @@ func (r *GormManagedRepoRepository) ListStaleTop5(ctx context.Context) ([]StaleR
 	var staleTop5 []StaleRepoTopItem
 	if err := r.db.WithContext(ctx).
 		Model(&models.ManagedRepository{}).
-		Select("id as repo_id, name as repo_name, stale_unmerged_count").
+		Select("id as repo_id, name as repo_name, http_url, ssh_url, stale_unmerged_count").
 		Where("is_active = ? AND is_archived = ? AND is_hidden = ? AND stale_unmerged_count > 0", true, false, false).
 		Order("stale_unmerged_count DESC").
 		Limit(5).

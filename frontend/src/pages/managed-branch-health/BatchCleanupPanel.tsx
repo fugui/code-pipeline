@@ -31,6 +31,8 @@ import {
   retryBranchCleanupJob,
 } from '../../api'
 import { formatDateTime } from '../../utils/governanceHelpers'
+import { ExternalRepoLink, RepoAndGroupCell } from '../../components/RepoExternalLink'
+import { deriveBranchWebUrl, normalizeRepoWebUrl } from '../../utils/repoLinks'
 
 interface BatchCleanupPanelProps {
   apiBase: string
@@ -323,10 +325,20 @@ export const BatchCleanupPanel: React.FC<BatchCleanupPanelProps> = ({ apiBase, t
                     {dryRunResult.candidates.slice(0, 100).map((c) => (
                       <tr key={`${c.managed_repository_id}-${c.branch_name}`}>
                         <td>
-                          <strong>{c.repo_name}</strong>
-                          <div className="code-branch-health-subtext">{c.group_path}</div>
+                          <RepoAndGroupCell
+                            repoName={c.repo_name}
+                            groupPath={c.group_path}
+                            httpUrl={c.repo_url}
+                          />
                         </td>
-                        <td>{c.branch_name}</td>
+                        <td>
+                          <ExternalRepoLink
+                            href={deriveBranchWebUrl(c.repo_url, c.branch_name)}
+                            label={c.branch_name}
+                            variant="mono"
+                            iconSize={11}
+                          />
+                        </td>
                         <td className="code-branch-health-hash-cell">{c.commit_hash.slice(0, 8)}</td>
                         <td>
                           {c.last_author || '-'}
@@ -469,8 +481,22 @@ export const BatchCleanupPanel: React.FC<BatchCleanupPanelProps> = ({ apiBase, t
                   }
                   return (
                     <tr key={item.id}>
-                      <td>{item.repo_name}</td>
-                      <td>{item.branch_name}</td>
+                      <td>
+                        <ExternalRepoLink
+                          href={normalizeRepoWebUrl(item.repo_url)}
+                          label={item.repo_name}
+                          variant="primary"
+                          iconSize={12}
+                        />
+                      </td>
+                      <td>
+                        <ExternalRepoLink
+                          href={deriveBranchWebUrl(item.repo_url, item.branch_name)}
+                          label={item.branch_name}
+                          variant="mono"
+                          iconSize={11}
+                        />
+                      </td>
                       <td className="code-branch-health-hash-cell">
                         {item.commit_hash ? item.commit_hash.slice(0, 8) : '-'}
                       </td>

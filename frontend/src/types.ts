@@ -62,6 +62,7 @@ export interface ExecutionLog {
 
 export interface FailedRepoStat {
   repo_name: string
+  repo_url?: string
   failed_count: number
 }
 
@@ -539,7 +540,7 @@ export interface ManagedDashboardStats {
   compliance_grade_b: number
   compliance_grade_c: number
   compliance_grade_d: number
-  stale_top5: Array<{ repo_id: number; repo_name: string; stale_unmerged_count: number }>
+  stale_top5: Array<{ repo_id: number; repo_name: string; http_url?: string; ssh_url?: string; stale_unmerged_count: number }>
   compliance_bottom5: Array<{ repo_id: number; repo_name: string; score: number; grade: string }>
 }
 
@@ -828,6 +829,8 @@ export type QuadrantCode =
 export interface QuadrantRepoItem {
   repo_id: number
   repo_name: string
+  http_url?: string
+  ssh_url?: string
   managed_group_id: number
   group_path: string
   department_id?: number | null
@@ -878,6 +881,7 @@ export interface BranchCleanupFilter {
 export interface BranchCleanupCandidate {
   managed_repository_id: number
   repo_name: string
+  repo_url?: string
   group_path: string
   branch_name: string
   commit_hash: string
@@ -918,6 +922,7 @@ export interface BranchCleanupItem {
   job_id: number
   managed_repository_id: number
   repo_name: string
+  repo_url?: string
   branch_name: string
   commit_hash: string
   last_author: string
@@ -948,6 +953,7 @@ export interface BranchClaimItem {
   id: number
   managed_repository_id: number
   repo_name: string
+  repo_url?: string
   branch_name: string
   claim_token: string
   last_commit_hash: string
@@ -995,6 +1001,7 @@ export interface LeaderboardRow {
   scope_type: 'department' | 'managed_group' | string
   scope_id: number
   scope_name: string
+  sample_repo_url?: string
   total_repos: number
   exempt_repos?: number
   arch_bound_repos: number

@@ -1,6 +1,8 @@
 import React, { useState, useMemo } from 'react'
 import { Loader2, RefreshCw, CheckCircle, XCircle, Terminal, Square, ExternalLink, ShieldCheck, Hammer, AlertTriangle, Search, Clock } from 'lucide-react'
 import { EmptyState, resolveRepoWebUrl } from '@code/common'
+import { ExternalRepoLink } from '../components/RepoExternalLink'
+import { normalizeRepoWebUrl } from '../utils/repoLinks'
 import { DashboardStats, ExecutionLog, CodeCheckDetails } from '../types'
 import './Dashboard.css'
 
@@ -151,7 +153,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
           <div className="code-dashboard-alert-list">
             {stats.top_failed_repos.filter(r => r.failed_count > 0).map((item, idx) => (
               <div key={idx} className="code-dashboard-alert-item">
-                <span className="code-dashboard-alert-repo">{item.repo_name}</span>
+                <ExternalRepoLink
+                  href={normalizeRepoWebUrl(item.repo_url)}
+                  label={item.repo_name}
+                  className="code-dashboard-alert-repo"
+                />
                 <span className="code-dashboard-alert-count">
                   失败 {item.failed_count} 次
                 </span>

@@ -136,6 +136,7 @@ type BranchCleanupItem struct {
 	JobID               uint       `gorm:"index;not null" json:"job_id"`
 	ManagedRepositoryID uint       `gorm:"index;not null" json:"managed_repository_id"`
 	RepoName            string     `gorm:"size:255;not null;default:''" json:"repo_name"`
+	RepoURL             string     `gorm:"-" json:"repo_url,omitempty"`
 	BranchName          string     `gorm:"size:255;not null" json:"branch_name"`
 	CommitHash          string     `gorm:"size:64;not null;default:''" json:"commit_hash"`
 	LastAuthor          string     `gorm:"size:100;default:''" json:"last_author"`
@@ -159,6 +160,7 @@ type BranchClaim struct {
 	ID                  uint       `gorm:"primaryKey" json:"id"`
 	ManagedRepositoryID uint       `gorm:"uniqueIndex:idx_branch_claim_repo_branch;not null" json:"managed_repository_id"`
 	RepoName            string     `gorm:"size:255;not null;default:''" json:"repo_name"`
+	RepoURL             string     `gorm:"-" json:"repo_url,omitempty"`
 	BranchName          string     `gorm:"size:255;uniqueIndex:idx_branch_claim_repo_branch;not null" json:"branch_name"`
 	ClaimToken          string     `gorm:"size:64;uniqueIndex;not null" json:"claim_token"`
 	LastCommitHash      string     `gorm:"size:64;default:''" json:"last_commit_hash"`

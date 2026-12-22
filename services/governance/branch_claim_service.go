@@ -344,6 +344,16 @@ func (s *Service) ListBranchClaims(ctx context.Context, input BranchClaimListInp
 	if items == nil {
 		items = []models.BranchClaim{}
 	}
+	if len(items) > 0 && s.managedRepo != nil {
+		repoIDs := make([]uint, 0, len(items))
+		for _, it := range items {
+			repoIDs = append(repoIDs, it.ManagedRepositoryID)
+		}
+		urlMap := resolveRepoURLMap(ctx, s.managedRepo, repoIDs)
+		for i := range items {
+			items[i].RepoURL = urlMap[items[i].ManagedRepositoryID]
+		}
+	}
 	return items, nil
 }
 

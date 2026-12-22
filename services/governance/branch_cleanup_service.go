@@ -40,6 +40,7 @@ type CreateBranchCleanupJobInput struct {
 type BranchCleanupCandidate struct {
 	ManagedRepositoryID uint      `json:"managed_repository_id"`
 	RepoName            string    `json:"repo_name"`
+	RepoURL             string    `json:"repo_url,omitempty"`
 	GroupPath           string    `json:"group_path"`
 	BranchName          string    `json:"branch_name"`
 	CommitHash          string    `json:"commit_hash"`
@@ -221,6 +222,7 @@ func (s *Service) DryRunBranchCleanup(ctx context.Context, filter BranchCleanupF
 		out.Candidates = append(out.Candidates, BranchCleanupCandidate{
 			ManagedRepositoryID: repo.ID,
 			RepoName:            repo.Name,
+			RepoURL:             firstNonEmptyRepoURL(repo.HTTPURL, repo.SSHURL),
 			GroupPath:           groupPath,
 			BranchName:          mon.BranchName,
 			CommitHash:          mon.LastCommitHash,
@@ -528,6 +530,16 @@ func (s *Service) GetBranchCleanupJobDetail(ctx context.Context, jobID uint) (*B
 	}
 	if items == nil {
 		items = []models.BranchCleanupItem{}
+	}
+	if len(items) > 0 && s.managedRepo != nil {
+		repoIDs := make([]uint, 0, len(items))
+		for _, it := range items {
+			repoIDs = append(repoIDs, it.ManagedRepositoryID)
+		}
+		urlMap := resolveRepoURLMap(ctx, s.managedRepo, repoIDs)
+		for i := range items {
+			items[i].RepoURL = urlMap[items[i].ManagedRepositoryID]
+		}
 	}
 	return &BranchCleanupJobDetail{Job: job, Items: items}, nil
 }

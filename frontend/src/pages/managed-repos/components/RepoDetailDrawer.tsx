@@ -18,6 +18,8 @@ import type {
 } from '../../../utils/managedRepoLinkage'
 import { findMatchedExemptTag } from '../../../utils/governanceHelpers'
 import { getComplianceGradeTone } from '../../../utils/complianceHelpers'
+import { ExternalRepoLink } from '../../../components/RepoExternalLink'
+import { deriveGroupWebUrl, normalizeRepoWebUrl } from '../../../utils/repoLinks'
 import type {
   ApprovalArchBindingItem,
   ArchTreeNodeOption,
@@ -233,26 +235,36 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
                 <span className="code-badge code-badge--muted code-mrepo-drawer-badge">
                   #{activeRepo.id}
                 </span>
-                <span className="code-mrepo-drawer-group">{activeRepo.group?.full_path || 'Default'}</span>
+                <span className="code-mrepo-drawer-group">
+                  <ExternalRepoLink
+                    href={deriveGroupWebUrl(activeRepo.http_url, activeRepo.ssh_url)}
+                    label={activeRepo.group?.full_path || 'Default'}
+                    variant="muted"
+                    iconSize={11}
+                  />
+                </span>
                 {activeRepo.is_archived && (
                   <span className="code-mrepo-tag-badge code-mrepo-tag-badge--archived">已归档</span>
                 )}
               </div>
               <h2 className="code-mrepo-drawer-title">
-                {activeRepo.http_url ? (
-                  <a
-                    href={activeRepo.http_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="code-mrepo-drawer-link"
-                    title={`点击在浏览器中打开代码仓: ${activeRepo.http_url}`}
-                  >
-                    <span>{activeRepo.name}</span>
-                    <ExternalLink size={16} className="code-mrepo-ext-icon--lg" />
-                  </a>
-                ) : (
-                  activeRepo.name
-                )}
+                {(() => {
+                  const repoWebUrl = normalizeRepoWebUrl(activeRepo.http_url, activeRepo.ssh_url)
+                  return repoWebUrl ? (
+                    <a
+                      href={repoWebUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="code-mrepo-drawer-link"
+                      title={`点击在浏览器中打开代码仓: ${repoWebUrl}`}
+                    >
+                      <span>{activeRepo.name}</span>
+                      <ExternalLink size={16} className="code-mrepo-ext-icon--lg" />
+                    </a>
+                  ) : (
+                    activeRepo.name
+                  )
+                })()}
               </h2>
             </div>
 

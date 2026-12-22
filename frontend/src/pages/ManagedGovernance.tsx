@@ -13,6 +13,8 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { Drawer, Modal, useConfirm, useToast } from '@code/common';
+import { ExternalRepoLink, RepoAndGroupCell } from '../components/RepoExternalLink';
+import { deriveGroupWebUrl } from '../utils/repoLinks';
 import type {
   Department,
   GovernanceProgressResult,
@@ -526,8 +528,12 @@ export const ManagedGovernance: React.FC<ManagedGovernanceProps> = ({
                       return (
                         <tr key={item.repo_id}>
                           <td>
-                            <strong>{item.repo_name}</strong>
-                            <span className="code-gov-subtext">{item.group_path}</span>
+                            <RepoAndGroupCell
+                              repoName={item.repo_name}
+                              groupPath={item.group_path}
+                              httpUrl={item.http_url}
+                              sshUrl={item.ssh_url}
+                            />
                           </td>
                           <td>
                             <span>{item.department_name}</span>
@@ -840,7 +846,22 @@ export const ManagedGovernance: React.FC<ManagedGovernanceProps> = ({
                         >
                           <td>{idx + 1}</td>
                           <td>
-                            <strong>{row.scope_name}</strong>
+                            {row.scope_type === 'managed_group' ? (
+                              <ExternalRepoLink
+                                href={deriveGroupWebUrl(row.sample_repo_url)}
+                                label={row.scope_name}
+                                variant="primary"
+                                iconSize={12}
+                                stopPropagation
+                                title={
+                                  deriveGroupWebUrl(row.sample_repo_url)
+                                    ? `打开代码组: ${deriveGroupWebUrl(row.sample_repo_url)}`
+                                    : row.scope_name
+                                }
+                              />
+                            ) : (
+                              <strong>{row.scope_name}</strong>
+                            )}
                             {row.baseline_snapshot_date && (
                               <span className="code-gov-subtext">对比基准：{row.baseline_snapshot_date}</span>
                             )}
@@ -1016,8 +1037,12 @@ export const ManagedGovernance: React.FC<ManagedGovernanceProps> = ({
                   return (
                     <tr key={repo.repo_id}>
                       <td>
-                        <strong>{repo.repo_name}</strong>
-                        <span className="code-gov-subtext">{repo.group_path}</span>
+                        <RepoAndGroupCell
+                          repoName={repo.repo_name}
+                          groupPath={repo.group_path}
+                          httpUrl={repo.http_url}
+                          sshUrl={repo.ssh_url}
+                        />
                       </td>
                       <td>{repo.owner_name}</td>
                       <td>{repo.activity_label}</td>

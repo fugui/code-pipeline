@@ -32,6 +32,8 @@ type QuadrantFilter struct {
 type QuadrantRepoItem struct {
 	RepoID             uint       `json:"repo_id"`
 	RepoName           string     `json:"repo_name"`
+	HTTPURL            string     `json:"http_url,omitempty"`
+	SSHURL             string     `json:"ssh_url,omitempty"`
 	ManagedGroupID     uint       `json:"managed_group_id"`
 	GroupPath          string     `json:"group_path"`
 	DepartmentID       *uint      `json:"department_id,omitempty"`
@@ -214,6 +216,8 @@ func (s *Service) EvaluateQuadrants(ctx context.Context, filter QuadrantFilter) 
 		item := QuadrantRepoItem{
 			RepoID:             m.ID,
 			RepoName:           m.Name,
+			HTTPURL:            m.HTTPURL,
+			SSHURL:             m.SSHURL,
 			ManagedGroupID:     m.ManagedGroupID,
 			GroupPath:          groupPath,
 			DepartmentID:       m.DepartmentID,

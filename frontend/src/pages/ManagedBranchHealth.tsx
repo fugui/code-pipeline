@@ -19,6 +19,8 @@ import {
   X,
 } from 'lucide-react'
 import { EmptyState, useConfirm, useToast } from '@code/common'
+import { ExternalRepoLink } from '../components/RepoExternalLink'
+import { deriveBranchWebUrl, deriveGroupWebUrl, normalizeRepoWebUrl } from '../utils/repoLinks'
 import type { BranchAuditItem, ManagedRepository } from '../types'
 import {
   cleanupManagedRepoBranches,
@@ -502,9 +504,19 @@ export const ManagedBranchHealth: React.FC<ManagedBranchHealthProps> = ({
               <>
                 <h2 className="code-branch-health-header-title">
                   <Server size={18} className="code-branch-health-icon--primary" />
-                  <span>{selectedRepo.name}</span>
+                  <ExternalRepoLink
+                    href={normalizeRepoWebUrl(selectedRepo.http_url, selectedRepo.ssh_url)}
+                    label={selectedRepo.name}
+                    variant="heading"
+                    iconSize={15}
+                  />
                   <span className="code-badge code-badge--muted">
-                    {selectedRepo.group?.full_path || '根组'}
+                    <ExternalRepoLink
+                      href={deriveGroupWebUrl(selectedRepo.http_url, selectedRepo.ssh_url)}
+                      label={selectedRepo.group?.full_path || '根组'}
+                      variant="muted"
+                      iconSize={11}
+                    />
                   </span>
                   <span className="code-badge code-badge--primary">
                     主干: {selectedRepo.default_branch || 'master'}
@@ -812,7 +824,16 @@ export const ManagedBranchHealth: React.FC<ManagedBranchHealthProps> = ({
                         <td className="code-branch-health-branch-cell">
                           <div className="code-branch-health-branch-name">
                             <GitBranch size={14} className="code-branch-health-icon--primary" />
-                            <span>{b.branch_name}</span>
+                            <ExternalRepoLink
+                              href={deriveBranchWebUrl(
+                                selectedRepo.http_url,
+                                b.branch_name,
+                                selectedRepo.ssh_url,
+                              )}
+                              label={b.branch_name}
+                              variant="mono"
+                              iconSize={12}
+                            />
                           </div>
                         </td>
                         <td className="code-branch-health-hash-cell">

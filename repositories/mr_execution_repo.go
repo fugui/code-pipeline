@@ -20,6 +20,7 @@ type MrEventListFilter struct {
 // FailedRepoStat 高频失败仓库统计项
 type FailedRepoStat struct {
 	RepoName    string `json:"repo_name"`
+	RepoURL     string `json:"repo_url,omitempty"`
 	FailedCount int64  `json:"failed_count"`
 }
 
@@ -163,7 +164,7 @@ func (r *GormMrExecutionRepository) GetExecutionDashboardData(ctx context.Contex
 		return out, err
 	}
 	if err := db.Model(&models.ExecutionReport{}).
-		Select("repo_name, COUNT(*) as failed_count").
+		Select("repo_name, MAX(repo_url) as repo_url, COUNT(*) as failed_count").
 		Where("status = ?", "failed").
 		Group("repo_name").
 		Order("failed_count DESC").

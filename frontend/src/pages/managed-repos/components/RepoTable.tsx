@@ -30,6 +30,8 @@ import {
   type SortOrder,
 } from '../types'
 import { ActionDropdownMenu, type ActionDropdownItem } from './ActionDropdownMenu'
+import { ExternalRepoLink } from '../../../components/RepoExternalLink'
+import { deriveGroupWebUrl, normalizeRepoWebUrl } from '../../../utils/repoLinks'
 
 export interface RepoTableProps {
   isAdmin: boolean
@@ -261,20 +263,23 @@ export const RepoTable: React.FC<RepoTableProps> = ({
                     <td className="code-mrepo-td-name">
                       <div className="code-mrepo-name-col">
                         <div className="code-mrepo-name-row">
-                          {r.http_url ? (
-                            <a
-                              href={r.http_url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="code-mrepo-repo-link"
-                              title={`点击在浏览器中打开代码仓: ${r.http_url}`}
-                            >
+                          {(() => {
+                            const repoWebUrl = normalizeRepoWebUrl(r.http_url, r.ssh_url)
+                            return repoWebUrl ? (
+                              <a
+                                href={repoWebUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="code-mrepo-repo-link"
+                                title={`点击在浏览器中打开代码仓: ${repoWebUrl}`}
+                              >
+                                <span>{r.name}</span>
+                                <ExternalLink size={13} className="code-mrepo-ext-icon" />
+                              </a>
+                            ) : (
                               <span>{r.name}</span>
-                              <ExternalLink size={13} className="code-mrepo-ext-icon" />
-                            </a>
-                          ) : (
-                            <span>{r.name}</span>
-                          )}
+                            )
+                          })()}
                           <span className="code-mrepo-id-tag">#{r.id}</span>
                           {r.is_archived && (
                             <span className="code-mrepo-tag-badge code-mrepo-tag-badge--archived">
@@ -302,7 +307,12 @@ export const RepoTable: React.FC<RepoTableProps> = ({
                         </div>
                         <div className="code-mrepo-submeta">
                           <span className="code-mrepo-submeta-group" title={r.group?.full_path || 'Default'}>
-                            {r.group?.full_path || 'Default'}
+                            <ExternalRepoLink
+                              href={deriveGroupWebUrl(r.http_url, r.ssh_url)}
+                              label={r.group?.full_path || 'Default'}
+                              variant="muted"
+                              iconSize={11}
+                            />
                           </span>
                           {r.owner && <span>责任人: {r.owner.name || r.owner.username}</span>}
                           {r.department &&

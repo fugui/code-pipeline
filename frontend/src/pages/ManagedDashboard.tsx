@@ -13,6 +13,8 @@ import {
 } from '../api'
 import { computeAuditJobProgress } from '../utils/complianceHelpers'
 import { PipelineLink, usePipelineNavigate } from '../utils/routing'
+import { ExternalRepoLink } from '../components/RepoExternalLink'
+import { normalizeRepoWebUrl } from '../utils/repoLinks'
 import './ManagedDashboard.css'
 
 interface ManagedDashboardProps {
@@ -356,7 +358,11 @@ export const ManagedDashboard: React.FC<ManagedDashboardProps> = ({ apiBase, tok
                 <div key={item.repo_id} className="code-mdash-stale-item">
                   <div className="code-mdash-stale-left">
                     <span className={`code-mdash-rank code-mdash-rank--${i < 3 ? i + 1 : 'other'}`}>{i + 1}</span>
-                    <span className="code-mdash-stale-name">{item.repo_name}</span>
+                    <ExternalRepoLink
+                      href={normalizeRepoWebUrl(item.http_url, item.ssh_url)}
+                      label={item.repo_name}
+                      className="code-mdash-stale-name"
+                    />
                   </div>
                   <span className="code-mdash-stale-count">{item.stale_unmerged_count} 个分支</span>
                 </div>

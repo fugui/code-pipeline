@@ -27,6 +27,8 @@ import {
 } from '../api'
 import { ReviewerConfigPanel } from './managed-approvals/ReviewerConfigPanel'
 import { usePipelineNavigate } from '../utils/routing'
+import { ExternalRepoLink } from '../components/RepoExternalLink'
+import { deriveGroupWebUrl, normalizeRepoWebUrl } from '../utils/repoLinks'
 import './ManagedApprovals.css'
 
 type ApprovalStatusFilter = 'pending' | 'approved' | 'rejected' | 'withdrawn' | 'all'
@@ -418,13 +420,18 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
                         </td>
                         <td>
                           <div className="code-approvals-target-row">
-                            <span>
-                              {app.type === 'repo_create'
-                                ? app.repo_name
-                                : app.type === 'arch_bind' || app.type === 'archive'
-                                  ? app.repo?.name || app.repo_name || `仓库 #${app.repo_id}`
-                                  : `${app.repo?.name || app.repo_name || '仓库'} (${app.target_branch})`}
-                            </span>
+                            <ExternalRepoLink
+                              href={normalizeRepoWebUrl(app.repo?.http_url, app.repo?.ssh_url)}
+                              label={
+                                app.type === 'repo_create'
+                                  ? app.repo_name || '-'
+                                  : app.type === 'arch_bind' || app.type === 'archive'
+                                    ? app.repo?.name || app.repo_name || `仓库 #${app.repo_id}`
+                                    : `${app.repo?.name || app.repo_name || '仓库'} (${app.target_branch})`
+                              }
+                              variant="primary"
+                              iconSize={12}
+                            />
                             {app.type === 'repo_create' && (app.default_branch || app.target_branch) && (
                               <span className="badge code-approvals-pill code-approvals-pill--branch">
                                 默认分支: {app.default_branch || app.target_branch || 'master'}
@@ -448,7 +455,17 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
                           </div>
                           {(app.group || app.subsystem) && (
                             <div className="code-approvals-subtext code-approvals-subtext--mt">
-                              {app.group ? `归属组: ${app.group.full_path}` : ''}
+                              {app.group && (
+                                <>
+                                  归属组:{' '}
+                                  <ExternalRepoLink
+                                    href={deriveGroupWebUrl(app.repo?.http_url, app.repo?.ssh_url)}
+                                    label={app.group.full_path}
+                                    variant="muted"
+                                    iconSize={11}
+                                  />
+                                </>
+                              )}
                               {app.subsystem ? `${app.group ? ' | ' : ''}子系统: ${app.subsystem.name_cn || app.subsystem.name || app.subsystem.identifier}` : ''}
                               {app.owner ? ` | 责任人: ${app.owner.name || app.owner.username}` : ''}
                             </div>
@@ -585,11 +602,27 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
                   <>
                     <div className="code-approvals-kv">
                       <span className="code-approvals-kv-label">1. 归属代码组:</span>
-                      <span className="code-approvals-kv-value">{selectedApproval.group?.full_path || '-'}</span>
+                      <span className="code-approvals-kv-value">
+                        {selectedApproval.group?.full_path ? (
+                          <ExternalRepoLink
+                            href={deriveGroupWebUrl(selectedApproval.repo?.http_url, selectedApproval.repo?.ssh_url)}
+                            label={selectedApproval.group.full_path}
+                            variant="primary"
+                            iconSize={12}
+                          />
+                        ) : '-'}
+                      </span>
                     </div>
                     <div className="code-approvals-kv">
                       <span className="code-approvals-kv-label">2. 代码仓名称:</span>
-                      <span className="code-approvals-kv-repo">{selectedApproval.repo_name}</span>
+                      <span className="code-approvals-kv-repo">
+                        <ExternalRepoLink
+                          href={normalizeRepoWebUrl(selectedApproval.repo?.http_url, selectedApproval.repo?.ssh_url)}
+                          label={selectedApproval.repo_name || '-'}
+                          variant="primary"
+                          iconSize={12}
+                        />
+                      </span>
                     </div>
                     <div className="code-approvals-kv">
                       <span className="code-approvals-kv-label">3. 默认主分支:</span>
@@ -619,12 +652,26 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
                       <>
                         <div className="code-approvals-kv">
                           <span className="code-approvals-kv-label">1. 归属代码组:</span>
-                          <span className="code-approvals-kv-value">{selectedApproval.group?.full_path || '-'}</span>
+                          <span className="code-approvals-kv-value">
+                            {selectedApproval.group?.full_path ? (
+                              <ExternalRepoLink
+                                href={deriveGroupWebUrl(selectedApproval.repo?.http_url, selectedApproval.repo?.ssh_url)}
+                                label={selectedApproval.group.full_path}
+                                variant="primary"
+                                iconSize={12}
+                              />
+                            ) : '-'}
+                          </span>
                         </div>
                         <div className="code-approvals-kv">
                           <span className="code-approvals-kv-label">2. 目标代码仓:</span>
                           <span className="code-approvals-kv-repo">
-                            {selectedApproval.repo?.name || selectedApproval.repo_name || `仓库 #${selectedApproval.repo_id}`}
+                            <ExternalRepoLink
+                              href={normalizeRepoWebUrl(selectedApproval.repo?.http_url, selectedApproval.repo?.ssh_url)}
+                              label={selectedApproval.repo?.name || selectedApproval.repo_name || `仓库 #${selectedApproval.repo_id}`}
+                              variant="primary"
+                              iconSize={12}
+                            />
                           </span>
                         </div>
                         <div className="code-approvals-kv">
@@ -653,12 +700,26 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
                   <>
                     <div className="code-approvals-kv">
                       <span className="code-approvals-kv-label">1. 归属代码组:</span>
-                      <span className="code-approvals-kv-value">{selectedApproval.group?.full_path || '-'}</span>
+                      <span className="code-approvals-kv-value">
+                        {selectedApproval.group?.full_path ? (
+                          <ExternalRepoLink
+                            href={deriveGroupWebUrl(selectedApproval.repo?.http_url, selectedApproval.repo?.ssh_url)}
+                            label={selectedApproval.group.full_path}
+                            variant="primary"
+                            iconSize={12}
+                          />
+                        ) : '-'}
+                      </span>
                     </div>
                     <div className="code-approvals-kv">
                       <span className="code-approvals-kv-label">2. 目标代码仓:</span>
                       <span className="code-approvals-kv-repo">
-                        {selectedApproval.repo?.name || selectedApproval.repo_name || `仓库 #${selectedApproval.repo_id}`}
+                        <ExternalRepoLink
+                          href={normalizeRepoWebUrl(selectedApproval.repo?.http_url, selectedApproval.repo?.ssh_url)}
+                          label={selectedApproval.repo?.name || selectedApproval.repo_name || `仓库 #${selectedApproval.repo_id}`}
+                          variant="primary"
+                          iconSize={12}
+                        />
                       </span>
                     </div>
                     <div className="code-approvals-kv">
@@ -684,11 +745,27 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
                   <>
                     <div className="code-approvals-kv">
                       <span className="code-approvals-kv-label">1. 归属代码组:</span>
-                      <span className="code-approvals-kv-value">{selectedApproval.group?.full_path || '-'}</span>
+                      <span className="code-approvals-kv-value">
+                        {selectedApproval.group?.full_path ? (
+                          <ExternalRepoLink
+                            href={deriveGroupWebUrl(selectedApproval.repo?.http_url, selectedApproval.repo?.ssh_url)}
+                            label={selectedApproval.group.full_path}
+                            variant="primary"
+                            iconSize={12}
+                          />
+                        ) : '-'}
+                      </span>
                     </div>
                     <div className="code-approvals-kv">
                       <span className="code-approvals-kv-label">2. 目标代码仓:</span>
-                      <span className="code-approvals-kv-repo">{selectedApproval.repo?.name || selectedApproval.repo_name || '代码仓'}</span>
+                      <span className="code-approvals-kv-repo">
+                        <ExternalRepoLink
+                          href={normalizeRepoWebUrl(selectedApproval.repo?.http_url, selectedApproval.repo?.ssh_url)}
+                          label={selectedApproval.repo?.name || selectedApproval.repo_name || '代码仓'}
+                          variant="primary"
+                          iconSize={12}
+                        />
+                      </span>
                     </div>
                     <div className="code-approvals-kv">
                       <span className="code-approvals-kv-label">3. 目标保护分支:</span>
