@@ -464,3 +464,95 @@ func setupOAuthHandlerRouterWithResources(t *testing.T, resources []string) (*gi
 	}
 	return r, userTok, repo
 }
+
+func TestCodeHubOAuthHTTP_PopupModeCallbackHTML(t *testing.T) {
+	r, userTok, _ := setupOAuthHandlerRouter(t, true)
+
+	// 1. mode=popup 成功回调返回 200 text/html + 双通道通知 + 自动关窗，且不做 302 重定向
+	wAuth := httptest.NewRecorder()
+	reqAuth, _ := http.NewRequest(http.MethodGet, "/api/codehub/oauth/authorize?format=json&mode=popup&resources=CMC%2Fdemo1", nil)
+	reqAuth.Header.Set("Authorization", "Bearer "+userTok)
+	r.ServeHTTP(wAuth, reqAuth)
+	if wAuth.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", wAuth.Code, wAuth.Body.String())
+	}
+	var authBody struct {
+		AuthorizeURL string `json:"authorize_url"`
+	}
+	if err := json.Unmarshal(wAuth.Body.Bytes(), &authBody); err != nil {
+		t.Fatalf("unmarshal authorize body: %v", err)
+	}
+	u, _ := url.Parse(authBody.AuthorizeURL)
+	state := u.Query().Get("state")
+
+	wCb := httptest.NewRecorder()
+	reqCb, _ := http.NewRequest(http.MethodGet, "/api/codehub/oauth/callback?code=code-popup-ok&state="+url.QueryEscape(state), nil)
+	r.ServeHTTP(wCb, reqCb)
+	if wCb.Code != http.StatusOK {
+		t.Fatalf("expected 200 html, got %d body=%s", wCb.Code, wCb.Body.String())
+	}
+	if ct := wCb.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
+		t.Fatalf("expected text/html content-type, got %q", ct)
+	}
+	if cc := wCb.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("expected Cache-Control: no-store, got %q", cc)
+	}
+	body := wCb.Body.String()
+	for _, needle := range []string{
+		`BroadcastChannel('codehub_oauth')`,
+		`window.opener.postMessage`,
+		`window.close()`,
+		`"type":"codehub_oauth_result"`,
+		`"status":"success"`,
+		`"CMC/demo1"`,
+	} {
+		if !strings.Contains(body, needle) {
+			t.Fatalf("expected popup success html to contain %q, got:\n%s", needle, body)
+		}
+	}
+
+	// 2. mode=popup 拒绝授权回调返回 error HTML，且不将恶意 error_description 注入脚本
+	wAuthErr := httptest.NewRecorder()
+	reqAuthErr, _ := http.NewRequest(http.MethodGet, "/api/codehub/oauth/authorize?format=json&mode=popup&resources=CMC%2Fdemo2", nil)
+	reqAuthErr.Header.Set("Authorization", "Bearer "+userTok)
+	r.ServeHTTP(wAuthErr, reqAuthErr)
+	var authErrBody struct {
+		AuthorizeURL string `json:"authorize_url"`
+	}
+	_ = json.Unmarshal(wAuthErr.Body.Bytes(), &authErrBody)
+	uErr, _ := url.Parse(authErrBody.AuthorizeURL)
+	stateErr := uErr.Query().Get("state")
+
+	wCbErr := httptest.NewRecorder()
+	reqCbErr, _ := http.NewRequest(http.MethodGet, "/api/codehub/oauth/callback?error=access_denied&error_description="+url.QueryEscape("</script><script>alert(1)</script>")+"&state="+url.QueryEscape(stateErr), nil)
+	r.ServeHTTP(wCbErr, reqCbErr)
+	if wCbErr.Code != http.StatusOK {
+		t.Fatalf("expected 200 html on denied popup callback, got %d", wCbErr.Code)
+	}
+	bodyErr := wCbErr.Body.String()
+	if !strings.Contains(bodyErr, `"status":"error"`) {
+		t.Fatalf("expected error status payload, got:\n%s", bodyErr)
+	}
+	if strings.Contains(bodyErr, "alert(1)") {
+		t.Fatalf("expected untrusted error_description not to be echoed into popup HTML:\n%s", bodyErr)
+	}
+
+	// 3. mode=popup 缺失 code 导致换发失败时，同样返回 error HTML 而非 302 重定向
+	wAuthFail := httptest.NewRecorder()
+	reqAuthFail, _ := http.NewRequest(http.MethodGet, "/api/codehub/oauth/authorize?format=json&mode=popup", nil)
+	reqAuthFail.Header.Set("Authorization", "Bearer "+userTok)
+	r.ServeHTTP(wAuthFail, reqAuthFail)
+	var authFailBody struct {
+		AuthorizeURL string `json:"authorize_url"`
+	}
+	_ = json.Unmarshal(wAuthFail.Body.Bytes(), &authFailBody)
+	uFail, _ := url.Parse(authFailBody.AuthorizeURL)
+	stateFail := uFail.Query().Get("state")
+
+	wCbFail := httptest.NewRecorder()
+	reqCbFail, _ := http.NewRequest(http.MethodGet, "/api/codehub/oauth/callback?state="+url.QueryEscape(stateFail), nil)
+	r.ServeHTTP(wCbFail, reqCbFail)
+	if wCbFail.Code != http.StatusOK || !strings.Contains(wCbFail.Body.String(), `"status":"error"`) {
+		t.Fatalf("expected 200 error html when code is missing in popup mode, got code=%d body=%s", wCbFail.Code, wCbFail.Body.String())
+	}
+}

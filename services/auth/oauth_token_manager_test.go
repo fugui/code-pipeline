@@ -796,3 +796,50 @@ func TestOAuthTokenManager_GrantResourcesSanitizationLimitsRefreshAndDiagnostics
 		t.Fatalf("expected false for invalid token, got ok=%v err=%v", ok, err)
 	}
 }
+
+func TestOAuthTokenManager_PopupModeStateLifecycle(t *testing.T) {
+	mgr, _, _ := newTestOAuthManager(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"at-pop","refresh_token":"rt-pop","expires_in":3600}`))
+	})
+
+	// 1. Popup=true 成功换发路径准确还原 Popup 与 GrantedResources，且 state 仅能消费一次
+	authURL, err := mgr.BuildAuthorizeURLWithOptions(context.Background(), 30, OAuthAuthorizeOptions{
+		ReturnTo:  "/pipeline/managed-repos/hub?repo_id=1&tab=compliance",
+		Resources: []string{"CMC/demo1"},
+		Popup:     true,
+	})
+	if err != nil {
+		t.Fatalf("BuildAuthorizeURLWithOptions: %v", err)
+	}
+	parsed, _ := url.Parse(authURL)
+	state := parsed.Query().Get("state")
+	res, err := mgr.ExchangeCallbackDetailed(context.Background(), "code-pop", state)
+	if err != nil {
+		t.Fatalf("ExchangeCallbackDetailed: %v", err)
+	}
+	if !res.Popup || res.UserID != 30 || len(res.GrantedResources) != 1 || res.GrantedResources[0] != "CMC/demo1" {
+		t.Fatalf("unexpected popup callback result: %+v", res)
+	}
+	if _, ok := mgr.ConsumeStateDetailed(state); ok {
+		t.Fatalf("expected state to be consumed once")
+	}
+
+	// 2. ConsumeStateDetailed 供回调拒绝/错误场景读取 Popup 标记
+	authURL2, err := mgr.BuildAuthorizeURLWithOptions(context.Background(), 31, OAuthAuthorizeOptions{
+		Resources: []string{"CMC/demo2"},
+		Popup:     true,
+	})
+	if err != nil {
+		t.Fatalf("BuildAuthorizeURLWithOptions #2: %v", err)
+	}
+	parsed2, _ := url.Parse(authURL2)
+	state2 := parsed2.Query().Get("state")
+	st, ok := mgr.ConsumeStateDetailed(state2)
+	if !ok || st == nil || !st.Popup || st.UserID != 31 {
+		t.Fatalf("unexpected ConsumeStateDetailed result: ok=%v st=%+v", ok, st)
+	}
+	if _, okAgain := mgr.ConsumeStateDetailed(state2); okAgain {
+		t.Fatalf("expected state2 to be consumed once")
+	}
+}

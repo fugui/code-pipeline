@@ -1,8 +1,10 @@
 package auth
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"log"
 	"net/http"
 	"net/url"
@@ -51,8 +53,84 @@ func parseQueryResources(rawValues []string) []string {
 	return out
 }
 
+// renderCodeHubOAuthPopupHTML 返回极简同源 HTML，通过 BroadcastChannel + window.opener.postMessage 双通道通知主窗口并尝试自动关窗。
+func renderCodeHubOAuthPopupHTML(c *gin.Context, status, title, desc string, grantedResources []string) {
+	safeStatus := "error"
+	if status == "success" {
+		safeStatus = "success"
+	}
+	resources := make([]string, 0, len(grantedResources))
+	resources = append(resources, grantedResources...)
+	payloadBytes, err := json.Marshal(struct {
+		Type             string   `json:"type"`
+		Status           string   `json:"status"`
+		GrantedResources []string `json:"granted_resources"`
+	}{
+		Type:             "codehub_oauth_result",
+		Status:           safeStatus,
+		GrantedResources: resources,
+	})
+	if err != nil {
+		log.Printf("[CodeHubOAuth] Failed to marshal popup payload: %v", err)
+		c.String(http.StatusInternalServerError, "CodeHub 授权回调渲染失败，请关闭窗口后重试")
+		return
+	}
+
+	c.Header("Cache-Control", "no-store")
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Content-Type", "text/html; charset=utf-8")
+
+	escapedTitle := html.EscapeString(title)
+	escapedDesc := html.EscapeString(desc)
+	page := fmt.Sprintf(`<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>%s</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #f8fafc; color: #0f172a; }
+  .card { max-width: 380px; width: 90%%; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 28px 24px; text-align: center; box-shadow: 0 10px 25px rgba(15, 23, 42, 0.08); }
+  h1 { font-size: 18px; margin: 0 0 10px; }
+  p { font-size: 14px; color: #475569; margin: 0 0 20px; line-height: 1.6; }
+  button { border: 1px solid #cbd5e1; background: #f1f5f9; color: #0f172a; border-radius: 8px; padding: 8px 18px; font-size: 14px; cursor: pointer; }
+  button:hover { background: #e2e8f0; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>%s</h1>
+    <p>%s</p>
+    <button type="button" onclick="window.close()">关闭窗口</button>
+  </div>
+  <script>
+    (function () {
+      var payload = %s;
+      try {
+        if (typeof BroadcastChannel !== 'undefined') {
+          var ch = new BroadcastChannel('codehub_oauth');
+          ch.postMessage(payload);
+          ch.close();
+        }
+      } catch (e) {}
+      try {
+        if (window.opener && !window.opener.closed) {
+          window.opener.postMessage(payload, window.location.origin);
+        }
+      } catch (e) {}
+      setTimeout(function () {
+        try { window.close(); } catch (e) {}
+      }, 150);
+    })();
+  </script>
+</body>
+</html>`, escapedTitle, escapedTitle, escapedDesc, string(payloadBytes))
+	c.String(http.StatusOK, page)
+}
+
 // StartCodeHubOAuth 生成一次性 state 并返回授权跳转地址（GET /api/codehub/oauth/authorize，JWT）。
 // 支持 ?format=json 返回 {"authorize_url": "..."}（前端通过 Authorization 头调用，避免 URL 暴露 JWT）；默认 302 跳转。
+// 支持 ?mode=popup 标记弹窗授权模式，回调完成后返回同源通知 HTML 并尝试自动关闭弹窗。
 func (h *Handler) StartCodeHubOAuth(c *gin.Context) {
 	mgr := h.oauthMgr
 	if mgr == nil || !mgr.Enabled() {
@@ -67,7 +145,12 @@ func (h *Handler) StartCodeHubOAuth(c *gin.Context) {
 	returnTo := c.Query("return_to")
 	// 可选 ?resources=CMC/demo1,group/repo2 或多值 ?resources=...&resources=...：按需申请仓库级授权（缺省回落配置 codehub_oauth.resources）
 	resources := parseQueryResources(c.QueryArray("resources"))
-	redirect, err := mgr.BuildAuthorizeURLWithResources(c.Request.Context(), uc.UserID, returnTo, resources)
+	popup := strings.EqualFold(strings.TrimSpace(c.Query("mode")), "popup")
+	redirect, err := mgr.BuildAuthorizeURLWithOptions(c.Request.Context(), uc.UserID, authsvc.OAuthAuthorizeOptions{
+		ReturnTo:  returnTo,
+		Resources: resources,
+		Popup:     popup,
+	})
 	if err != nil {
 		if errors.Is(err, authsvc.ErrInvalidOAuthResources) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "授权仓库列表超出长度限制或格式非法"})
@@ -93,9 +176,21 @@ func (h *Handler) CodeHubOAuthCallback(c *gin.Context) {
 	}
 
 	if oauthErr := strings.TrimSpace(c.Query("error")); oauthErr != "" {
-		userID, returnTo, ok := mgr.ConsumeState(c.Query("state"))
-		log.Printf("[CodeHubOAuth] Authorization denied/failed at IdP: error=%s desc=%q valid_state=%v user=%d",
-			oauthErr, strings.TrimSpace(c.Query("error_description")), ok, userID)
+		st, ok := mgr.ConsumeStateDetailed(c.Query("state"))
+		userID := uint(0)
+		returnTo := ""
+		isPopup := false
+		if ok && st != nil {
+			userID = st.UserID
+			returnTo = st.ReturnTo
+			isPopup = st.Popup
+		}
+		log.Printf("[CodeHubOAuth] Authorization denied/failed at IdP: error=%s desc=%q valid_state=%v user=%d popup=%v",
+			oauthErr, strings.TrimSpace(c.Query("error_description")), ok, userID, isPopup)
+		if ok && isPopup {
+			renderCodeHubOAuthPopupHTML(c, "error", "CodeHub 授权未完成", "授权已取消或被拒绝，请关闭此窗口后重试。", nil)
+			return
+		}
 		if ok && returnTo != "" {
 			c.Redirect(http.StatusFound, appendQueryParam(returnTo, "codehub_oauth", "error"))
 			return
@@ -107,6 +202,10 @@ func (h *Handler) CodeHubOAuthCallback(c *gin.Context) {
 	res, err := mgr.ExchangeCallbackDetailed(c.Request.Context(), c.Query("code"), c.Query("state"))
 	if err != nil {
 		log.Printf("[CodeHubOAuth] Callback exchange failed: %v", err)
+		if res != nil && res.Popup {
+			renderCodeHubOAuthPopupHTML(c, "error", "CodeHub 授权失败", "无法完成授权凭证换发，请关闭此窗口后重试。", nil)
+			return
+		}
 		if res != nil && res.ReturnTo != "" {
 			c.Redirect(http.StatusFound, appendQueryParam(res.ReturnTo, "codehub_oauth", "error"))
 			return
@@ -127,6 +226,10 @@ func (h *Handler) CodeHubOAuthCallback(c *gin.Context) {
 		"user_oauth_token", strconv.FormatUint(uint64(res.UserID), 10), fmt.Sprintf("user:%d", res.UserID),
 		nil, auditNewValue)
 
+	if res.Popup {
+		renderCodeHubOAuthPopupHTML(c, "success", "CodeHub 身份授权成功", "已完成授权，窗口即将自动关闭。", res.GrantedResources)
+		return
+	}
 	if res.ReturnTo != "" {
 		c.Redirect(http.StatusFound, appendQueryParam(res.ReturnTo, "codehub_oauth", "success"))
 		return

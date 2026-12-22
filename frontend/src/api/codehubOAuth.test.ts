@@ -135,4 +135,35 @@ describe('api/codehubOAuth', () => {
     const status = await getCodeHubOAuthStatus({ apiBase: '/api', token: 'jwt-1' });
     assert.deepEqual(status.granted_resources, ['CMC/demo1', 'GRP/repo2']);
   });
+
+  it('serializes optional mode=popup only when requested', async () => {
+    let capturedUrl = '';
+    globalThis.fetch = (async (input) => {
+      capturedUrl = String(input);
+      return new Response(
+        JSON.stringify({ authorize_url: 'https://codehub.example.com/oauth/authorize?state=pop' }),
+        { status: 200 },
+      );
+    }) as FetchFn;
+
+    await getCodeHubOAuthAuthorizeUrl({
+      apiBase: '/pipeline/api',
+      token: 'jwt-pop',
+      resources: ['CMC/demo1'],
+      mode: 'popup',
+    });
+    assert.equal(
+      capturedUrl,
+      '/pipeline/api/codehub/oauth/authorize?format=json&resources=CMC%2Fdemo1&mode=popup',
+    );
+
+    assert.equal(
+      buildCodeHubOAuthAuthorizeUrl({
+        apiBase: '/pipeline/api',
+        token: 'tok-pop',
+        mode: 'popup',
+      }),
+      '/pipeline/api/codehub/oauth/authorize?token=tok-pop&mode=popup',
+    );
+  });
 });

@@ -40,11 +40,19 @@ var ErrOAuthUnavailable = svcerr.ErrOAuthUnavailable
 // ErrInvalidOAuthResources 表示授权仓库级资源列表超出长度限制或格式非法。
 var ErrInvalidOAuthResources = errors.New("invalid codehub oauth resources")
 
-// OAuthCallbackResult 封装 OAuth 回调换发结果（含安全回跳路径与已授权仓库清单）。
+// OAuthAuthorizeOptions 封装生成 CodeHub 授权跳转地址的可选参数。
+type OAuthAuthorizeOptions struct {
+	ReturnTo  string
+	Resources []string
+	Popup     bool
+}
+
+// OAuthCallbackResult 封装 OAuth 回调换发结果（含安全回跳路径、已授权仓库清单与弹窗模式标记）。
 type OAuthCallbackResult struct {
 	UserID           uint
 	ReturnTo         string
 	GrantedResources []string
+	Popup            bool
 }
 
 // oauthStateEntry 授权流程中的 state 一次性票据
@@ -52,6 +60,7 @@ type oauthStateEntry struct {
 	UserID    uint
 	ReturnTo  string
 	Resources string // 本次授权申请的仓库 path（逗号分隔，空=未申请仓库级授权）
+	Popup     bool   // true=弹窗模式，回调返回同源通知 HTML 并自动关闭
 	ExpiresAt time.Time
 }
 
@@ -212,10 +221,19 @@ func (m *OAuthTokenManager) grantResourceType() string {
 // BuildAuthorizeURLWithResources 生成授权跳转地址；resources 非空时申请仓库级授权
 // （authorize URL 携带 resource_type/resources，token 关联仓库信息后才能用于 ci_tokens 换发）。
 // resources 传 nil 时回落配置 codehub_oauth.resources；传空切片表示显式不申请仓库级授权。
-func (m *OAuthTokenManager) BuildAuthorizeURLWithResources(_ context.Context, userID uint, returnTo string, resources []string) (string, error) {
+func (m *OAuthTokenManager) BuildAuthorizeURLWithResources(ctx context.Context, userID uint, returnTo string, resources []string) (string, error) {
+	return m.BuildAuthorizeURLWithOptions(ctx, userID, OAuthAuthorizeOptions{
+		ReturnTo:  returnTo,
+		Resources: resources,
+	})
+}
+
+// BuildAuthorizeURLWithOptions 按选项生成带一次性 state 的 CodeHub 授权跳转地址（支持弹窗模式与仓库级资源覆盖）。
+func (m *OAuthTokenManager) BuildAuthorizeURLWithOptions(_ context.Context, userID uint, opts OAuthAuthorizeOptions) (string, error) {
 	if !m.Enabled() {
 		return "", ErrOAuthUnavailable
 	}
+	resources := opts.Resources
 	if resources == nil {
 		resources = m.cfg.Resources
 	}
@@ -230,7 +248,7 @@ func (m *OAuthTokenManager) BuildAuthorizeURLWithResources(_ context.Context, us
 		return "", fmt.Errorf("failed to generate state: %w", err)
 	}
 	state := hex.EncodeToString(stateBytes)
-	safeReturnTo := sanitizeReturnTo(returnTo)
+	safeReturnTo := sanitizeReturnTo(opts.ReturnTo)
 
 	m.mu.Lock()
 	// 顺带清理过期 state，防止 map 无界增长
@@ -244,6 +262,7 @@ func (m *OAuthTokenManager) BuildAuthorizeURLWithResources(_ context.Context, us
 		UserID:    userID,
 		ReturnTo:  safeReturnTo,
 		Resources: grantJoined,
+		Popup:     opts.Popup,
 		ExpiresAt: now.Add(oauthStateTTL),
 	}
 	m.mu.Unlock()
@@ -264,13 +283,30 @@ func (m *OAuthTokenManager) BuildAuthorizeURLWithResources(_ context.Context, us
 	return m.cfg.AuthorizeURL + sep + q.Encode(), nil
 }
 
+// ConsumeStateDetailed 原子消费一次性 state 票据，返回完整绑定上下文（含回跳路径、仓库清单与弹窗模式标记）。
+func (m *OAuthTokenManager) ConsumeStateDetailed(state string) (*OAuthCallbackResult, bool) {
+	if m == nil {
+		return nil, false
+	}
+	userID, returnTo, resources, popup, ok := m.consumeStateEntry(state)
+	if !ok {
+		return nil, false
+	}
+	return &OAuthCallbackResult{
+		UserID:           userID,
+		ReturnTo:         returnTo,
+		GrantedResources: models.ParseCodeHubOAuthResources(resources),
+		Popup:            popup,
+	}, true
+}
+
 // ConsumeState 原子消费一次性 state 票据，返回绑定的用户 ID 与可选安全回跳路径。
 func (m *OAuthTokenManager) ConsumeState(state string) (uint, string, bool) {
-	if m == nil {
+	res, ok := m.ConsumeStateDetailed(state)
+	if !ok {
 		return 0, "", false
 	}
-	userID, returnTo, _, ok := m.consumeStateEntry(state)
-	return userID, returnTo, ok
+	return res.UserID, res.ReturnTo, true
 }
 
 // ExchangeCallback 校验 state 并以授权码换发 token，加密落库后返回授权用户 ID。
@@ -298,7 +334,7 @@ func (m *OAuthTokenManager) ExchangeCallbackDetailed(ctx context.Context, code, 
 	if !m.Enabled() {
 		return nil, ErrOAuthUnavailable
 	}
-	userID, returnTo, grantedResources, ok := m.consumeStateEntry(state)
+	userID, returnTo, grantedResources, popup, ok := m.consumeStateEntry(state)
 	if !ok {
 		return nil, fmt.Errorf("invalid oauth state")
 	}
@@ -306,6 +342,7 @@ func (m *OAuthTokenManager) ExchangeCallbackDetailed(ctx context.Context, code, 
 		UserID:           userID,
 		ReturnTo:         returnTo,
 		GrantedResources: models.ParseCodeHubOAuthResources(grantedResources),
+		Popup:            popup,
 	}
 	if strings.TrimSpace(code) == "" {
 		return res, fmt.Errorf("missing oauth code")
@@ -518,10 +555,10 @@ func (m *OAuthTokenManager) CreateCIToken(ctx context.Context, userID uint, proj
 	return resp.Token, m.now().Add(ttl), nil
 }
 
-// consumeStateEntry 原子消费一次性 state 票据，返回绑定的用户 ID、回跳路径与仓库级授权资源清单
-func (m *OAuthTokenManager) consumeStateEntry(state string) (uint, string, string, bool) {
+// consumeStateEntry 原子消费一次性 state 票据，返回绑定的用户 ID、回跳路径、仓库级授权资源清单与弹窗标记
+func (m *OAuthTokenManager) consumeStateEntry(state string) (uint, string, string, bool, bool) {
 	if strings.TrimSpace(state) == "" {
-		return 0, "", "", false
+		return 0, "", "", false, false
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -530,10 +567,10 @@ func (m *OAuthTokenManager) consumeStateEntry(state string) (uint, string, strin
 		if ok {
 			delete(m.states, state)
 		}
-		return 0, "", "", false
+		return 0, "", "", false, false
 	}
 	delete(m.states, state)
-	return entry.UserID, entry.ReturnTo, entry.Resources, true
+	return entry.UserID, entry.ReturnTo, entry.Resources, entry.Popup, true
 }
 
 // persistTokens 将换发/刷新结果加密落库

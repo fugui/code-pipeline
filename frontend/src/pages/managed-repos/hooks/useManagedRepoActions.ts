@@ -10,6 +10,12 @@ import {
   buildOAuthReturnToPath,
   resolveManagedRepoResourcePath,
 } from '../../../utils/complianceHelpers'
+import {
+  CODEHUB_OAUTH_CHANNEL,
+  CODEHUB_OAUTH_POPUP_NAME,
+  buildOAuthPopupFeatures,
+  parseCodeHubOAuthPopupMessage,
+} from '../../../utils/codehubOAuthPopup'
 import { STANDARD_EXEMPT_TAGS } from '../../../utils/governanceHelpers'
 import type {
   ApplyRemediationRequest,
@@ -173,6 +179,8 @@ export function useManagedRepoActions({
   // CodeHub OAuth 用户身份授权状态（一键合格时决定以本人身份还是服务账号执行）
   const [oauthStatus, setOauthStatus] = useState<CodeHubOAuthStatus | null>(null)
   const [isRevokingOAuth, setIsRevokingOAuth] = useState(false)
+  const oauthPopupRef = useRef<Window | null>(null)
+  const oauthPopupCleanupRef = useRef<(() => void) | null>(null)
   const [rollingBackLogId, setRollingBackLogId] = useState<number | null>(null)
 
   // 批量选择与操作忙碌态
@@ -494,33 +502,160 @@ export function useManagedRepoActions({
     [apiBase, token],
   )
 
+  // 组件卸载时清理未关闭的 OAuth 弹窗监听与轮询定时器
+  useEffect(() => {
+    return () => {
+      oauthPopupCleanupRef.current?.()
+      oauthPopupCleanupRef.current = null
+    }
+  }, [])
+
   const handleAuthorizeCodeHubOAuth = useCallback(
     async (repoPathOverride?: string) => {
+      const returnTo = buildOAuthReturnToPath(
+        window.location.pathname,
+        window.location.search,
+        activeRepo?.id,
+      )
+      const targetRepoPath =
+        (repoPathOverride || '').trim() ||
+        resolveManagedRepoResourcePath(activeRepo, remediationPlan?.repo_path)
+      const resources = targetRepoPath ? [targetRepoPath] : undefined
+
+      // 在异步请求之前同步打开占位窗口，避免被浏览器拦截为非用户手势弹窗
+      const popup = window.open(
+        'about:blank',
+        CODEHUB_OAUTH_POPUP_NAME,
+        buildOAuthPopupFeatures(window),
+      )
+
+      // 若被浏览器拦截，自动降级为原当前窗口跳转模式
+      if (!popup) {
+        try {
+          const res = await getCodeHubOAuthAuthorizeUrl({
+            apiBase,
+            token,
+            returnTo,
+            resources,
+          })
+          if (!res?.authorize_url) {
+            showToast('error', '未获取到有效的 CodeHub 授权地址')
+            return
+          }
+          window.location.href = res.authorize_url
+        } catch (err) {
+          showToast('error', `发起 CodeHub 授权失败: ${getErrorMessage(err, '请求失败')}`)
+        }
+        return
+      }
+
+      oauthPopupCleanupRef.current?.()
+      oauthPopupRef.current = popup
       try {
-        const returnTo = buildOAuthReturnToPath(
-          window.location.pathname,
-          window.location.search,
-          activeRepo?.id,
-        )
-        const targetRepoPath =
-          (repoPathOverride || '').trim() ||
-          resolveManagedRepoResourcePath(activeRepo, remediationPlan?.repo_path)
+        popup.document.title = 'CodeHub 身份授权'
+        popup.document.body.innerText = '正在前往 CodeHub 授权页面...'
+      } catch {
+        // 跨域或受限环境下忽略占位文本写入错误
+      }
+
+      let finished = false
+      let channel: BroadcastChannel | null = null
+      let pollTimer: number | null = null
+      let timeoutTimer: number | null = null
+
+      const cleanup = () => {
+        window.removeEventListener('message', handleWindowMessage)
+        if (channel) {
+          try {
+            channel.close()
+          } catch {
+            // 忽略关闭异常
+          }
+          channel = null
+        }
+        if (pollTimer !== null) {
+          window.clearInterval(pollTimer)
+          pollTimer = null
+        }
+        if (timeoutTimer !== null) {
+          window.clearTimeout(timeoutTimer)
+          timeoutTimer = null
+        }
+        if (oauthPopupCleanupRef.current === cleanup) {
+          oauthPopupCleanupRef.current = null
+        }
+        if (oauthPopupRef.current === popup) {
+          oauthPopupRef.current = null
+        }
+      }
+
+      const finish = (status?: 'success' | 'error') => {
+        if (finished) return
+        finished = true
+        cleanup()
+        void fetchOAuthStatus()
+        if (status === 'success') {
+          showToast('success', 'CodeHub 本人身份授权成功，后续合规修复将使用本人账号执行')
+        } else if (status === 'error') {
+          showToast('error', 'CodeHub 身份授权未完成或已失败，请重试')
+        }
+      }
+
+      const handleWindowMessage = (event: MessageEvent) => {
+        if (event.origin !== window.location.origin) return
+        const msg = parseCodeHubOAuthPopupMessage(event.data)
+        if (!msg) return
+        finish(msg.status)
+      }
+
+      try {
         const res = await getCodeHubOAuthAuthorizeUrl({
           apiBase,
           token,
           returnTo,
-          resources: targetRepoPath ? [targetRepoPath] : undefined,
+          resources,
+          mode: 'popup',
         })
         if (!res?.authorize_url) {
+          if (!popup.closed) popup.close()
           showToast('error', '未获取到有效的 CodeHub 授权地址')
           return
         }
-        window.location.href = res.authorize_url
+
+        oauthPopupCleanupRef.current = cleanup
+        window.addEventListener('message', handleWindowMessage)
+
+        if (typeof BroadcastChannel !== 'undefined') {
+          try {
+            channel = new BroadcastChannel(CODEHUB_OAUTH_CHANNEL)
+            channel.onmessage = (event: MessageEvent) => {
+              const msg = parseCodeHubOAuthPopupMessage(event.data)
+              if (!msg) return
+              finish(msg.status)
+            }
+          } catch {
+            channel = null
+          }
+        }
+
+        pollTimer = window.setInterval(() => {
+          if (popup.closed) {
+            finish()
+          }
+        }, 500)
+        timeoutTimer = window.setTimeout(() => {
+          finish()
+        }, 10 * 60 * 1000)
+
+        popup.location.href = res.authorize_url
+        popup.focus()
       } catch (err) {
+        cleanup()
+        if (!popup.closed) popup.close()
         showToast('error', `发起 CodeHub 授权失败: ${getErrorMessage(err, '请求失败')}`)
       }
     },
-    [apiBase, token, activeRepo, remediationPlan?.repo_path, showToast],
+    [apiBase, token, activeRepo, remediationPlan?.repo_path, fetchOAuthStatus, showToast],
   )
 
   const handleRevokeCodeHubOAuth = useCallback(
