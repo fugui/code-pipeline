@@ -209,6 +209,7 @@ type BenchSyncClient interface {
 	SyncManagedReposToBench(ctx context.Context, repos []models.ManagedRepository, callerToken string) ([]BenchSyncResult, error)
 	SyncManagedRepoWithArchToBench(ctx context.Context, repoID uint, archBinding *BenchArchBindingInput, actorUserID uint) (*BenchSyncResult, error)
 	DeactivateManagedRepoProjectIDsInBench(ctx context.Context, projectIDs []string, reason string, callerToken string) ([]BenchDeactivateResult, error)
+	DeactivateManagedReposInBench(ctx context.Context, projectIDs []string, benchRepoIDs map[string]uint, reason string, callerToken string) ([]BenchDeactivateResult, error)
 	SyncUserDepartmentsInBench(ctx context.Context, userIDs []uint, staleAfterHours int) (*BenchUserDeptSyncResponse, error)
 }
 
@@ -367,6 +368,11 @@ func (c *HTTPBenchSyncClient) SyncManagedRepoWithArchToBench(ctx context.Context
 
 // DeactivateManagedRepoProjectIDsInBench 通知 code-bench 对取消纳管或已删除的代码仓执行软停用。
 func (c *HTTPBenchSyncClient) DeactivateManagedRepoProjectIDsInBench(ctx context.Context, projectIDs []string, reason string, callerToken string) ([]BenchDeactivateResult, error) {
+	return c.DeactivateManagedReposInBench(ctx, projectIDs, nil, reason, callerToken)
+}
+
+// DeactivateManagedReposInBench 通知 code-bench 软停用代码仓，并支持对未回填 project_id 的存量仓按 benchRepoIDs 兜底匹配。
+func (c *HTTPBenchSyncClient) DeactivateManagedReposInBench(ctx context.Context, projectIDs []string, benchRepoIDs map[string]uint, reason string, callerToken string) ([]BenchDeactivateResult, error) {
 	baseURL := strings.TrimRight(strings.TrimSpace(c.cfg.BaseURL), "/")
 	if baseURL == "" || len(projectIDs) == 0 {
 		return nil, nil
@@ -388,12 +394,26 @@ func (c *HTTPBenchSyncClient) DeactivateManagedRepoProjectIDsInBench(ctx context
 		if end > len(cleaned) {
 			end = len(cleaned)
 		}
+		chunk := cleaned[start:end]
+		var chunkBenchIDs map[string]uint
+		if len(benchRepoIDs) > 0 {
+			for _, pid := range chunk {
+				if bid, ok := benchRepoIDs[pid]; ok && bid > 0 {
+					if chunkBenchIDs == nil {
+						chunkBenchIDs = make(map[string]uint)
+					}
+					chunkBenchIDs[pid] = bid
+				}
+			}
+		}
 		reqBody := struct {
-			ProjectIDs []string `json:"project_ids"`
-			Reason     string   `json:"reason"`
+			ProjectIDs   []string        `json:"project_ids"`
+			BenchRepoIDs map[string]uint `json:"bench_repo_ids,omitempty"`
+			Reason       string          `json:"reason"`
 		}{
-			ProjectIDs: cleaned[start:end],
-			Reason:     reason,
+			ProjectIDs:   chunk,
+			BenchRepoIDs: chunkBenchIDs,
+			Reason:       reason,
 		}
 		var resp struct {
 			Results []BenchDeactivateResult `json:"results"`

@@ -21,6 +21,7 @@ import type {
 import {
   buildBatchEditPayload,
   buildEditRepoPayload,
+  isBenchRepoManaged,
   type BatchEditManagedRepoForm,
   type EditManagedRepoForm,
   type ManagedDrawerTab,
@@ -103,7 +104,6 @@ const INITIAL_EDIT_FORM: EditManagedRepoForm = {
   tags: '',
   related_members: [],
   description: '',
-  sync_to_bench: false,
 }
 
 const INITIAL_BATCH_EDIT_FORM: BatchEditManagedRepoForm = {
@@ -387,7 +387,6 @@ export function useManagedRepoActions({
         tags: repo.tags || '',
         related_members: Array.isArray(repo.related_members) ? repo.related_members : [],
         description: repo.description || '',
-        sync_to_bench: Boolean(repo.sync_to_bench),
       })
     },
     [systemSubsystems],
@@ -925,7 +924,7 @@ export function useManagedRepoActions({
       try {
         const data = await updateManagedRepo(
           activeRepo.id,
-          buildEditRepoPayload(editForm, Boolean(activeRepo.sync_to_bench)),
+          buildEditRepoPayload(editForm),
           {
             apiBase,
             token,
@@ -1014,9 +1013,10 @@ export function useManagedRepoActions({
       setIsSubmittingArchBind(true)
       try {
         await createManagedApproval(built.payload, { apiBase, token })
+        const isBenchManaged = isBenchRepoManaged(linkageMap[String(activeRepo.id)]?.bench_repo)
         const successMsg =
           bindArchMode === 'exempt'
-            ? bindExemptSyncToBench || activeRepo.sync_to_bench
+            ? bindExemptSyncToBench || isBenchManaged
               ? `已提交「${activeRepo.name}」豁免绑定申请，审核通过后将写入豁免标签并同步纳管至 CodeBench`
               : `已提交「${activeRepo.name}」豁免绑定申请，审核通过后将写入豁免标签`
             : `已提交「${activeRepo.name}」架构绑定申请，审核通过后将自动纳管至 CodeBench`

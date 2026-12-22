@@ -122,6 +122,10 @@ func TestArchiveApproval_Restore_ToggleGuard_AndExemptRepoCreate(t *testing.T) {
 		BranchCount: 2, LastCommitTime: &dormant, IsActive: true,
 	}
 	db.Create(&targetRepo)
+	db.Create(&models.Repository{
+		Name: "old-unowned", ProjectID: "8801", URL: "git@example.com:org/infra/old-unowned.git",
+		OwnerID: devU.ID, IsActive: true, SourceType: "managed",
+	})
 
 	// 配置 archive / repo_create / arch_bind 审核人
 	db.Create(&models.ApprovalReviewer{UserID: revU.ID, ApprovalType: "archive", ScopeType: "managed_group", ScopeID: 88, IsActive: true})
@@ -313,8 +317,8 @@ func TestArchiveApproval_Restore_ToggleGuard_AndExemptRepoCreate(t *testing.T) {
 	}
 	var createdToolRepo models.ManagedRepository
 	db.First(&createdToolRepo, *approvedExempt.RepoID)
-	if createdToolRepo.SyncToBench || createdToolRepo.SubsystemID != nil {
-		t.Fatalf("expected tool repo SyncToBench=false and SubsystemID=nil, got %+v", createdToolRepo)
+	if createdToolRepo.SubsystemID != nil {
+		t.Fatalf("expected tool repo SubsystemID=nil, got %+v", createdToolRepo)
 	}
 
 	// 5.2 默认 sync_to_bench=true -> 同步 Bench 且不携带 arch_binding
@@ -355,14 +359,14 @@ func TestArchiveApproval_Restore_ToggleGuard_AndExemptRepoCreate(t *testing.T) {
 	}
 	var createdCommonRepo models.ManagedRepository
 	db.First(&createdCommonRepo, *approvedExemptSync.RepoID)
-	if !createdCommonRepo.SyncToBench || createdCommonRepo.SubsystemID != nil {
-		t.Fatalf("expected common repo SyncToBench=true and SubsystemID=nil, got %+v", createdCommonRepo)
+	if createdCommonRepo.SubsystemID != nil {
+		t.Fatalf("expected common repo SubsystemID=nil, got %+v", createdCommonRepo)
 	}
 
 	// 6. 存量仓 arch_bind 豁免绑定与按需纳管
 	existingRepo := models.ManagedRepository{
 		ID: 8802, ManagedGroupID: 88, Name: "legacy-docs", OwnerID: devU.ID,
-		Tags: "legacy", IsActive: true, SyncToBench: false,
+		Tags: "legacy", IsActive: true,
 	}
 	db.Create(&existingRepo)
 
@@ -417,8 +421,8 @@ func TestArchiveApproval_Restore_ToggleGuard_AndExemptRepoCreate(t *testing.T) {
 	}
 	var legacyAfter models.ManagedRepository
 	db.First(&legacyAfter, 8802)
-	if !strings.Contains(legacyAfter.Tags, "legacy") || !strings.Contains(legacyAfter.Tags, "文档") || !strings.Contains(legacyAfter.Tags, "公共") || !legacyAfter.SyncToBench {
-		t.Fatalf("expected merged tags and SyncToBench=true, got %+v", legacyAfter)
+	if !strings.Contains(legacyAfter.Tags, "legacy") || !strings.Contains(legacyAfter.Tags, "文档") || !strings.Contains(legacyAfter.Tags, "公共") {
+		t.Fatalf("expected merged tags, got %+v", legacyAfter)
 	}
 
 	atomic.StoreInt32(&failBenchSync, 0)
@@ -438,7 +442,7 @@ func TestArchiveApproval_Restore_ToggleGuard_AndExemptRepoCreate(t *testing.T) {
 	// 6.3 存量仓豁免绑定（sync_to_bench=false）-> 合并标签且不调 Bench
 	noSyncLegacy := models.ManagedRepository{
 		ID: 8803, ManagedGroupID: 88, Name: "sandbox-exp", OwnerID: devU.ID,
-		Tags: "poc", IsActive: true, SyncToBench: false,
+		Tags: "poc", IsActive: true,
 	}
 	db.Create(&noSyncLegacy)
 	exemptBindNoSyncBody, _ := json.Marshal(map[string]interface{}{
@@ -465,7 +469,7 @@ func TestArchiveApproval_Restore_ToggleGuard_AndExemptRepoCreate(t *testing.T) {
 	}
 	var noSyncAfter models.ManagedRepository
 	db.First(&noSyncAfter, 8803)
-	if noSyncAfter.SyncToBench || !strings.Contains(noSyncAfter.Tags, "poc") || !strings.Contains(noSyncAfter.Tags, "sandbox") {
-		t.Fatalf("expected merged tags and SyncToBench=false, got %+v", noSyncAfter)
+	if !strings.Contains(noSyncAfter.Tags, "poc") || !strings.Contains(noSyncAfter.Tags, "sandbox") {
+		t.Fatalf("expected merged tags, got %+v", noSyncAfter)
 	}
 }

@@ -45,7 +45,6 @@ export interface ManagedRepoLinkageItem {
 
 export interface ManagedRepoLinkageStats {
   total: number;
-  synced_to_bench: number;
   linked_bench: number;
   unlinked_bench: number;
   linked_arch: number;
@@ -59,7 +58,6 @@ export interface ManagedRepoLinkageCandidate {
   id: number;
   tags?: string;
   is_archived?: boolean;
-  sync_to_bench?: boolean;
   bench_sync_status?: string;
 }
 
@@ -80,7 +78,6 @@ export interface EditManagedRepoForm {
   tags: string;
   related_members: string[];
   description: string;
-  sync_to_bench: boolean;
 }
 
 export interface BatchEditFieldFlags {
@@ -103,6 +100,30 @@ export interface BatchEditManagedRepoForm {
 }
 
 /**
+ * 判断 CodeBench 台账记录是否处于在管状态（活跃或已归档）。
+ * 因取消纳管而被软停用（!is_active && !is_archived）的记录不视为在管。
+ */
+export function isBenchRepoManaged(
+  benchRepo: ManagedRepoBenchBrief | null | undefined,
+): boolean {
+  return Boolean(benchRepo && (benchRepo.is_active || benchRepo.is_archived));
+}
+
+/**
+ * 判断代码仓当前是否允许触发「立即/重试同步 CodeBench」。
+ * 仅在管仓存在元数据漂移，或上次同步失败时允许触发，避免对未纳管/已停用仓调用后返回 400。
+ */
+export function canTriggerBenchSync(
+  repo: Pick<ManagedRepoLinkageCandidate, 'bench_sync_status'>,
+  linkage?: ManagedRepoLinkageItem,
+): boolean {
+  if (repo.bench_sync_status === 'failed') {
+    return true;
+  }
+  return Boolean(isBenchRepoManaged(linkage?.bench_repo) && linkage?.metadata_drift);
+}
+
+/**
  * 基于当前作用域的仓库集合与三端关联映射，实时统计覆盖率与异常指标。
  * 确保切换左侧组或归档开关后，顶部统计数字与表格列表严格一致。
  */
@@ -113,7 +134,6 @@ export function computeManagedRepoLinkageStats(
 ): ManagedRepoLinkageStats {
   const stats: ManagedRepoLinkageStats = {
     total: repos.length,
-    synced_to_bench: 0,
     linked_bench: 0,
     unlinked_bench: 0,
     linked_arch: 0,
@@ -124,16 +144,13 @@ export function computeManagedRepoLinkageStats(
   };
 
   for (const repo of repos) {
-    if (repo.sync_to_bench) {
-      stats.synced_to_bench += 1;
-    }
     if (repo.bench_sync_status === 'failed') {
       stats.sync_failed += 1;
     }
 
     const linkage = linkageMap[String(repo.id)];
-    const hasBench = !!linkage?.bench_repo;
-    if (hasBench) {
+    const isManaged = isBenchRepoManaged(linkage?.bench_repo);
+    if (isManaged) {
       stats.linked_bench += 1;
       if (repo.is_archived && linkage?.bench_repo?.is_active === true) {
         stats.archived_still_active += 1;
@@ -168,9 +185,9 @@ export function matchesLinkageFilter(
     case 'all':
       return true;
     case 'linked_bench':
-      return !!linkage?.bench_repo;
+      return isBenchRepoManaged(linkage?.bench_repo);
     case 'unlinked_bench':
-      return !linkage?.bench_repo;
+      return !isBenchRepoManaged(linkage?.bench_repo);
     case 'linked_arch':
       return (linkage?.arch_modules?.length ?? 0) > 0;
     case 'exempt_arch':
@@ -217,7 +234,6 @@ export function parseManagedRepoDeepLink(searchParams: URLSearchParams): Managed
  */
 export function buildEditRepoPayload(
   form: EditManagedRepoForm,
-  canSyncToBench = true,
 ): Record<string, unknown> {
   const payload: Record<string, unknown> = {
     department_id: form.department_id === '' ? 0 : Number(form.department_id),
@@ -229,10 +245,6 @@ export function buildEditRepoPayload(
     related_members: form.related_members.filter((m) => m.trim() !== ''),
     description: form.description.trim(),
   };
-
-  if (canSyncToBench) {
-    payload.sync_to_bench = form.sync_to_bench;
-  }
 
   if (form.owner_id !== '' && Number(form.owner_id) > 0) {
     payload.owner_id = Number(form.owner_id);

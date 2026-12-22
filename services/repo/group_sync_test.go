@@ -87,14 +87,18 @@ func TestGroupSyncIncrementalPush(t *testing.T) {
 	grp := models.ManagedGroup{ID: 9501, Name: "inc", Path: "inc", FullPath: "org/inc"}
 	db.Create(&grp)
 
-	repoA := models.ManagedRepository{ID: 9601, ManagedGroupID: grp.ID, Name: "repo-a", SSHURL: "git@example.com:org/inc/repo-a.git", HTTPURL: "https://example.com/org/inc/repo-a.git", SyncToBench: true, IsActive: true}
-	repoB := models.ManagedRepository{ID: 9602, ManagedGroupID: grp.ID, Name: "repo-b", SSHURL: "git@example.com:org/inc/repo-b.git", HTTPURL: "https://example.com/org/inc/repo-b.git", SyncToBench: true, IsActive: true}
-	repoC := models.ManagedRepository{ID: 9603, ManagedGroupID: grp.ID, Name: "repo-c", SSHURL: "git@example.com:org/inc/repo-c.git", HTTPURL: "https://example.com/org/inc/repo-c.git", SyncToBench: false, IsActive: true}
-	repoD := models.ManagedRepository{ID: 9604, ManagedGroupID: grp.ID, Name: "repo-d", SSHURL: "git@example.com:org/inc/repo-d.git", HTTPURL: "https://example.com/org/inc/repo-d.git", SyncToBench: true, IsActive: true}
+	repoA := models.ManagedRepository{ID: 9601, ManagedGroupID: grp.ID, Name: "repo-a", SSHURL: "git@example.com:org/inc/repo-a.git", HTTPURL: "https://example.com/org/inc/repo-a.git", IsActive: true}
+	repoB := models.ManagedRepository{ID: 9602, ManagedGroupID: grp.ID, Name: "repo-b", SSHURL: "git@example.com:org/inc/repo-b.git", HTTPURL: "https://example.com/org/inc/repo-b.git", IsActive: true}
+	repoC := models.ManagedRepository{ID: 9603, ManagedGroupID: grp.ID, Name: "repo-c", SSHURL: "git@example.com:org/inc/repo-c.git", HTTPURL: "https://example.com/org/inc/repo-c.git", IsActive: true}
+	repoD := models.ManagedRepository{ID: 9604, ManagedGroupID: grp.ID, Name: "repo-d", SSHURL: "git@example.com:org/inc/repo-d.git", HTTPURL: "https://example.com/org/inc/repo-d.git", IsActive: true}
 	db.Create(&repoA)
 	db.Create(&repoB)
 	db.Create(&repoC)
 	db.Create(&repoD)
+	// 以 CodeBench 活跃台账为唯一事实源：9601/9602/9604 在管，9603 未纳管
+	db.Create(&models.Repository{Name: "repo-a", ProjectID: "9601", URL: repoA.SSHURL, HTTPURL: repoA.HTTPURL, IsActive: true, SourceType: "managed"})
+	db.Create(&models.Repository{Name: "repo-b", ProjectID: "9602", URL: repoB.SSHURL, HTTPURL: repoB.HTTPURL, IsActive: true, SourceType: "managed"})
+	db.Create(&models.Repository{Name: "repo-d", ProjectID: "9604", URL: repoD.SSHURL, HTTPURL: repoD.HTTPURL, IsActive: true, SourceType: "managed"})
 
 	gitSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/groups/9501/projects" {
@@ -168,10 +172,10 @@ func TestGroupSyncIncrementalPush(t *testing.T) {
 	}
 
 	if len(pushedIDs) != 1 || pushedIDs[0] != "9601" {
-		t.Fatalf("expected only changed sync_to_bench=true repo 9601 pushed, got %+v", pushedIDs)
+		t.Fatalf("expected only changed managed repo 9601 pushed, got %+v", pushedIDs)
 	}
 	if len(deactivatedIDs) != 1 || deactivatedIDs[0] != "9604" {
-		t.Fatalf("expected deleted sync_to_bench=true repo 9604 deactivated, got %+v", deactivatedIDs)
+		t.Fatalf("expected deleted managed repo 9604 deactivated, got %+v", deactivatedIDs)
 	}
 }
 

@@ -18,7 +18,11 @@ import {
   Shield,
   SlidersHorizontal,
 } from 'lucide-react'
-import type { ManagedDrawerTab, ManagedRepoLinkageItem } from '../../../utils/managedRepoLinkage'
+import {
+  canTriggerBenchSync,
+  type ManagedDrawerTab,
+  type ManagedRepoLinkageItem,
+} from '../../../utils/managedRepoLinkage'
 import { findMatchedExemptTag } from '../../../utils/governanceHelpers'
 import { getComplianceGradeTone } from '../../../utils/complianceHelpers'
 import type { RepoComplianceReport } from '../../../types'
@@ -195,12 +199,7 @@ export const RepoTable: React.FC<RepoTableProps> = ({
                 const isRowBusy = busyActionRepoId === r.id
                 const isRowAuditing = auditingRepoId === r.id
                 const isOwner = Boolean(currentUserId && r.owner_id > 0 && r.owner_id === currentUserId)
-                const needsBenchSync = Boolean(
-                  isAdmin &&
-                    (r.bench_sync_status === 'failed' ||
-                      linkage?.metadata_drift ||
-                      (r.sync_to_bench && !benchRepo)),
-                )
+                const needsBenchSync = Boolean(isAdmin && canTriggerBenchSync(r, linkage))
 
                 const menuItems: ActionDropdownItem[] = []
                 if (isAdmin) {
@@ -347,45 +346,81 @@ export const RepoTable: React.FC<RepoTableProps> = ({
                               <AlertTriangle size={11} /> 同步失败
                             </button>
                           ) : benchRepo ? (
-                            <>
-                              {isEmbedded ? (
-                                <button
-                                  type="button"
-                                  onClick={() => onNavigateBenchRepo(benchRepo.id)}
-                                  className="code-mrepo-pill code-mrepo-pill--success code-mrepo-pill--clickable"
-                                  title={`在 CodeBench 代码仓台账中查看 #${benchRepo.id}`}
-                                >
-                                  <CheckCircle2 size={11} /> 已纳管 ↗
-                                </button>
-                              ) : (
-                                <span className="code-mrepo-pill code-mrepo-pill--success">
-                                  <CheckCircle2 size={11} /> 已纳管
-                                </span>
-                              )}
-                              {!benchRepo.is_active && (
-                                <span className="code-mrepo-pill code-mrepo-pill--muted">
-                                  台账已停用
-                                </span>
-                              )}
-                              {linkage?.metadata_drift && (
-                                <span
-                                  className="code-mrepo-pill code-mrepo-pill--warning"
-                                  title="上游元数据与 CodeBench 台账存在差异，可在更多菜单重新同步"
-                                >
-                                  漂移
-                                </span>
-                              )}
-                              {r.is_archived && benchRepo.is_active && (
-                                <span
-                                  className="code-mrepo-pill code-mrepo-pill--warning"
-                                  title="托管平台已归档，但 CodeBench 仍处于活跃状态"
-                                >
-                                  归档仍活跃
-                                </span>
-                              )}
-                            </>
-                          ) : r.sync_to_bench ? (
-                            <span className="code-mrepo-pill code-mrepo-pill--warning">待同步</span>
+                            benchRepo.is_active ? (
+                              <>
+                                {isEmbedded ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => onNavigateBenchRepo(benchRepo.id)}
+                                    className="code-mrepo-pill code-mrepo-pill--success code-mrepo-pill--clickable"
+                                    title={`在 CodeBench 代码仓台账中查看 #${benchRepo.id}`}
+                                  >
+                                    <CheckCircle2 size={11} /> 已纳管 ↗
+                                  </button>
+                                ) : (
+                                  <span className="code-mrepo-pill code-mrepo-pill--success">
+                                    <CheckCircle2 size={11} /> 已纳管
+                                  </span>
+                                )}
+                                {linkage?.metadata_drift && (
+                                  <span
+                                    className="code-mrepo-pill code-mrepo-pill--warning"
+                                    title="上游元数据与 CodeBench 台账存在差异，可在更多菜单重新同步"
+                                  >
+                                    漂移
+                                  </span>
+                                )}
+                                {r.is_archived && (
+                                  <span
+                                    className="code-mrepo-pill code-mrepo-pill--warning"
+                                    title="托管平台已归档，但 CodeBench 仍处于活跃状态"
+                                  >
+                                    归档仍活跃
+                                  </span>
+                                )}
+                              </>
+                            ) : benchRepo.is_archived ? (
+                              <>
+                                {isEmbedded ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => onNavigateBenchRepo(benchRepo.id)}
+                                    className="code-mrepo-pill code-mrepo-pill--muted code-mrepo-pill--clickable"
+                                    title={`在 CodeBench 代码仓台账中查看已归档台账 #${benchRepo.id}`}
+                                  >
+                                    台账已归档 ↗
+                                  </button>
+                                ) : (
+                                  <span className="code-mrepo-pill code-mrepo-pill--muted">
+                                    台账已归档
+                                  </span>
+                                )}
+                                {linkage?.metadata_drift && (
+                                  <span
+                                    className="code-mrepo-pill code-mrepo-pill--warning"
+                                    title="上游元数据与 CodeBench 台账存在差异，可在更多菜单重新同步"
+                                  >
+                                    漂移
+                                  </span>
+                                )}
+                              </>
+                            ) : isEmbedded ? (
+                              <button
+                                type="button"
+                                onClick={() => onNavigateBenchRepo(benchRepo.id)}
+                                className="code-mrepo-pill code-mrepo-pill--muted code-mrepo-pill--clickable"
+                                title={`CodeBench 台账 #${benchRepo.id} 已停用（已取消纳管），点击查看`}
+                              >
+                                台账已停用 ↗
+                              </button>
+                            ) : (
+                              <span
+                                className="code-mrepo-pill code-mrepo-pill--muted"
+                                title="CodeBench 台账已停用（已取消纳管）"
+                              >
+                                台账已停用
+                              </span>
+                            )
                           ) : (
                             <span
                               className="code-mrepo-pill code-mrepo-pill--muted"

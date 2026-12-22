@@ -1272,7 +1272,6 @@ func (s *ApprovalService) Approve(ctx context.Context, id uint, approverID uint,
 			DefaultBranch:     defaultBranch,
 			IsActive:          true,
 			WebhookRegistered: webhookRegistered,
-			SyncToBench:       syncToBench,
 			CreatedAt:         time.Now(),
 		}
 
@@ -1403,6 +1402,10 @@ func (s *ApprovalService) Approve(ctx context.Context, id uint, approverID uint,
 			repoUpdates          map[string]interface{}
 			effectiveSyncToBench bool
 		)
+		benchIdx := loadBenchLinkageIndex(ctx, s.codeRepoRepo)
+		matchedBench, _ := benchIdx.Match(*repo)
+		isBenchManaged := IsBenchRepoManaged(matchedBench)
+
 		if approval.ArchBindMode == "exempt" {
 			if len(existingBoundNodes) > 0 {
 				rollbackToPending()
@@ -1413,10 +1416,9 @@ func (s *ApprovalService) Approve(ctx context.Context, id uint, approverID uint,
 				return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("公共/工具/验证仓豁免绑定必须包含至少一个标准豁免标签（%s）", strings.Join(s.effectiveExemptTags(), ", ")))
 			}
 			mergedTags := mergeRepoTags(repo.Tags, approval.Tags)
-			effectiveSyncToBench = approval.SyncToBench || repo.SyncToBench
+			effectiveSyncToBench = approval.SyncToBench || isBenchManaged
 			repoUpdates = map[string]interface{}{
-				"tags":          mergedTags,
-				"sync_to_bench": effectiveSyncToBench,
+				"tags": mergedTags,
 			}
 		} else {
 			var curBindings []models.ApprovalArchBindingItem
@@ -1445,9 +1447,7 @@ func (s *ApprovalService) Approve(ctx context.Context, id uint, approverID uint,
 				return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, buildErr.Error())
 			}
 			effectiveSyncToBench = true
-			repoUpdates = map[string]interface{}{
-				"sync_to_bench": true,
-			}
+			repoUpdates = map[string]interface{}{}
 			if approval.SubsystemID != nil && *approval.SubsystemID > 0 {
 				repoUpdates["subsystem_id"] = *approval.SubsystemID
 			}
@@ -1459,9 +1459,11 @@ func (s *ApprovalService) Approve(ctx context.Context, id uint, approverID uint,
 		if (repo.DepartmentID == nil || *repo.DepartmentID == 0) && approval.DepartmentID != nil && *approval.DepartmentID > 0 {
 			repoUpdates["department_id"] = *approval.DepartmentID
 		}
-		if updRepoErr := s.managedRepo.UpdateFields(ctx, repo.ID, repoUpdates); updRepoErr != nil {
-			rollbackToPending()
-			return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "更新代码仓纳管与归属状态失败", updRepoErr)
+		if len(repoUpdates) > 0 {
+			if updRepoErr := s.managedRepo.UpdateFields(ctx, repo.ID, repoUpdates); updRepoErr != nil {
+				rollbackToPending()
+				return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "更新代码仓纳管与归属状态失败", updRepoErr)
+			}
 		}
 
 		approval.SyncToBench = effectiveSyncToBench
@@ -1485,7 +1487,6 @@ func (s *ApprovalService) Approve(ctx context.Context, id uint, approverID uint,
 				if syncRes != nil && syncRes.Action == "conflict" {
 					rollbackUpdates := map[string]interface{}{
 						"tags":              beforeRepo.Tags,
-						"sync_to_bench":     beforeRepo.SyncToBench,
 						"subsystem_id":      beforeRepo.SubsystemID,
 						"owner_id":          beforeRepo.OwnerID,
 						"department_id":     beforeRepo.DepartmentID,
@@ -1540,10 +1541,13 @@ func (s *ApprovalService) Approve(ctx context.Context, id uint, approverID uint,
 		}
 
 		var provWarnings []string
-		if repo.SyncToBench && s.benchClient != nil {
-			if _, syncErr := s.benchClient.SyncManagedRepoIDsToBench(ctx, []uint{repo.ID}, ""); syncErr != nil {
-				log.Printf("[ApproveManagedApproval] Warning: repo %d archived locally but failed syncing to CodeBench: %v", repo.ID, syncErr)
-				provWarnings = append(provWarnings, "CodeBench 同步告警: "+syncErr.Error())
+		if s.benchClient != nil {
+			benchIdx := loadBenchLinkageIndex(ctx, s.codeRepoRepo)
+			if br, _ := benchIdx.Match(*repo); IsBenchRepoManaged(br) {
+				if _, syncErr := s.benchClient.SyncManagedRepoIDsToBench(ctx, []uint{repo.ID}, ""); syncErr != nil {
+					log.Printf("[ApproveManagedApproval] Warning: repo %d archived locally but failed syncing to CodeBench: %v", repo.ID, syncErr)
+					provWarnings = append(provWarnings, "CodeBench 同步告警: "+syncErr.Error())
+				}
 			}
 		}
 		if s.remoteArchiveEnabled() && s.codehubClient != nil {
@@ -1654,16 +1658,19 @@ func (s *ApprovalService) RetryProvision(ctx context.Context, id uint, operatorI
 		if repoErr != nil {
 			return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询目标代码仓失败", repoErr)
 		}
-		if repo.SyncToBench && s.benchClient != nil {
-			if _, syncErr := s.benchClient.SyncManagedRepoIDsToBench(ctx, []uint{repo.ID}, ""); syncErr != nil {
-				if updErr := s.approvalRepo.UpdateFields(ctx, approval.ID, map[string]interface{}{
-					"provision_status": "partial_failed",
-					"provision_error":  "CodeBench 同步失败: " + syncErr.Error(),
-					"updated_at":       time.Now(),
-				}); updErr != nil {
-					log.Printf("[RetryProvision] Warning: failed updating archive bench error for approval %d: %v", approval.ID, updErr)
+		if s.benchClient != nil {
+			benchIdx := loadBenchLinkageIndex(ctx, s.codeRepoRepo)
+			if br, _ := benchIdx.Match(*repo); IsBenchRepoManaged(br) {
+				if _, syncErr := s.benchClient.SyncManagedRepoIDsToBench(ctx, []uint{repo.ID}, ""); syncErr != nil {
+					if updErr := s.approvalRepo.UpdateFields(ctx, approval.ID, map[string]interface{}{
+						"provision_status": "partial_failed",
+						"provision_error":  "CodeBench 同步失败: " + syncErr.Error(),
+						"updated_at":       time.Now(),
+					}); updErr != nil {
+						log.Printf("[RetryProvision] Warning: failed updating archive bench error for approval %d: %v", approval.ID, updErr)
+					}
+					return nil, nil, svcerr.WrapServiceError(http.StatusBadGateway, fmt.Sprintf("重试归档同步 CodeBench 失败: %v", syncErr), syncErr)
 				}
-				return nil, nil, svcerr.WrapServiceError(http.StatusBadGateway, fmt.Sprintf("重试归档同步 CodeBench 失败: %v", syncErr), syncErr)
 			}
 		}
 		if s.remoteArchiveEnabled() && s.codehubClient != nil {
@@ -1711,16 +1718,12 @@ func (s *ApprovalService) RetryProvision(ctx context.Context, id uint, operatorI
 			}
 			return &before, approval, nil
 		}
-		targetSync := true
-		if approval.ArchBindMode == "exempt" {
-			targetSync = approval.SyncToBench
-		}
-		updates := map[string]interface{}{"sync_to_bench": targetSync}
 		if approval.ArchBindMode != "exempt" && approval.SubsystemID != nil && *approval.SubsystemID > 0 {
-			updates["subsystem_id"] = *approval.SubsystemID
-		}
-		if updErr := s.managedRepo.UpdateFields(ctx, *approval.RepoID, updates); updErr != nil {
-			return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "更新代码仓纳管状态失败", updErr)
+			if updErr := s.managedRepo.UpdateFields(ctx, *approval.RepoID, map[string]interface{}{
+				"subsystem_id": *approval.SubsystemID,
+			}); updErr != nil {
+				return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "更新代码仓子系统归属失败", updErr)
+			}
 		}
 	}
 

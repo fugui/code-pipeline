@@ -43,7 +43,6 @@ func TestBenchSyncClient_TokenPassthroughAndServiceJWT(t *testing.T) {
 		ManagedGroupID: grp.ID,
 		Name:           "repo-auth",
 		SSHURL:         "git@example.com:infra/repo-auth.git",
-		SyncToBench:    true,
 	}
 	if err := db.Create(&repo).Error; err != nil {
 		t.Fatalf("create repo failed: %v", err)
@@ -125,14 +124,12 @@ func TestBenchSyncClient_SyncAndRetryAndStateWriteback(t *testing.T) {
 		SSHURL:         "git@example.com:tech/core/repo-ok.git",
 		HTTPURL:        "https://example.com/tech/core/repo-ok.git",
 		DefaultBranch:  "main",
-		SyncToBench:    true,
 	}
 	repoConflict := models.ManagedRepository{
 		ID:             202,
 		ManagedGroupID: grp.ID,
 		Name:           "repo-conflict",
 		SSHURL:         "git@example.com:tech/core/repo-conflict.git",
-		SyncToBench:    true,
 	}
 	_ = db.Create(&repoOK).Error
 	_ = db.Create(&repoConflict).Error

@@ -98,6 +98,17 @@ func TestUpdateManagedRepo_AndFailureIsolation(t *testing.T) {
 	grp := models.ManagedGroup{ID: 10, Name: "infra", Path: "infra", FullPath: "tech/infra"}
 	db.Create(&grp)
 
+	// 预置对应活跃 CodeBench 台账（SSOT）
+	db.Create(&models.Repository{
+		Name:       "core-svc",
+		ProjectID:  "1001",
+		URL:        "git@example.com:tech/infra/core-svc.git",
+		HTTPURL:    "https://example.com/tech/infra/core-svc.git",
+		OwnerID:    admin.ID,
+		IsActive:   true,
+		SourceType: "managed",
+	})
+
 	repo := models.ManagedRepository{
 		ID:             1001,
 		ManagedGroupID: grp.ID,
@@ -106,7 +117,6 @@ func TestUpdateManagedRepo_AndFailureIsolation(t *testing.T) {
 		HTTPURL:        "https://example.com/tech/infra/core-svc.git",
 		OwnerID:        admin.ID,
 		DefaultBranch:  "master",
-		SyncToBench:    true,
 		IsActive:       true,
 	}
 	db.Create(&repo)
@@ -198,20 +208,30 @@ func TestUpdateManagedRepo_AndFailureIsolation(t *testing.T) {
 		t.Fatalf("expected synced after retry-sync, got %+v", reloaded)
 	}
 
+	// sync_to_bench 开关已移除，通过 PATCH 传入将被拒绝（400），取消纳管统一走 offboard-bench
+	wOffDeny := httptest.NewRecorder()
+	reqOffDeny, _ := http.NewRequest("PATCH", "/api/managed-repos/1001", bytes.NewBufferString(`{"sync_to_bench":false}`))
+	reqOffDeny.Header.Set("Content-Type", "application/json")
+	reqOffDeny.Header.Set("Authorization", "Bearer "+tok)
+	r.ServeHTTP(wOffDeny, reqOffDeny)
+	if wOffDeny.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when passing removed sync_to_bench field, got %d: %s", wOffDeny.Code, wOffDeny.Body.String())
+	}
+
 	wOff := httptest.NewRecorder()
-	reqOff, _ := http.NewRequest("PATCH", "/api/managed-repos/1001", bytes.NewBufferString(`{"sync_to_bench":false}`))
+	reqOff, _ := http.NewRequest("POST", "/api/managed-repos/offboard-bench", bytes.NewBufferString(`{"repo_ids":[1001]}`))
 	reqOff.Header.Set("Content-Type", "application/json")
 	reqOff.Header.Set("Authorization", "Bearer "+tok)
 	r.ServeHTTP(wOff, reqOff)
 	if wOff.Code != http.StatusOK {
-		t.Fatalf("expected 200 when toggling sync_to_bench=false, got %d: %s", wOff.Code, wOff.Body.String())
+		t.Fatalf("expected 200 on offboard-bench, got %d: %s", wOff.Code, wOff.Body.String())
 	}
 	if atomic.LoadInt32(&deactivateCalls) != 1 {
 		t.Fatalf("expected 1 deactivate call, got %d", atomic.LoadInt32(&deactivateCalls))
 	}
 	db.First(&reloaded, 1001)
-	if reloaded.SyncToBench || reloaded.BenchSyncStatus != "" {
-		t.Fatalf("expected SyncToBench=false and status cleared, got %+v", reloaded)
+	if reloaded.BenchSyncStatus != "" {
+		t.Fatalf("expected sync status cleared after offboard, got %+v", reloaded)
 	}
 }
 
@@ -230,10 +250,12 @@ func TestBatchUpdateAndOnboardOffboard(t *testing.T) {
 
 	grp := models.ManagedGroup{ID: 20, Name: "g", Path: "g", FullPath: "g"}
 	db.Create(&grp)
-	r1 := models.ManagedRepository{ID: 2001, ManagedGroupID: grp.ID, Name: "r1", SSHURL: "git@example.com:g/r1.git", OwnerID: admin.ID, SyncToBench: false, IsActive: true}
-	r2 := models.ManagedRepository{ID: 2002, ManagedGroupID: grp.ID, Name: "r2", SSHURL: "git@example.com:g/r2.git", OwnerID: admin.ID, SyncToBench: true, IsActive: true}
+	r1 := models.ManagedRepository{ID: 2001, ManagedGroupID: grp.ID, Name: "r1", SSHURL: "git@example.com:g/r1.git", OwnerID: admin.ID, IsActive: true}
+	r2 := models.ManagedRepository{ID: 2002, ManagedGroupID: grp.ID, Name: "r2", SSHURL: "git@example.com:g/r2.git", OwnerID: admin.ID, IsActive: true}
 	db.Create(&r1)
 	db.Create(&r2)
+	// 仅 r2 在 CodeBench 中存在活跃台账
+	db.Create(&models.Repository{Name: "r2", ProjectID: "2002", URL: "git@example.com:g/r2.git", OwnerID: admin.ID, IsActive: true, SourceType: "managed"})
 
 	var syncedProjectIDs []string
 	benchSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -317,8 +339,8 @@ func TestBatchUpdateAndOnboardOffboard(t *testing.T) {
 		t.Fatalf("expected affected_arch_count in offboard response, got %s", wOff.Body.String())
 	}
 	db.First(&r2, 2002)
-	if r2.SyncToBench {
-		t.Fatalf("expected r2 SyncToBench=false after offboard")
+	if r2.BenchSyncStatus != "" {
+		t.Fatalf("expected r2 BenchSyncStatus cleared after offboard, got %q", r2.BenchSyncStatus)
 	}
 }
 
@@ -421,8 +443,8 @@ func TestApproveManagedApproval_AutoSyncToBench(t *testing.T) {
 	if err := db.First(&created, 3001).Error; err != nil {
 		t.Fatalf("load created managed repo: %v", err)
 	}
-	if !created.SyncToBench || created.BenchSyncStatus != "synced" {
-		t.Fatalf("expected SyncToBench=true and synced, got %+v", created)
+	if created.BenchSyncStatus != "synced" {
+		t.Fatalf("expected synced, got %+v", created)
 	}
 }
 
@@ -442,27 +464,50 @@ func TestGetManagedReposLinkageSummary(t *testing.T) {
 	grp := models.ManagedGroup{ID: 40, Name: "g", Path: "g", FullPath: "org/g"}
 	db.Create(&grp)
 
-	m1 := models.ManagedRepository{ID: 4001, ManagedGroupID: grp.ID, Name: "m1", SSHURL: "git@example.com:org/g/m1.git", OwnerID: user.ID, SubsystemID: &sub1.ID, SyncToBench: true, BenchSyncStatus: "synced", IsActive: true}
+	m1 := models.ManagedRepository{ID: 4001, ManagedGroupID: grp.ID, Name: "m1", SSHURL: "git@example.com:org/g/m1.git", OwnerID: user.ID, SubsystemID: &sub1.ID, BenchSyncStatus: "synced", IsActive: true}
 	m2 := models.ManagedRepository{ID: 4002, ManagedGroupID: grp.ID, Name: "m2", SSHURL: "git@example.com:org/g/m2.git", OwnerID: user.ID, IsArchived: true, IsActive: false}
-	m3 := models.ManagedRepository{ID: 4003, ManagedGroupID: grp.ID, Name: "m3", SSHURL: "git@example.com:org/g/m3.git", OwnerID: user.ID, SyncToBench: true, BenchSyncStatus: "failed", BenchSyncError: "timeout", IsActive: true}
+	m3 := models.ManagedRepository{ID: 4003, ManagedGroupID: grp.ID, Name: "m3", SSHURL: "git@example.com:org/g/m3.git", OwnerID: user.ID, BenchSyncStatus: "failed", BenchSyncError: "timeout", IsActive: true}
+	m4 := models.ManagedRepository{ID: 4004, ManagedGroupID: grp.ID, Name: "m4", SSHURL: "git@example.com:org/g/m4.git", OwnerID: user.ID, SubsystemID: &sub1.ID, IsActive: true}
 	db.Create(&m1)
 	db.Create(&m2)
 	db.Create(&m3)
+	db.Create(&m4)
 
 	b1 := models.Repository{Name: "m1", ProjectID: "4001", URL: "git@example.com:org/g/m1.git", OwnerID: user.ID, SubsystemID: &sub2.ID, IsActive: true, SourceType: "managed"}
 	b2 := models.Repository{Name: "m2-legacy", ProjectID: "", URL: "https://example.com/org/g/m2", OwnerID: user.ID, IsActive: true, SourceType: "manual"}
+	// m4 对应已取消纳管软停用台账（!is_active && !is_archived）
+	b4 := models.Repository{Name: "m4-deactivated", ProjectID: "4004", URL: "git@example.com:org/g/m4.git", OwnerID: user.ID, SubsystemID: &sub2.ID, IsActive: false, IsArchived: false, SourceType: "managed"}
 	db.Create(&b1)
 	db.Create(&b2)
+	db.Create(&b4)
+	if err := db.Model(&b4).Update("is_active", false).Error; err != nil {
+		t.Fatalf("force b4 is_active=false: %v", err)
+	}
 
 	mod1 := models.Subsystem{Identifier: "MOD1", NameCn: "模块1", NameEn: "Mod1", Type: "module", ParentID: &sub1.ID, RepoID: &b1.ID, Subdirectory: "cmd/a"}
 	mod2 := models.Subsystem{Identifier: "MOD2", NameCn: "模块2", NameEn: "Mod2", Type: "module", ParentID: &sub1.ID, RepoID: &b1.ID, Subdirectory: "cmd/b"}
 	db.Create(&mod1)
 	db.Create(&mod2)
 
+	benchSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/repos/sync-from-managed" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"results":[{"project_id":"4002","bench_repo_id":` + strconv.Itoa(int(b2.ID)) + `,"action":"updated"}]}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer benchSrv.Close()
+
+	adminUser := models.User{Username: "linkage_admin", Email: "ladmin@example.com", Name: "LAdmin", Roles: datatypes.JSON([]byte(`["pipeline_admin"]`)), IsActive: true}
+	db.Create(&adminUser)
+
 	cfg := &models.Config{}
 	cfg.Auth.JWTSecret = "pipeline-linkage-secret"
+	cfg.BenchSync.BaseURL = benchSrv.URL
 	r := buildManagedSyncRouter(db, cfg)
 	tok := signPipelineTestToken(t, cfg.Auth.JWTSecret, user, []string{})
+	admTok := signPipelineTestToken(t, cfg.Auth.JWTSecret, adminUser, []string{commonAuth.RolePipelineAdmin})
 
 	w := httptest.NewRecorder()
 	req, _ := http.NewRequest("GET", "/api/managed-repos/linkage-summary", nil)
@@ -501,8 +546,8 @@ func TestGetManagedReposLinkageSummary(t *testing.T) {
 		t.Fatalf("unmarshal: %v", err)
 	}
 
-	if out.Stats.Total != 3 || out.Stats.LinkedBench != 2 || out.Stats.UnlinkedBench != 1 ||
-		out.Stats.LinkedArch != 1 || out.Stats.UnlinkedArch != 2 ||
+	if out.Stats.Total != 4 || out.Stats.LinkedBench != 2 || out.Stats.UnlinkedBench != 2 ||
+		out.Stats.LinkedArch != 1 || out.Stats.UnlinkedArch != 3 ||
 		out.Stats.SyncFailed != 1 || out.Stats.ArchivedStillActive != 1 {
 		t.Fatalf("unexpected stats: %+v", out.Stats)
 	}
@@ -518,6 +563,29 @@ func TestGetManagedReposLinkageSummary(t *testing.T) {
 	item4002 := out.Items["4002"]
 	if item4002.BenchRepo == nil || item4002.BenchRepo.ID != b2.ID || item4002.MatchType != "url_path" {
 		t.Fatalf("unexpected item 4002: %+v", item4002)
+	}
+
+	item4004 := out.Items["4004"]
+	if item4004.BenchRepo == nil || item4004.BenchRepo.IsActive || item4004.MetadataDrift {
+		t.Fatalf("expected deactivated item 4004 to have no drift, got %+v", item4004)
+	}
+
+	// 存量 url_path 匹配的活跃仓 m2(4002) 可直接 retry-sync 成功（不再返 400）
+	wRetryLegacy := httptest.NewRecorder()
+	reqRetryLegacy, _ := http.NewRequest("POST", "/api/managed-repos/4002/retry-sync", nil)
+	reqRetryLegacy.Header.Set("Authorization", "Bearer "+admTok)
+	r.ServeHTTP(wRetryLegacy, reqRetryLegacy)
+	if wRetryLegacy.Code != http.StatusOK {
+		t.Fatalf("expected 200 retrying legacy url_path active repo 4002, got %d: %s", wRetryLegacy.Code, wRetryLegacy.Body.String())
+	}
+
+	// 已取消纳管软停用台账 m4(4004) 不允许直接 retry-sync（返 400）
+	wRetryDeact := httptest.NewRecorder()
+	reqRetryDeact, _ := http.NewRequest("POST", "/api/managed-repos/4004/retry-sync", nil)
+	reqRetryDeact.Header.Set("Authorization", "Bearer "+admTok)
+	r.ServeHTTP(wRetryDeact, reqRetryDeact)
+	if wRetryDeact.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 retrying deactivated repo 4004, got %d: %s", wRetryDeact.Code, wRetryDeact.Body.String())
 	}
 
 	item4003 := out.Items["4003"]

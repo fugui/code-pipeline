@@ -71,7 +71,6 @@ export interface ManagedRepository {
   is_archived?: boolean
   is_hidden?: boolean
   related_members?: string[]
-  sync_to_bench?: boolean
   bench_sync_status?: string
   bench_sync_error?: string
   bench_synced_at?: string

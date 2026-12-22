@@ -1,19 +1,22 @@
 import React from 'react'
 import { DepartmentTreeSelect, type Department } from '@code/common'
-import { Lock, RotateCcw, Save, X } from 'lucide-react'
-import type { EditManagedRepoForm } from '../../../utils/managedRepoLinkage'
+import { CheckCircle2, Lock, RotateCcw, Save, X } from 'lucide-react'
+import {
+  isBenchRepoManaged,
+  type EditManagedRepoForm,
+  type ManagedRepoLinkageItem,
+} from '../../../utils/managedRepoLinkage'
 import { parseTagList, toggleTagInString } from '../../../utils/governanceHelpers'
 import {
   EDIT_LANGUAGE_OPTIONS,
   MACHINE_TYPE_OPTIONS,
-  type ManagedRepository,
   type SystemProductOption,
   type SystemSubsystemOption,
   type SystemUserOption,
 } from '../types'
 
 export interface DrawerSettingsTabProps {
-  activeRepo: ManagedRepository
+  linkage?: ManagedRepoLinkageItem
   editProductID: number | ''
   editForm: EditManagedRepoForm
   editMemberQuery: string
@@ -31,7 +34,7 @@ export interface DrawerSettingsTabProps {
 }
 
 export const DrawerSettingsTab: React.FC<DrawerSettingsTabProps> = ({
-  activeRepo,
+  linkage,
   editProductID,
   editForm,
   editMemberQuery,
@@ -48,6 +51,8 @@ export const DrawerSettingsTab: React.FC<DrawerSettingsTabProps> = ({
   onSubmit,
 }) => {
   const editTagList = parseTagList(editForm.tags)
+  const benchRepo = linkage?.bench_repo || null
+  const isBenchManaged = isBenchRepoManaged(benchRepo)
 
   return (
     <div className="code-mrepo-tab-panel--scroll">
@@ -56,7 +61,7 @@ export const DrawerSettingsTab: React.FC<DrawerSettingsTabProps> = ({
           <div>
             <strong className="code-mrepo-card-heading">仓库元数据与同步配置</strong>
             <div className="code-mrepo-hint-text">
-              以被管代码仓为权威事实源；若已开启 CodeBench 纳管，保存后将单向同步推送。
+              以被管代码仓为权威事实源；若该仓库在 CodeBench 台账中处于在管状态，保存后将自动单向同步。
             </div>
           </div>
         </div>
@@ -334,30 +339,31 @@ export const DrawerSettingsTab: React.FC<DrawerSettingsTabProps> = ({
           />
         </div>
 
-        {activeRepo.sync_to_bench ? (
-          <label className="code-mrepo-drawer-card code-mrepo-sync-card">
-            <input
-              type="checkbox"
-              checked={editForm.sync_to_bench}
-              onChange={(e) =>
-                onEditFormChange(prev => ({ ...prev, sync_to_bench: e.target.checked }))
-              }
-              className="code-mrepo-checkbox-auto"
-            />
+        {isBenchManaged ? (
+          <div className="code-mrepo-drawer-card code-mrepo-sync-card code-mrepo-sync-card--locked">
+            <CheckCircle2 size={16} className="code-mrepo-sync-lock-icon" />
             <div className="code-mrepo-sync-card-text">
-              <span className="code-mrepo-sync-card-title">同步纳管至 CodeBench 共享台账</span>
+              <span className="code-mrepo-sync-card-title">
+                {benchRepo?.is_active
+                  ? '已在 CodeBench 纳管（自动单向同步）'
+                  : 'CodeBench 台账已归档（自动单向同步）'}
+              </span>
               <span className="code-mrepo-sync-card-desc">
-                取消勾选后保存将在 CodeBench 台账中软停用该代码仓（保留历史关联记录）
+                保存元数据后将自动推送至 CodeBench 台账 #{benchRepo?.id}；如需取消纳管，请前往「台账与架构」Tab 操作
               </span>
             </div>
-          </label>
+          </div>
         ) : (
           <div className="code-mrepo-drawer-card code-mrepo-sync-card code-mrepo-sync-card--locked">
             <Lock size={16} className="code-mrepo-sync-lock-icon" />
             <div className="code-mrepo-sync-card-text">
-              <span className="code-mrepo-sync-card-title">尚未纳管至 CodeBench 共享台账</span>
+              <span className="code-mrepo-sync-card-title">
+                {benchRepo
+                  ? 'CodeBench 台账已停用（已取消纳管）'
+                  : '尚未纳管至 CodeBench 共享台账'}
+              </span>
               <span className="code-mrepo-sync-card-desc">
-                请在「台账与架构」Tab 中申请绑定架构模块，或提交公共/工具仓豁免纳管审批，通过后将自动纳管
+                请在「台账与架构」Tab 中申请绑定架构模块，或提交公共/工具仓豁免纳管审批，通过后将自动纳管并恢复同步
               </span>
             </div>
           </div>

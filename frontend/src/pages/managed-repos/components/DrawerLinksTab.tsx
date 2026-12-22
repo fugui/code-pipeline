@@ -2,7 +2,11 @@ import React from 'react'
 import { DepartmentTreeSelect, type Department } from '@code/common'
 import { CheckCircle2, Clock, Edit3, ExternalLink, RotateCcw, Send } from 'lucide-react'
 import type { ApprovalArchBindingItem, ArchTreeNodeOption } from '../../../types'
-import type { ManagedRepoLinkageItem } from '../../../utils/managedRepoLinkage'
+import {
+  canTriggerBenchSync,
+  isBenchRepoManaged,
+  type ManagedRepoLinkageItem,
+} from '../../../utils/managedRepoLinkage'
 import { hasExemptTag, parseTagList, toggleTagInString } from '../../../utils/governanceHelpers'
 import {
   formatLastCommitTime,
@@ -85,6 +89,7 @@ export const DrawerLinksTab: React.FC<DrawerLinksTabProps> = ({
   onSubmitArchBindApproval,
 }) => {
   const benchRepo = linkage?.bench_repo || null
+  const isBenchManaged = isBenchRepoManaged(benchRepo)
   const archModules = linkage?.arch_modules || []
   const pendingApprovalId = linkage?.pending_arch_bind_approval_id
   const existingBoundIds = archModules.map(m => m.id)
@@ -113,13 +118,17 @@ export const DrawerLinksTab: React.FC<DrawerLinksTabProps> = ({
             {activeRepo.bench_sync_status === 'failed' ? (
               <span className="code-mrepo-pill code-mrepo-pill--danger">同步失败</span>
             ) : benchRepo ? (
-              <span className="code-mrepo-pill code-mrepo-pill--success">
-                {benchRepo.is_active ? '已纳管（活跃）' : '已纳管（台账已停用）'}
-              </span>
+              benchRepo.is_active ? (
+                <span className="code-mrepo-pill code-mrepo-pill--success">已纳管（活跃）</span>
+              ) : benchRepo.is_archived ? (
+                <span className="code-mrepo-pill code-mrepo-pill--muted">已纳管（已归档）</span>
+              ) : (
+                <span className="code-mrepo-pill code-mrepo-pill--muted">台账已停用</span>
+              )
             ) : (
               <span className="code-mrepo-pill code-mrepo-pill--muted">未纳管</span>
             )}
-            {linkage?.metadata_drift && (
+            {isBenchManaged && linkage?.metadata_drift && (
               <span className="code-mrepo-pill code-mrepo-pill--warning">检测到元数据漂移</span>
             )}
           </div>
@@ -142,19 +151,18 @@ export const DrawerLinksTab: React.FC<DrawerLinksTabProps> = ({
                 <Edit3 size={12} /> 编辑元数据
               </button>
             )}
-            {isAdmin &&
-              activeRepo.sync_to_bench &&
-              (!benchRepo || activeRepo.bench_sync_status === 'failed' || linkage?.metadata_drift) && (
-                <button
-                  type="button"
-                  disabled={busyActionRepoId === activeRepo.id}
-                  onClick={() => onRetrySync(activeRepo.id)}
-                  className="btn btn-secondary btn-small"
-                >
-                  <RotateCcw size={12} /> 重试同步
-                </button>
-              )}
-            {isAdmin && activeRepo.sync_to_bench && (
+            {isAdmin && canTriggerBenchSync(activeRepo, linkage) && (
+              <button
+                type="button"
+                disabled={busyActionRepoId === activeRepo.id}
+                onClick={() => onRetrySync(activeRepo.id)}
+                className="btn btn-secondary btn-small"
+              >
+                <RotateCcw size={12} />{' '}
+                {activeRepo.bench_sync_status === 'failed' ? '重试同步' : '立即同步'}
+              </button>
+            )}
+            {isAdmin && benchRepo?.is_active && (
               <button
                 type="button"
                 disabled={busyActionRepoId === activeRepo.id}
@@ -169,9 +177,15 @@ export const DrawerLinksTab: React.FC<DrawerLinksTabProps> = ({
 
         <div className="code-mrepo-meta-grid">
           <div>
-            <span className="code-mrepo-meta-label">单向同步开关</span>
+            <span className="code-mrepo-meta-label">CodeBench 台账状态</span>
             <span className="code-mrepo-meta-value">
-              {activeRepo.sync_to_bench ? '已开启' : '未开启'}
+              {benchRepo
+                ? benchRepo.is_active
+                  ? '活跃（自动同步）'
+                  : benchRepo.is_archived
+                    ? '已归档'
+                    : '已停用（已取消纳管）'
+                : '未纳管'}
             </span>
           </div>
           <div>
@@ -194,9 +208,11 @@ export const DrawerLinksTab: React.FC<DrawerLinksTabProps> = ({
           </div>
         </div>
 
-        {!activeRepo.sync_to_bench && !benchRepo && (
+        {!isBenchManaged && (
           <div className="code-mrepo-hint-text">
-            当前尚未纳管；请在下方申请绑定架构模块，或对公共/工具/验证仓提交豁免绑定并勾选同步纳管至 CodeBench。
+            {benchRepo
+              ? '当前 CodeBench 台账已停用；如需重新纳管并恢复自动同步，请在下方申请绑定架构模块或提交豁免纳管审批。'
+              : '当前尚未纳管；请在下方申请绑定架构模块，或对公共/工具/验证仓提交豁免绑定并勾选同步纳管至 CodeBench。'}
           </div>
         )}
 
@@ -350,9 +366,9 @@ export const DrawerLinksTab: React.FC<DrawerLinksTabProps> = ({
                     className="code-textarea w-full"
                   />
                 </div>
-                {activeRepo.sync_to_bench ? (
+                {isBenchManaged ? (
                   <div className="code-mrepo-hint-text">
-                    当前仓库已开启 CodeBench 纳管，审批通过后将保持纳管状态。
+                    当前仓库已在 CodeBench 纳管，审批通过后将保持在管并自动同步状态。
                   </div>
                 ) : (
                   <label className="code-mrepo-drawer-card code-mrepo-sync-card">

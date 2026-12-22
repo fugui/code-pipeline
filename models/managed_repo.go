@@ -52,11 +52,11 @@ type ManagedRepository struct {
 	StaleMergedCount   int            `gorm:"default:0" json:"stale_merged_count"`   // 已合并待清理分支数
 	LastCommitTime     *time.Time     `json:"last_commit_time"`                      // 所有分支中最新的提交时间
 	RelatedMembers     datatypes.JSON `json:"related_members"`                       // 抄送/相关人员列表
-	SyncToBench        bool           `gorm:"default:false;index" json:"sync_to_bench"`
-	BenchSyncStatus    string         `gorm:"size:20;default:''" json:"bench_sync_status"` // "" | "synced" | "failed"
-	BenchSyncError     string         `gorm:"type:text" json:"bench_sync_error,omitempty"`
-	BenchSyncedAt      *time.Time     `json:"bench_synced_at,omitempty"`
-	CreatedAt          time.Time      `json:"created_at"`
+	// 注：数据库历史列 sync_to_bench 按 ADR-01 保留不 DROP，但已弃用；是否已纳管及触发同步仅以 CodeBench 台账表为准。
+	BenchSyncStatus string     `gorm:"size:20;default:''" json:"bench_sync_status"` // "" | "synced" | "failed"
+	BenchSyncError  string     `gorm:"type:text" json:"bench_sync_error,omitempty"`
+	BenchSyncedAt   *time.Time `json:"bench_synced_at,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
 }
 
 func (ManagedRepository) TableName() string {

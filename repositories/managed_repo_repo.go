@@ -56,7 +56,6 @@ type ManagedRepoRepository interface {
 	ListForLinkage(ctx context.Context, filter ManagedRepoLinkageFilter) ([]models.ManagedRepository, error)
 	ListActiveVisible(ctx context.Context) ([]models.ManagedRepository, error)
 	ListIDsByGroupIDs(ctx context.Context, groupIDs []uint) ([]uint, error)
-	ListSyncedIDsAmong(ctx context.Context, ids []uint) ([]uint, error)
 	Create(ctx context.Context, repo *models.ManagedRepository) error
 	UpdateFields(ctx context.Context, id uint, updates map[string]interface{}) error
 	BatchUpdateFields(ctx context.Context, ids []uint, updates map[string]interface{}) error
@@ -215,20 +214,6 @@ func (r *GormManagedRepoRepository) ListIDsByGroupIDs(ctx context.Context, group
 		return nil, err
 	}
 	return ids, nil
-}
-
-func (r *GormManagedRepoRepository) ListSyncedIDsAmong(ctx context.Context, ids []uint) ([]uint, error) {
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	var syncedIDs []uint
-	if err := r.db.WithContext(ctx).
-		Model(&models.ManagedRepository{}).
-		Where("id IN ? AND sync_to_bench = ?", ids, true).
-		Pluck("id", &syncedIDs).Error; err != nil {
-		return nil, err
-	}
-	return syncedIDs, nil
 }
 
 func (r *GormManagedRepoRepository) Create(ctx context.Context, repo *models.ManagedRepository) error {

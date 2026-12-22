@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   buildBatchEditPayload,
   buildEditRepoPayload,
+  canTriggerBenchSync,
   computeManagedRepoLinkageStats,
+  isBenchRepoManaged,
   matchesLinkageFilter,
   parseManagedRepoDeepLink,
   type ManagedRepoLinkageItem,
@@ -11,10 +13,10 @@ import {
 
 describe('computeManagedRepoLinkageStats & matchesLinkageFilter', () => {
   const repos = [
-    { id: 1, sync_to_bench: true, bench_sync_status: 'synced', is_archived: false },
-    { id: 2, sync_to_bench: false, bench_sync_status: '', is_archived: false },
-    { id: 3, sync_to_bench: true, bench_sync_status: 'failed', is_archived: false },
-    { id: 4, sync_to_bench: true, bench_sync_status: 'synced', is_archived: true },
+    { id: 1, bench_sync_status: 'synced', is_archived: false },
+    { id: 2, bench_sync_status: '', is_archived: false },
+    { id: 3, bench_sync_status: 'failed', is_archived: false },
+    { id: 4, bench_sync_status: 'synced', is_archived: true },
   ];
 
   const linkageMap: Record<string, ManagedRepoLinkageItem> = {
@@ -77,7 +79,6 @@ describe('computeManagedRepoLinkageStats & matchesLinkageFilter', () => {
     const stats = computeManagedRepoLinkageStats(repos, linkageMap);
     assert.deepEqual(stats, {
       total: 4,
-      synced_to_bench: 3,
       linked_bench: 2,
       unlinked_bench: 2,
       linked_arch: 1,
@@ -127,7 +128,6 @@ describe('computeManagedRepoLinkageStats & matchesLinkageFilter', () => {
   it('空列表与缺失 linkageMap 条目时统计指标安全归零', () => {
     assert.deepEqual(computeManagedRepoLinkageStats([], {}), {
       total: 0,
-      synced_to_bench: 0,
       linked_bench: 0,
       unlinked_bench: 0,
       linked_arch: 0,
@@ -139,8 +139,9 @@ describe('computeManagedRepoLinkageStats & matchesLinkageFilter', () => {
 
     const partialStats = computeManagedRepoLinkageStats(
       [
-        { id: 10, sync_to_bench: false, is_archived: true },
-        { id: 11, sync_to_bench: true, bench_sync_status: 'synced', is_archived: true },
+        { id: 10, is_archived: true },
+        { id: 11, bench_sync_status: 'synced', is_archived: true },
+        { id: 12, bench_sync_status: '', is_archived: false },
       ],
       {
         '11': {
@@ -159,19 +160,57 @@ describe('computeManagedRepoLinkageStats & matchesLinkageFilter', () => {
           metadata_drift: false,
           arch_modules: [],
         },
+        '12': {
+          bench_repo: {
+            id: 212,
+            name: 'deactivated-bench',
+            project_id: '12',
+            owner_id: 1,
+            service_group: 'svc',
+            is_active: false,
+            is_archived: false,
+            source_type: 'managed',
+            managed_group_path: 'org/svc',
+          },
+          match_type: 'project_id',
+          metadata_drift: false,
+          arch_modules: [],
+        },
       },
     );
     assert.deepEqual(partialStats, {
-      total: 2,
-      synced_to_bench: 1,
+      total: 3,
       linked_bench: 1,
-      unlinked_bench: 1,
+      unlinked_bench: 2,
       linked_arch: 0,
       exempt_arch: 0,
-      unlinked_arch: 2,
+      unlinked_arch: 3,
       sync_failed: 0,
       archived_still_active: 0,
     });
+  });
+
+  it('isBenchRepoManaged 与 canTriggerBenchSync 遵循 CodeBench 单源口径', () => {
+    const activeBench = {
+      id: 1, name: 'a', project_id: '1', owner_id: 1, service_group: 'g',
+      is_active: true, is_archived: false, source_type: 'managed', managed_group_path: 'g',
+    };
+    const archivedBench = { ...activeBench, is_active: false, is_archived: true };
+    const deactivatedBench = { ...activeBench, is_active: false, is_archived: false };
+
+    assert.equal(isBenchRepoManaged(null), false);
+    assert.equal(isBenchRepoManaged(activeBench), true);
+    assert.equal(isBenchRepoManaged(archivedBench), true);
+    assert.equal(isBenchRepoManaged(deactivatedBench), false);
+
+    // 活跃或归档在管仓出现漂移时可触发同步
+    assert.equal(canTriggerBenchSync({ bench_sync_status: '' }, { bench_repo: activeBench, match_type: 'url_path', metadata_drift: true, arch_modules: [] }), true);
+    assert.equal(canTriggerBenchSync({ bench_sync_status: '' }, { bench_repo: archivedBench, match_type: 'project_id', metadata_drift: true, arch_modules: [] }), true);
+    // 已停用（已取消纳管）或未纳管仓即使带 drift 也不允许触发立即同步
+    assert.equal(canTriggerBenchSync({ bench_sync_status: '' }, { bench_repo: deactivatedBench, match_type: 'project_id', metadata_drift: true, arch_modules: [] }), false);
+    assert.equal(canTriggerBenchSync({ bench_sync_status: '' }, { bench_repo: null, match_type: 'none', metadata_drift: true, arch_modules: [] }), false);
+    // 上次同步失败允许重试
+    assert.equal(canTriggerBenchSync({ bench_sync_status: 'failed' }, { bench_repo: null, match_type: 'none', metadata_drift: false, arch_modules: [] }), true);
   });
 
   it('按 7 种过滤状态精确筛选仓库', () => {
@@ -275,7 +314,6 @@ describe('buildEditRepoPayload & buildBatchEditPayload', () => {
       tags: 'core, api ',
       related_members: ['u001', '', '   ', 'u002'],
       description: ' 核心服务 ',
-      sync_to_bench: true,
     });
     assert.deepEqual(payload, {
       owner_id: 12,
@@ -287,8 +325,8 @@ describe('buildEditRepoPayload & buildBatchEditPayload', () => {
       tags: 'core, api',
       related_members: ['u001', 'u002'],
       description: '核心服务',
-      sync_to_bench: true,
     });
+    assert.equal('sync_to_bench' in payload, false);
   });
 
   it('单个编辑未填写 owner_id 时省略该字段且保留非空部门/子系统数值', () => {
@@ -302,7 +340,6 @@ describe('buildEditRepoPayload & buildBatchEditPayload', () => {
       tags: '',
       related_members: [],
       description: '',
-      sync_to_bench: false,
     });
     assert.deepEqual(payload, {
       department_id: 8,
@@ -313,27 +350,9 @@ describe('buildEditRepoPayload & buildBatchEditPayload', () => {
       tags: '',
       related_members: [],
       description: '',
-      sync_to_bench: false,
     });
     assert.equal('owner_id' in payload, false);
-
-    // 未纳管仓编辑时不传 sync_to_bench 字段，避免触发裸纳管拦截
-    const unlinkedPayload = buildEditRepoPayload(
-      {
-        owner_id: '',
-        department_id: 8,
-        subsystem_id: 15,
-        default_branch: 'master',
-        language: 'C++',
-        machine_types: [],
-        tags: '',
-        related_members: [],
-        description: '',
-        sync_to_bench: false,
-      },
-      false,
-    );
-    assert.equal('sync_to_bench' in unlinkedPayload, false);
+    assert.equal('sync_to_bench' in payload, false);
   });
 
   it('批量编辑仅包含勾选启用的字段', () => {

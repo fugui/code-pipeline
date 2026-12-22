@@ -59,10 +59,9 @@ func TestNewBenchSyncClient_NilClientSkipTLSVerify(t *testing.T) {
 
 	results, err := client.SyncManagedReposToBench(context.Background(), []models.ManagedRepository{
 		{
-			ID:          101,
-			Name:        "tls-repo",
-			SSHURL:      "git@example.com:group/tls-repo.git",
-			SyncToBench: true,
+			ID:     101,
+			Name:   "tls-repo",
+			SSHURL: "git@example.com:group/tls-repo.git",
 		},
 	}, "")
 	if err != nil {

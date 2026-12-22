@@ -16,7 +16,6 @@ import (
 	"code-pipeline/models"
 	"code-pipeline/repositories"
 	"code-pipeline/services/clients/codehub"
-	"code-pipeline/utils"
 
 	"code-pipeline/services/clients/bench"
 	"code-pipeline/services/svcerr"
@@ -64,7 +63,6 @@ type UpdateManagedRepoInput struct {
 	Tags           *string   `json:"tags"`
 	RelatedMembers *[]string `json:"related_members"`
 	Description    *string   `json:"description"`
-	SyncToBench    *bool     `json:"sync_to_bench"`
 }
 
 // UpdateManagedRepoResult 单仓修订结果
@@ -399,10 +397,13 @@ func (s *RepoService) RestoreArchive(ctx context.Context, repoID uint, reason, c
 	}
 
 	var warnings []string
-	if repo.SyncToBench && s.benchClient != nil {
-		if _, syncErr := s.benchClient.SyncManagedRepoIDsToBench(ctx, []uint{repo.ID}, callerToken); syncErr != nil {
-			log.Printf("[RestoreArchive] Warning: failed pushing restored status of repo %d to CodeBench: %v", repo.ID, syncErr)
-			warnings = append(warnings, "CodeBench 同步告警: "+syncErr.Error())
+	if s.benchClient != nil {
+		benchIdx := loadBenchLinkageIndex(ctx, s.codeRepoRepo)
+		if br, _ := benchIdx.Match(*repo); IsBenchRepoManaged(br) {
+			if _, syncErr := s.benchClient.SyncManagedRepoIDsToBench(ctx, []uint{repo.ID}, callerToken); syncErr != nil {
+				log.Printf("[RestoreArchive] Warning: failed pushing restored status of repo %d to CodeBench: %v", repo.ID, syncErr)
+				warnings = append(warnings, "CodeBench 同步告警: "+syncErr.Error())
+			}
 		}
 	}
 	if s.cfg != nil && s.cfg.Governance.RemoteArchiveEnabled && s.codehubClient != nil {
@@ -516,16 +517,6 @@ func (s *RepoService) UpdateRepo(ctx context.Context, repoID uint, req UpdateMan
 		}
 	}
 
-	wasSyncToBench := repo.SyncToBench
-	targetSyncToBench := wasSyncToBench
-	if req.SyncToBench != nil {
-		if !wasSyncToBench && *req.SyncToBench {
-			return nil, svcerr.NewServiceError(http.StatusBadRequest, "不允许直接开启 CodeBench 纳管，请在「台账与架构」中申请绑定架构模块，审批通过后将自动纳管")
-		}
-		targetSyncToBench = *req.SyncToBench
-		updates["sync_to_bench"] = targetSyncToBench
-	}
-
 	if len(updates) == 0 {
 		return nil, svcerr.NewServiceError(http.StatusBadRequest, "No fields to update")
 	}
@@ -537,27 +528,16 @@ func (s *RepoService) UpdateRepo(ctx context.Context, repoID uint, req UpdateMan
 	var syncWarning string
 	var syncResults []bench.BenchSyncResult
 
-	if targetSyncToBench && s.benchClient != nil {
-		res, syncErr := s.benchClient.SyncManagedRepoIDsToBench(ctx, []uint{repo.ID}, callerToken)
-		syncResults = res
-		if syncErr != nil {
-			syncWarning = fmt.Sprintf("本地已保存，但同步至 CodeBench 失败: %v", syncErr)
-		} else if len(res) > 0 && res[0].Action != "created" && res[0].Action != "updated" {
-			syncWarning = fmt.Sprintf("本地已保存，但同步至 CodeBench 异常 (%s): %s", res[0].Action, res[0].Error)
-		}
-	} else if wasSyncToBench && !targetSyncToBench {
-		pid := strconv.FormatUint(uint64(repo.ID), 10)
-		if s.benchClient != nil {
-			if _, deactErr := s.benchClient.DeactivateManagedRepoProjectIDsInBench(ctx, []string{pid}, "取消纳管", callerToken); deactErr != nil {
-				syncWarning = fmt.Sprintf("本地已关闭纳管，但通知 CodeBench 停用失败: %v", deactErr)
+	if s.benchClient != nil {
+		benchIdx := loadBenchLinkageIndex(ctx, s.codeRepoRepo)
+		if br, _ := benchIdx.Match(*repo); IsBenchRepoManaged(br) {
+			res, syncErr := s.benchClient.SyncManagedRepoIDsToBench(ctx, []uint{repo.ID}, callerToken)
+			syncResults = res
+			if syncErr != nil {
+				syncWarning = fmt.Sprintf("本地已保存，但同步至 CodeBench 失败: %v", syncErr)
+			} else if len(res) > 0 && res[0].Action != "created" && res[0].Action != "updated" {
+				syncWarning = fmt.Sprintf("本地已保存，但同步至 CodeBench 异常 (%s): %s", res[0].Action, res[0].Error)
 			}
-		}
-		if err := s.managedRepo.UpdateFields(ctx, repo.ID, map[string]interface{}{
-			"bench_sync_status": "",
-			"bench_sync_error":  "",
-			"bench_synced_at":   nil,
-		}); err != nil {
-			return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to clear sync status", err)
 		}
 	}
 
@@ -574,7 +554,7 @@ func (s *RepoService) UpdateRepo(ctx context.Context, repoID uint, req UpdateMan
 	}, nil
 }
 
-// BatchUpdateRepos 批量修订被管代码仓元数据（限 1..200），并仅推送其中 sync_to_bench=true 的仓库
+// BatchUpdateRepos 批量修订被管代码仓元数据（限 1..200），并仅推送其中在 CodeBench 在管的仓库
 func (s *RepoService) BatchUpdateRepos(ctx context.Context, req BatchUpdateManagedReposInput, callerToken string) (*BatchUpdateManagedReposResult, error) {
 	if len(req.RepoIDs) == 0 || len(req.RepoIDs) > 200 {
 		return nil, svcerr.NewServiceError(http.StatusBadRequest, "repo_ids 数量必须在 1 到 200 之间")
@@ -633,9 +613,16 @@ func (s *RepoService) BatchUpdateRepos(ctx context.Context, req BatchUpdateManag
 		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("Batch update failed: %v", err), err)
 	}
 
-	syncedIDs, err := s.managedRepo.ListSyncedIDsAmong(ctx, req.RepoIDs)
+	repos, err := s.managedRepo.ListByIDs(ctx, req.RepoIDs)
 	if err != nil {
-		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query onboarded repositories", err)
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query managed repositories", err)
+	}
+	benchIdx := loadBenchLinkageIndex(ctx, s.codeRepoRepo)
+	syncedIDs := make([]uint, 0, len(repos))
+	for _, r := range repos {
+		if br, _ := benchIdx.Match(r); IsBenchRepoManaged(br) {
+			syncedIDs = append(syncedIDs, r.ID)
+		}
 	}
 
 	var syncWarning string
@@ -657,24 +644,32 @@ func (s *RepoService) BatchUpdateRepos(ctx context.Context, req BatchUpdateManag
 	}, nil
 }
 
-// OffboardFromBench 批量取消纳管并通知 CodeBench 软停用
+// OffboardFromBench 批量取消纳管并通知 CodeBench 软停用（以 CodeBench repositories.is_active 为唯一事实源）
 func (s *RepoService) OffboardFromBench(ctx context.Context, repoIDs []uint, reason string, callerToken string) (*OffboardResult, error) {
 	if len(repoIDs) == 0 || len(repoIDs) > 200 {
 		return nil, svcerr.NewServiceError(http.StatusBadRequest, "repo_ids 数量必须在 1 到 200 之间")
 	}
 
-	if err := s.managedRepo.BatchUpdateFields(ctx, repoIDs, map[string]interface{}{
-		"sync_to_bench":     false,
-		"bench_sync_status": "",
-		"bench_sync_error":  "",
-		"bench_synced_at":   nil,
-	}); err != nil {
-		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("Failed to update sync_to_bench: %v", err), err)
+	repos, err := s.managedRepo.ListByIDs(ctx, repoIDs)
+	if err != nil {
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query managed repositories", err)
 	}
+	benchIdx := loadBenchLinkageIndex(ctx, s.codeRepoRepo)
 
 	projectIDs := make([]string, 0, len(repoIDs))
+	benchRepoIDs := make(map[string]uint)
+	repoMap := make(map[uint]models.ManagedRepository, len(repos))
+	for _, r := range repos {
+		repoMap[r.ID] = r
+	}
 	for _, id := range repoIDs {
-		projectIDs = append(projectIDs, strconv.FormatUint(uint64(id), 10))
+		pid := strconv.FormatUint(uint64(id), 10)
+		projectIDs = append(projectIDs, pid)
+		if r, ok := repoMap[id]; ok {
+			if br, _ := benchIdx.Match(r); br != nil && strings.TrimSpace(br.ProjectID) == "" {
+				benchRepoIDs[pid] = br.ID
+			}
+		}
 	}
 	trimmedReason := strings.TrimSpace(reason)
 	if trimmedReason == "" {
@@ -682,23 +677,29 @@ func (s *RepoService) OffboardFromBench(ctx context.Context, repoIDs []uint, rea
 	}
 
 	var deactRes []bench.BenchDeactivateResult
-	var syncWarning string
 	if s.benchClient != nil {
 		var deactErr error
-		deactRes, deactErr = s.benchClient.DeactivateManagedRepoProjectIDsInBench(ctx, projectIDs, trimmedReason, callerToken)
+		deactRes, deactErr = s.benchClient.DeactivateManagedReposInBench(ctx, projectIDs, benchRepoIDs, trimmedReason, callerToken)
 		if deactErr != nil {
-			syncWarning = fmt.Sprintf("本地已取消纳管，但通知 CodeBench 停用失败: %v", deactErr)
+			return nil, svcerr.WrapServiceError(http.StatusBadGateway, fmt.Sprintf("取消纳管失败，通知 CodeBench 停用出错: %v", deactErr), deactErr)
 		}
+	}
+
+	if err := s.managedRepo.BatchUpdateFields(ctx, repoIDs, map[string]interface{}{
+		"bench_sync_status": "",
+		"bench_sync_error":  "",
+		"bench_synced_at":   nil,
+	}); err != nil {
+		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, fmt.Sprintf("Failed to clear bench sync status: %v", err), err)
 	}
 
 	return &OffboardResult{
 		OffboardedCount:   len(repoIDs),
 		DeactivateResults: deactRes,
-		SyncWarning:       syncWarning,
 	}, nil
 }
 
-// RetrySyncToBench 幂等重试同步单个已纳管代码仓（失败返回 502）
+// RetrySyncToBench 幂等重试同步单个在管或上次同步失败的代码仓（失败返回 502）
 func (s *RepoService) RetrySyncToBench(ctx context.Context, repoID uint, callerToken string) (*RetrySyncResult, error) {
 	repo, err := s.managedRepo.FindByID(ctx, repoID)
 	if err != nil {
@@ -707,8 +708,10 @@ func (s *RepoService) RetrySyncToBench(ctx context.Context, repoID uint, callerT
 		}
 		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query managed repository", err)
 	}
-	if !repo.SyncToBench {
-		return nil, svcerr.NewServiceError(http.StatusBadRequest, "该仓库尚未开启同步纳管至 CodeBench")
+	benchIdx := loadBenchLinkageIndex(ctx, s.codeRepoRepo)
+	matchedBench, _ := benchIdx.Match(*repo)
+	if !IsBenchRepoManaged(matchedBench) && repo.BenchSyncStatus != "failed" {
+		return nil, svcerr.NewServiceError(http.StatusBadRequest, "该仓库尚未在 CodeBench 纳管或台账已停用，请先通过架构绑定或豁免审批完成纳管")
 	}
 
 	var res []bench.BenchSyncResult
@@ -749,27 +752,7 @@ func (s *RepoService) GetLinkageSummary(ctx context.Context, filter repositories
 		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "Failed to query managed repositories", err)
 	}
 
-	byProjectID := make(map[string]models.Repository)
-	byNormPath := make(map[string]models.Repository)
-	if s.codeRepoRepo != nil && s.codeRepoRepo.HasRepoTable(ctx) && len(managedRepos) > 0 {
-		if benchRepos, listErr := s.codeRepoRepo.ListForLinkage(ctx); listErr == nil {
-			for _, br := range benchRepos {
-				if pid := strings.TrimSpace(br.ProjectID); pid != "" {
-					byProjectID[pid] = br
-				}
-				if p := utils.ExtractRepoPath(br.URL); p != "" {
-					if _, exists := byNormPath[p]; !exists {
-						byNormPath[p] = br
-					}
-				}
-				if p := utils.ExtractRepoPath(br.HTTPURL); p != "" {
-					if _, exists := byNormPath[p]; !exists {
-						byNormPath[p] = br
-					}
-				}
-			}
-		}
-	}
+	benchIdx := loadBenchLinkageIndex(ctx, s.codeRepoRepo)
 
 	archByRepoID := make(map[uint][]ManagedRepoArchModuleVO)
 	if s.userRepo != nil && s.userRepo.HasSubsystemTable(ctx) && len(managedRepos) > 0 {
@@ -841,33 +824,12 @@ func (s *RepoService) GetLinkageSummary(ctx context.Context, filter repositories
 
 	for _, m := range managedRepos {
 		stats.Total++
-		if m.SyncToBench {
-			stats.SyncedToBench++
-		}
 		if m.BenchSyncStatus == "failed" {
 			stats.SyncFailed++
 		}
 
 		pid := strconv.FormatUint(uint64(m.ID), 10)
-		var matched *models.Repository
-		matchType := "none"
-
-		if br, ok := byProjectID[pid]; ok {
-			brCopy := br
-			matched = &brCopy
-			matchType = "project_id"
-		} else {
-			for _, candidateURL := range []string{m.SSHURL, m.HTTPURL} {
-				if norm := utils.ExtractRepoPath(candidateURL); norm != "" {
-					if br, ok := byNormPath[norm]; ok {
-						brCopy := br
-						matched = &brCopy
-						matchType = "url_path"
-						break
-					}
-				}
-			}
-		}
+		matched, matchType := benchIdx.Match(m)
 
 		item := ManagedRepoLinkageItemVO{
 			MatchType:   matchType,
@@ -879,7 +841,7 @@ func (s *RepoService) GetLinkageSummary(ctx context.Context, filter repositories
 		}
 
 		if matched != nil {
-			stats.LinkedBench++
+			isManaged := IsBenchRepoManaged(matched)
 			item.BenchRepo = &ManagedRepoBenchBriefVO{
 				ID:               matched.ID,
 				Name:             matched.Name,
@@ -893,11 +855,17 @@ func (s *RepoService) GetLinkageSummary(ctx context.Context, filter repositories
 				SourceType:       matched.SourceType,
 				ManagedGroupPath: matched.ManagedGroupPath,
 			}
-			item.MetadataDrift = !uintPtrEqual(m.SubsystemID, matched.SubsystemID) ||
-				!uintPtrEqual(m.DepartmentID, matched.DepartmentID) ||
-				(m.OwnerID > 0 && matched.OwnerID != m.OwnerID) ||
-				(m.IsArchived != matched.IsArchived) ||
-				(m.Name != matched.Name)
+			if isManaged {
+				stats.LinkedBench++
+				stats.SyncedToBench++
+				item.MetadataDrift = !uintPtrEqual(m.SubsystemID, matched.SubsystemID) ||
+					!uintPtrEqual(m.DepartmentID, matched.DepartmentID) ||
+					(m.OwnerID > 0 && matched.OwnerID != m.OwnerID) ||
+					(m.IsArchived != matched.IsArchived) ||
+					(m.Name != matched.Name)
+			} else {
+				stats.UnlinkedBench++
+			}
 
 			if mods := archByRepoID[matched.ID]; len(mods) > 0 {
 				item.ArchModules = mods

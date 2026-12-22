@@ -325,11 +325,13 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
                 {activeRepo.bench_sync_status === 'failed' ? (
                   <span className="code-mrepo-pill code-mrepo-pill--danger">同步失败</span>
                 ) : benchRepo ? (
-                  <span className="code-mrepo-pill code-mrepo-pill--success">
-                    {benchRepo.is_active ? '已纳管' : '台账已停用'}
-                  </span>
-                ) : activeRepo.sync_to_bench ? (
-                  <span className="code-mrepo-pill code-mrepo-pill--warning">待同步</span>
+                  benchRepo.is_active ? (
+                    <span className="code-mrepo-pill code-mrepo-pill--success">已纳管</span>
+                  ) : benchRepo.is_archived ? (
+                    <span className="code-mrepo-pill code-mrepo-pill--muted">台账已归档</span>
+                  ) : (
+                    <span className="code-mrepo-pill code-mrepo-pill--muted">台账已停用</span>
+                  )
                 ) : (
                   <span className="code-mrepo-pill code-mrepo-pill--muted">未纳管</span>
                 )}
@@ -504,7 +506,7 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
 
           {effectiveTab === 'settings' && isAdmin && (
             <DrawerSettingsTab
-              activeRepo={activeRepo}
+              linkage={linkage}
               editProductID={editProductID}
               editForm={editForm}
               editMemberQuery={editMemberQuery}

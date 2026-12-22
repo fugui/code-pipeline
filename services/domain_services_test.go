@@ -87,6 +87,10 @@ func (f *failingBenchClient) DeactivateManagedRepoProjectIDsInBench(_ context.Co
 	return nil, nil
 }
 
+func (f *failingBenchClient) DeactivateManagedReposInBench(_ context.Context, _ []string, _ map[string]uint, _ string, _ string) ([]bench.BenchDeactivateResult, error) {
+	return nil, nil
+}
+
 func (f *failingBenchClient) SyncUserDepartmentsInBench(_ context.Context, userIDs []uint, _ int) (*bench.BenchUserDeptSyncResponse, error) {
 	f.calls++
 	return nil, errors.New("bench downstream timeout")
@@ -502,6 +506,9 @@ func (s *approvalInitBenchSuccess) SyncManagedRepoWithArchToBench(_ context.Cont
 	return &bench.BenchSyncResult{Action: "created", BenchRepoID: 888, BoundArchElementIDs: []uint{1}}, nil
 }
 func (s *approvalInitBenchSuccess) DeactivateManagedRepoProjectIDsInBench(_ context.Context, _ []string, _, _ string) ([]bench.BenchDeactivateResult, error) {
+	return nil, nil
+}
+func (s *approvalInitBenchSuccess) DeactivateManagedReposInBench(_ context.Context, _ []string, _ map[string]uint, _, _ string) ([]bench.BenchDeactivateResult, error) {
 	return nil, nil
 }
 func (s *approvalInitBenchSuccess) SyncUserDepartmentsInBench(_ context.Context, _ []uint, _ int) (*bench.BenchUserDeptSyncResponse, error) {

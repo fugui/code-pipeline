@@ -47,7 +47,7 @@ func (h *Handler) UpdateManagedRepo(c *gin.Context) {
 	})
 }
 
-// BatchUpdateManagedRepos 批量修订被管代码仓元数据，并仅推送其中 sync_to_bench=true 的仓库
+// BatchUpdateManagedRepos 批量修订被管代码仓元数据，并仅推送其中在 CodeBench 在管的仓库
 func (h *Handler) BatchUpdateManagedRepos(c *gin.Context) {
 	var req reposvc.BatchUpdateManagedReposInput
 	if err := c.ShouldBindJSON(&req); err != nil {

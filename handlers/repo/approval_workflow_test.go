@@ -552,7 +552,6 @@ func TestRepoApproval_ProtectedBranch_And_Reject(t *testing.T) {
 		OwnerID:        env.applicant.ID,
 		SubsystemID:    &env.sub1.ID,
 		DefaultBranch:  "master",
-		SyncToBench:    true,
 		IsActive:       true,
 	}
 	env.db.Create(&repo)
@@ -612,7 +611,6 @@ func TestRepoApproval_ArchBind_AutoOnboard_Monorepo_And_Retry(t *testing.T) {
 		ManagedGroupID: env.group1.ID,
 		Name:           "legacy-unlinked-repo",
 		SSHURL:         "git@example.com:org/infra/legacy-unlinked-repo.git",
-		SyncToBench:    false,
 		IsActive:       true,
 	}
 	archivedRepo := models.ManagedRepository{
@@ -620,7 +618,6 @@ func TestRepoApproval_ArchBind_AutoOnboard_Monorepo_And_Retry(t *testing.T) {
 		ManagedGroupID: env.group1.ID,
 		Name:           "legacy-archived-repo",
 		SSHURL:         "git@example.com:org/infra/legacy-archived-repo.git",
-		SyncToBench:    false,
 		IsArchived:     true,
 		IsActive:       false,
 	}
@@ -631,7 +628,6 @@ func TestRepoApproval_ArchBind_AutoOnboard_Monorepo_And_Retry(t *testing.T) {
 		SSHURL:         "git@example.com:o/occ.git",
 		OwnerID:        env.applicant.ID,
 		SubsystemID:    &env.sub1.ID,
-		SyncToBench:    true,
 		IsActive:       true,
 	}
 	env.db.Create(&unlinkedRepo)
@@ -705,8 +701,8 @@ func TestRepoApproval_ArchBind_AutoOnboard_Monorepo_And_Retry(t *testing.T) {
 	}
 	var updatedRepo models.ManagedRepository
 	env.db.First(&updatedRepo, 8901)
-	if !updatedRepo.SyncToBench || updatedRepo.SubsystemID == nil || *updatedRepo.SubsystemID != env.sub1.ID || updatedRepo.OwnerID != env.applicant.ID || updatedRepo.DepartmentID == nil || *updatedRepo.DepartmentID != env.dept.ID {
-		t.Fatalf("expected auto-onboard and metadata backfill on managed_repository, got %+v", updatedRepo)
+	if updatedRepo.SubsystemID == nil || *updatedRepo.SubsystemID != env.sub1.ID || updatedRepo.OwnerID != env.applicant.ID || updatedRepo.DepartmentID == nil || *updatedRepo.DepartmentID != env.dept.ID {
+		t.Fatalf("expected metadata backfill on managed_repository, got %+v", updatedRepo)
 	}
 
 	atomic.StoreInt32(env.benchFail, 0)
