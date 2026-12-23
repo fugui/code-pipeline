@@ -71,6 +71,7 @@
 | 方法 | 路径 | 权限 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/managed-repos/arch-tree` | 登录全员 | 返回 `architecture_elements` 全量节点，附带 `full_path`、`product_id`、`subsystem_id`、`repo_name`（已绑仓名称）、`pending_approval_id`（在途审批占用标识） |
+| `GET` | `/api/managed-repos/check-name` | 登录全员 | 查询 `?group_id=&name=` 是否已存在同名代码仓（大小写不敏感）及同组在途建仓单；返回 `{exists_in_group, existing_repo?, other_group_matches?, pending_approval_id?}` |
 
 ### 2.2 审批能力与单据操作
 

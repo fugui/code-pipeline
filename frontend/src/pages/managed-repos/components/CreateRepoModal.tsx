@@ -1,4 +1,4 @@
-import React, { useRef } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   DepartmentTreeSelect,
   Drawer,
@@ -8,11 +8,20 @@ import {
 } from '@code/common'
 import {
   AlertCircle,
+  AlertTriangle,
+  ArrowRight,
+  Info,
   Lock,
   Plus,
   Search,
   X,
 } from 'lucide-react'
+import {
+  checkManagedRepoName,
+  type RepoNameCheckResult,
+  type RepoNameMatchItem,
+} from '../../../api/managedRepos'
+import { evaluateRepoNameConflict } from '../../../utils/approvalHelpers'
 import type {
   ApprovalArchBindingItem,
   ArchTreeNodeOption,
@@ -30,6 +39,8 @@ import { ArchBindingPanel } from './ArchBindingPanel'
 
 export interface CreateRepoModalProps {
   open: boolean
+  apiBase: string
+  token: string
   groups: ManagedGroup[]
   systemUsers: SystemUserOption[]
   systemDepartments: Department[]
@@ -72,10 +83,14 @@ export interface CreateRepoModalProps {
   onExemptSyncToBenchChange: (val: boolean) => void
   onArchBindingsChange: React.Dispatch<React.SetStateAction<ApprovalArchBindingItem[]>>
   onRefreshArchTree: () => void
+  onOpenExistingRepoForBind: (repo: RepoNameMatchItem) => void
+  onNavigateApprovals: () => void
 }
 
 export const CreateRepoModal: React.FC<CreateRepoModalProps> = ({
   open,
+  apiBase,
+  token,
   groups,
   systemUsers,
   systemDepartments,
@@ -118,8 +133,56 @@ export const CreateRepoModal: React.FC<CreateRepoModalProps> = ({
   onExemptSyncToBenchChange,
   onArchBindingsChange,
   onRefreshArchTree,
+  onOpenExistingRepoForBind,
+  onNavigateApprovals,
 }) => {
   const currentTagsList = parseTagList(newRepoTags)
+  const [nameCheckResult, setNameCheckResult] = useState<RepoNameCheckResult | null>(null)
+  const nameCheckSeqRef = useRef(0)
+
+  useEffect(() => {
+    const trimmedName = newRepoName.trim()
+    if (!open || !trimmedName) {
+      nameCheckSeqRef.current += 1
+      setNameCheckResult(null)
+      return
+    }
+
+    const seq = ++nameCheckSeqRef.current
+    const timer = window.setTimeout(() => {
+      checkManagedRepoName(
+        { group_id: newRepoGroup > 0 ? newRepoGroup : undefined, name: trimmedName },
+        { apiBase, token },
+      )
+        .then(res => {
+          if (nameCheckSeqRef.current === seq) {
+            setNameCheckResult(res)
+          }
+        })
+        .catch(() => {
+          if (nameCheckSeqRef.current === seq) {
+            setNameCheckResult(null)
+          }
+        })
+    }, 300)
+
+    return () => {
+      window.clearTimeout(timer)
+    }
+  }, [open, newRepoName, newRepoGroup, apiBase, token])
+
+  const nameConflict = useMemo(
+    () => evaluateRepoNameConflict(nameCheckResult),
+    [nameCheckResult],
+  )
+
+  const handleFormSubmit = (e: React.FormEvent) => {
+    if (nameConflict.blocksSubmit) {
+      e.preventDefault()
+      return
+    }
+    onSubmit(e)
+  }
 
   const toggleExemptTag = (tag: string) => {
     onRepoTagsChange(toggleTagInString(newRepoTags, tag))
@@ -154,7 +217,7 @@ export const CreateRepoModal: React.FC<CreateRepoModalProps> = ({
       className="code-mrepo-create-drawer"
     >
       {open && (
-        <form onSubmit={onSubmit} className="code-mrepo-create-form">
+        <form onSubmit={handleFormSubmit} className="code-mrepo-create-form">
           <div className="code-mrepo-create-banner-wrap">
             <div className="code-mrepo-create-banner">
               <div className="code-mrepo-create-banner-inner">
@@ -209,6 +272,80 @@ export const CreateRepoModal: React.FC<CreateRepoModalProps> = ({
                 />
               </div>
             </div>
+
+            {nameConflict.kind !== 'none' && (
+              <div
+                className={`code-mrepo-name-conflict ${
+                  nameConflict.kind === 'exists_in_group'
+                    ? 'code-mrepo-name-conflict--danger'
+                    : nameConflict.kind === 'pending_in_group'
+                      ? 'code-mrepo-name-conflict--warning'
+                      : 'code-mrepo-name-conflict--info'
+                }`}
+              >
+                <div className="code-mrepo-name-conflict__header">
+                  {nameConflict.kind === 'exists_in_other_group' ? (
+                    <Info size={16} className="code-mrepo-name-conflict__icon" />
+                  ) : (
+                    <AlertTriangle size={16} className="code-mrepo-name-conflict__icon" />
+                  )}
+                  <div className="code-mrepo-name-conflict__body">
+                    <div className="code-mrepo-name-conflict__title">{nameConflict.title}</div>
+                    <div className="code-mrepo-name-conflict__desc">{nameConflict.description}</div>
+
+                    {nameConflict.kind === 'exists_in_group' && nameConflict.existingRepo && (
+                      <div className="code-mrepo-name-conflict__actions">
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-small"
+                          onClick={() => onOpenExistingRepoForBind(nameConflict.existingRepo!)}
+                        >
+                          {nameConflict.existingRepo.is_archived ? '前往该仓查看' : '前往该仓绑定 / 纳管'}
+                          <ArrowRight size={13} />
+                        </button>
+                      </div>
+                    )}
+
+                    {nameConflict.kind === 'pending_in_group' && (
+                      <div className="code-mrepo-name-conflict__actions">
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-small"
+                          onClick={onNavigateApprovals}
+                        >
+                          前往审批管理中心
+                          <ArrowRight size={13} />
+                        </button>
+                      </div>
+                    )}
+
+                    {nameConflict.kind === 'exists_in_other_group' &&
+                      nameConflict.otherGroupMatches &&
+                      nameConflict.otherGroupMatches.length > 0 && (
+                        <div className="code-mrepo-name-conflict__matches">
+                          {nameConflict.otherGroupMatches.slice(0, 3).map(match => (
+                            <div key={match.id} className="code-mrepo-name-conflict__match-row">
+                              <span className="code-mrepo-name-conflict__match-path">
+                                {match.group_full_path ? `${match.group_full_path} / ` : ''}
+                                {match.name} (#{match.id})
+                                {match.is_archived ? ' · 已归档' : ''}
+                              </span>
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-small"
+                                onClick={() => onOpenExistingRepoForBind(match)}
+                              >
+                                {match.is_archived ? '查看' : '前往绑定 / 纳管'}
+                                <ArrowRight size={12} />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                  </div>
+                </div>
+              </div>
+            )}
 
             <div className="code-mrepo-field-group">
               <label className="code-mrepo-label">主分支名称 (Default Main Branch)</label>
@@ -569,7 +706,12 @@ export const CreateRepoModal: React.FC<CreateRepoModalProps> = ({
             <button type="button" onClick={onClose} className="btn btn-secondary" disabled={isSubmitting}>
               取消
             </button>
-            <button type="submit" className="btn btn-primary" disabled={isSubmitting}>
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={isSubmitting || nameConflict.blocksSubmit}
+              title={nameConflict.blocksSubmit ? nameConflict.title : undefined}
+            >
               <Plus size={15} /> {isSubmitting ? '正在提交...' : '提交创建申请'}
             </button>
           </div>

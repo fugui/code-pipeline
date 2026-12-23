@@ -3,7 +3,89 @@ import type {
   ArchTreeNodeOption,
   ManagedRepoApproval,
 } from '../types.ts';
+import type { RepoNameCheckResult, RepoNameMatchItem } from '../api/managedRepos.ts';
 import { STANDARD_EXEMPT_TAGS, hasExemptTag } from './governanceHelpers.ts';
+
+export type RepoNameConflictKind =
+  | 'none'
+  | 'exists_in_group'
+  | 'pending_in_group'
+  | 'exists_in_other_group';
+
+export interface RepoNameConflictEvaluation {
+  kind: RepoNameConflictKind;
+  blocksSubmit: boolean;
+  title: string;
+  description: string;
+  existingRepo?: RepoNameMatchItem;
+  pendingApprovalId?: number;
+  otherGroupMatches?: RepoNameMatchItem[];
+}
+
+export function evaluateRepoNameConflict(
+  result: RepoNameCheckResult | null | undefined,
+): RepoNameConflictEvaluation {
+  if (!result) {
+    return {
+      kind: 'none',
+      blocksSubmit: false,
+      title: '',
+      description: '',
+    };
+  }
+
+  if (result.exists_in_group && result.existing_repo) {
+    const repo = result.existing_repo;
+    const groupLabel = repo.group_full_path ? `「${repo.group_full_path}」` : '当前代码组';
+    if (repo.is_archived) {
+      return {
+        kind: 'exists_in_group',
+        blocksSubmit: true,
+        title: `${groupLabel}下已存在同名已归档代码仓「${repo.name}」（#${repo.id}）`,
+        description: '该代码仓已存在且处于归档状态，请勿重复新建；如需复用请前往代码仓台账查看或恢复该归档仓。',
+        existingRepo: repo,
+        otherGroupMatches: result.other_group_matches,
+      };
+    }
+    return {
+      kind: 'exists_in_group',
+      blocksSubmit: true,
+      title: `${groupLabel}下已存在同名代码仓「${repo.name}」（#${repo.id}）`,
+      description: '该代码仓已存在，请前往该仓发起架构绑定 / 纳管，而不是重新创建。',
+      existingRepo: repo,
+      otherGroupMatches: result.other_group_matches,
+    };
+  }
+
+  if (result.pending_approval_id && result.pending_approval_id > 0) {
+    return {
+      kind: 'pending_in_group',
+      blocksSubmit: true,
+      title: `当前代码组下已存在同名在途建仓申请（#${result.pending_approval_id}）`,
+      description: '请勿重复提交建仓申请，可前往审批管理中心查看处理进度或撤回原申请单。',
+      pendingApprovalId: result.pending_approval_id,
+      otherGroupMatches: result.other_group_matches,
+    };
+  }
+
+  if (Array.isArray(result.other_group_matches) && result.other_group_matches.length > 0) {
+    const matches = result.other_group_matches;
+    return {
+      kind: 'exists_in_other_group',
+      blocksSubmit: false,
+      title: `其他代码组下已存在 ${matches.length} 个同名代码仓`,
+      description: '如目标仓实为已有仓库，请直接前往对应代码仓发起架构绑定 / 纳管，无需重复新建。',
+      otherGroupMatches: matches,
+    };
+  }
+
+  return {
+    kind: 'none',
+    blocksSubmit: false,
+    title: '',
+    description: '',
+  };
+}
 
 export interface RepoCreateArchFormInput {
   managed_group_id: number;

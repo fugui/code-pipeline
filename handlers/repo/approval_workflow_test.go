@@ -853,3 +853,28 @@ func TestRepoApproval_SelfReview_AllowedWhenAuthorized(t *testing.T) {
 		t.Fatalf("expected 403 when unlisted pipeline_admin tries self-approve, got %d: %s", wAdminDeny.Code, wAdminDeny.Body.String())
 	}
 }
+
+func TestRepoApproval_CheckName_And_DuplicateConflictGuidance(t *testing.T) {
+	env := setupApprovalWorkflowEnv(t)
+	appTok := env.tokenFor(t, env.applicant, nil)
+
+	// 1. 查重命中同组已存在代码仓 occupied-repo
+	wCheck := testutil.PerformJSONRequest(env.r, http.MethodGet, "/api/managed-repos/check-name?group_id="+strconv.Itoa(int(env.group1.ID))+"&name=OCCUPIED-REPO", appTok, nil)
+	if wCheck.Code != http.StatusOK {
+		t.Fatalf("GET check-name failed: %d %s", wCheck.Code, wCheck.Body.String())
+	}
+	if !strings.Contains(wCheck.Body.String(), `"exists_in_group":true`) || !strings.Contains(wCheck.Body.String(), `"name":"occupied-repo"`) {
+		t.Fatalf("expected exists_in_group=true for occupied-repo, got %s", wCheck.Body.String())
+	}
+
+	// 2. 提交同名建仓申请返回 409 并提示前往绑定/纳管及返回 existing_repo_id
+	wDup := testutil.PerformJSONRequest(env.r, http.MethodPost, "/api/managed-approvals", appTok,
+		[]byte(`{"type":"repo_create","managed_group_id":`+strconv.Itoa(int(env.group1.ID))+`,"repo_name":"occupied-repo","department_id":`+strconv.Itoa(int(env.dept.ID))+`,"arch_bind_mode":"existing","arch_bindings":[{"element_id":`+strconv.Itoa(int(env.modFree1.ID))+`}]}`))
+	if wDup.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for duplicate repo_create, got %d: %s", wDup.Code, wDup.Body.String())
+	}
+	bodyStr := wDup.Body.String()
+	if !strings.Contains(bodyStr, "绑定") || !strings.Contains(bodyStr, `"existing_repo_id"`) {
+		t.Fatalf("expected bind guidance and existing_repo_id in 409 body, got %s", bodyStr)
+	}
+}

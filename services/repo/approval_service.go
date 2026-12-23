@@ -400,6 +400,92 @@ func (s *ApprovalService) ListApprovals(ctx context.Context, currentUserID uint,
 	return out, nil
 }
 
+// RepoNameMatchItem 描述同名已存在代码仓的简要信息
+type RepoNameMatchItem struct {
+	ID            uint   `json:"id"`
+	Name          string `json:"name"`
+	GroupID       uint   `json:"group_id"`
+	GroupFullPath string `json:"group_full_path"`
+	IsArchived    bool   `json:"is_archived"`
+	IsHidden      bool   `json:"is_hidden"`
+	HTTPURL       string `json:"http_url,omitempty"`
+	SSHURL        string `json:"ssh_url,omitempty"`
+}
+
+// RepoNameCheckResult 描述申请新建代码仓前的同名检测结果
+type RepoNameCheckResult struct {
+	ExistsInGroup     bool                `json:"exists_in_group"`
+	ExistingRepo      *RepoNameMatchItem  `json:"existing_repo,omitempty"`
+	OtherGroupMatches []RepoNameMatchItem `json:"other_group_matches,omitempty"`
+	PendingApprovalID *uint               `json:"pending_approval_id,omitempty"`
+}
+
+func existingRepoConflictError(groupFullPath string, existing *models.ManagedRepository) error {
+	var msg string
+	if existing.IsArchived {
+		msg = fmt.Sprintf("代码组 %s 下已存在同名已归档代码仓 %q（ID #%d），请勿重复新建；如需复用请先在代码仓台账中恢复该归档仓", groupFullPath, existing.Name, existing.ID)
+	} else {
+		msg = fmt.Sprintf("代码组 %s 下已存在同名代码仓 %q（ID #%d），无需新建，请前往代码仓台账对该仓发起架构绑定或纳管申请", groupFullPath, existing.Name, existing.ID)
+	}
+	return svcerr.NewServiceError(http.StatusConflict, msg).WithDetails(map[string]interface{}{
+		"existing_repo_id":   existing.ID,
+		"existing_repo_name": existing.Name,
+		"existing_group_id":  existing.ManagedGroupID,
+		"is_archived":        existing.IsArchived,
+	})
+}
+
+// CheckRepoNameAvailability 检测指定代码组及跨组是否存在同名被管代码仓，以及同组在途建仓单
+func (s *ApprovalService) CheckRepoNameAvailability(ctx context.Context, groupID uint, repoName string) (*RepoNameCheckResult, error) {
+	trimmed := strings.TrimSpace(repoName)
+	res := &RepoNameCheckResult{}
+	if trimmed == "" {
+		return res, nil
+	}
+
+	if s.managedRepo != nil {
+		matches, err := s.managedRepo.ListByName(ctx, trimmed, 10)
+		if err != nil {
+			return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "校验同名代码仓失败", err)
+		}
+		for _, m := range matches {
+			item := RepoNameMatchItem{
+				ID:            m.ID,
+				Name:          m.Name,
+				GroupID:       m.ManagedGroupID,
+				GroupFullPath: m.ManagedGroup.FullPath,
+				IsArchived:    m.IsArchived,
+				IsHidden:      m.IsHidden,
+				HTTPURL:       m.HTTPURL,
+				SSHURL:        m.SSHURL,
+			}
+			if groupID > 0 && m.ManagedGroupID == groupID {
+				copied := item
+				res.ExistsInGroup = true
+				res.ExistingRepo = &copied
+			} else {
+				res.OtherGroupMatches = append(res.OtherGroupMatches, item)
+			}
+		}
+	}
+
+	if groupID > 0 && s.approvalRepo != nil {
+		activeApps, err := s.approvalRepo.ListActiveByTypes(ctx, []string{"repo_create"})
+		if err != nil {
+			return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "校验在途建仓审批单失败", err)
+		}
+		for _, act := range activeApps {
+			if act.ManagedGroupID == groupID && strings.EqualFold(strings.TrimSpace(act.RepoName), trimmed) {
+				aid := act.ID
+				res.PendingApprovalID = &aid
+				break
+			}
+		}
+	}
+
+	return res, nil
+}
+
 // CreateApproval 提交审批单（强制 sync_to_bench=true 且强制绑定架构元素）
 func (s *ApprovalService) CreateApproval(ctx context.Context, applicantID uint, req CreateApprovalInput) (*models.ManagedRepoApproval, error) {
 	if applicantID == 0 {
@@ -755,12 +841,12 @@ func (s *ApprovalService) CreateApproval(ctx context.Context, applicantID uint, 
 		return nil, svcerr.NewServiceError(http.StatusBadRequest, fmt.Sprintf("默认主分支名称 '%s' 不合法", defaultBranch))
 	}
 
-	existsRepo, err := s.managedRepo.ExistsByGroupAndName(ctx, req.ManagedGroupID, repoName)
-	if err != nil {
+	existingRepo, err := s.managedRepo.FindByGroupAndName(ctx, req.ManagedGroupID, repoName)
+	if err != nil && !errors.Is(err, repositories.ErrNotFound) {
 		return nil, svcerr.WrapServiceError(http.StatusInternalServerError, "校验仓库重名失败", err)
 	}
-	if existsRepo {
-		return nil, svcerr.NewServiceError(http.StatusConflict, fmt.Sprintf("代码组 %s 下已存在同名代码仓 %q", group.FullPath, repoName))
+	if err == nil && existingRepo != nil {
+		return nil, existingRepoConflictError(group.FullPath, existingRepo)
 	}
 
 	activeApps, err := s.approvalRepo.ListActiveByTypes(ctx, archBindOccupyingTypes)
@@ -1188,14 +1274,14 @@ func (s *ApprovalService) Approve(ctx context.Context, id uint, approverID uint,
 			return nil, nil, svcerr.NewServiceError(http.StatusBadRequest, "Target managed group not found or hidden")
 		}
 
-		existsRepo, dupErr := s.managedRepo.ExistsByGroupAndName(ctx, approval.ManagedGroupID, approval.RepoName)
-		if dupErr != nil {
+		existingRepo, dupErr := s.managedRepo.FindByGroupAndName(ctx, approval.ManagedGroupID, approval.RepoName)
+		if dupErr != nil && !errors.Is(dupErr, repositories.ErrNotFound) {
 			rollbackToPending()
 			return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "校验仓库重名失败", dupErr)
 		}
-		if existsRepo {
+		if dupErr == nil && existingRepo != nil {
 			rollbackToPending()
-			return nil, nil, svcerr.NewServiceError(http.StatusConflict, fmt.Sprintf("代码组 %s 下已存在同名代码仓 %q", group.FullPath, approval.RepoName))
+			return nil, nil, existingRepoConflictError(group.FullPath, existingRepo)
 		}
 
 		if approval.ArchBindMode != "" && approval.ArchBindMode != "exempt" {

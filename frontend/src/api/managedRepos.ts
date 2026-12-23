@@ -102,6 +102,35 @@ export function listManagedRepos(
   return request<ManagedRepository[]>(`/managed-repos${qs}`, { ...ctx });
 }
 
+export interface RepoNameMatchItem {
+  id: number;
+  name: string;
+  group_id: number;
+  group_full_path: string;
+  is_archived: boolean;
+  is_hidden: boolean;
+  http_url?: string;
+  ssh_url?: string;
+}
+
+export interface RepoNameCheckResult {
+  exists_in_group: boolean;
+  existing_repo?: RepoNameMatchItem;
+  other_group_matches?: RepoNameMatchItem[];
+  pending_approval_id?: number;
+}
+
+export function checkManagedRepoName(
+  params: { group_id?: number; name: string },
+  ctx?: ApiContext,
+): Promise<RepoNameCheckResult> {
+  const qs = buildQueryString({
+    group_id: params.group_id,
+    name: params.name,
+  });
+  return request<RepoNameCheckResult>(`/managed-repos/check-name${qs}`, { ...ctx });
+}
+
 export function getManagedRepoArchTree(ctx?: ApiContext): Promise<ArchTreeNodeOption[]> {
   return request<ArchTreeNodeOption[]>('/managed-repos/arch-tree', { ...ctx });
 }

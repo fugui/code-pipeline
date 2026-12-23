@@ -51,6 +51,8 @@ type ManagedRepoRepository interface {
 	FindByID(ctx context.Context, id uint) (*models.ManagedRepository, error)
 	FindByIDPreloaded(ctx context.Context, id uint) (*models.ManagedRepository, error)
 	ExistsByGroupAndName(ctx context.Context, groupID uint, name string) (bool, error)
+	FindByGroupAndName(ctx context.Context, groupID uint, name string) (*models.ManagedRepository, error)
+	ListByName(ctx context.Context, name string, limit int) ([]models.ManagedRepository, error)
 	List(ctx context.Context, filter ManagedRepoListFilter) ([]models.ManagedRepository, error)
 	ListByIDs(ctx context.Context, ids []uint) ([]models.ManagedRepository, error)
 	ListForLinkage(ctx context.Context, filter ManagedRepoLinkageFilter) ([]models.ManagedRepository, error)
@@ -101,6 +103,33 @@ func (r *GormManagedRepoRepository) ExistsByGroupAndName(ctx context.Context, gr
 		return false, err
 	}
 	return count > 0, nil
+}
+
+func (r *GormManagedRepoRepository) FindByGroupAndName(ctx context.Context, groupID uint, name string) (*models.ManagedRepository, error) {
+	var repo models.ManagedRepository
+	if err := r.db.WithContext(ctx).
+		Preload("ManagedGroup").
+		Where("managed_group_id = ? AND LOWER(name) = LOWER(?)", groupID, name).
+		First(&repo).Error; err != nil {
+		return nil, mapNotFound(err)
+	}
+	return &repo, nil
+}
+
+func (r *GormManagedRepoRepository) ListByName(ctx context.Context, name string, limit int) ([]models.ManagedRepository, error) {
+	if limit <= 0 {
+		limit = 10
+	}
+	var repos []models.ManagedRepository
+	if err := r.db.WithContext(ctx).
+		Preload("ManagedGroup").
+		Where("LOWER(name) = LOWER(?)", name).
+		Order("is_archived ASC, id ASC").
+		Limit(limit).
+		Find(&repos).Error; err != nil {
+		return nil, err
+	}
+	return repos, nil
 }
 
 func (r *GormManagedRepoRepository) FindByIDPreloaded(ctx context.Context, id uint) (*models.ManagedRepository, error) {

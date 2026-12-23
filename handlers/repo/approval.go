@@ -25,6 +25,22 @@ func (h *Handler) GetManagedRepoArchTree(c *gin.Context) {
 	c.JSON(http.StatusOK, nodes)
 }
 
+// CheckManagedRepoName 检测拟申请新建的代码仓名称是否已存在于同组或其他代码组
+func (h *Handler) CheckManagedRepoName(c *gin.Context) {
+	var groupID uint
+	if raw := c.Query("group_id"); raw != "" {
+		if parsed, err := strconv.ParseUint(raw, 10, 64); err == nil {
+			groupID = uint(parsed)
+		}
+	}
+	res, err := h.approvalSvc.CheckRepoNameAvailability(c.Request.Context(), groupID, c.Query("name"))
+	if err != nil {
+		httpx.RespondServiceError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, res)
+}
+
 // GetApprovalCapabilities 获取当前用户的审批权限、待我审批数量及个人审核规则
 func (h *Handler) GetApprovalCapabilities(c *gin.Context) {
 	caps, err := h.reviewerSvc.GetCapabilities(c.Request.Context(), httpx.GetCurrentUserID(c))

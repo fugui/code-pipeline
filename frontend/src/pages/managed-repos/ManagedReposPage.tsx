@@ -6,6 +6,7 @@ import type { ManagedDrawerTab } from '../../utils/managedRepoLinkage'
 import { extractRepoCreateDraftFromApproval } from '../../utils/approvalHelpers'
 import { usePipelineNavigate } from '../../utils/routing'
 import type { ManagedRepoApproval } from '../../types'
+import type { RepoNameMatchItem } from '../../api/managedRepos'
 import type { ManagedRepository, ManagedReposProps } from './types'
 import { useManagedReposData } from './hooks/useManagedReposData'
 import { useManagedRepoActions } from './hooks/useManagedRepoActions'
@@ -119,6 +120,21 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
   const handleNavigateApprovals = useCallback(() => {
     navigateModule('/managed-repos/approvals')
   }, [navigateModule])
+
+  const handleOpenExistingRepoForBind = useCallback(
+    (match: RepoNameMatchItem) => {
+      actions.resetRepoForm()
+      const found = data.repos.find(r => r.id === match.id)
+      if (found) {
+        actions.handleOpenControlDrawer(found, 'links')
+        return
+      }
+      navigateModule(
+        `/managed-repos/hub?group_id=${match.group_id}&repo_id=${match.id}&tab=links`,
+      )
+    },
+    [actions, data.repos, navigateModule],
+  )
 
   const hasActiveFilters = Boolean(
     data.repoSearchQuery ||
@@ -469,6 +485,8 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
 
       <CreateRepoModal
         open={actions.showRepoModal}
+        apiBase={apiBase}
+        token={token}
         groups={data.groups}
         systemUsers={data.systemUsers}
         systemDepartments={data.systemDepartments}
@@ -511,6 +529,11 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         onExemptSyncToBenchChange={actions.setNewRepoExemptSyncToBench}
         onArchBindingsChange={actions.setNewRepoArchBindings}
         onRefreshArchTree={data.fetchArchTree}
+        onOpenExistingRepoForBind={handleOpenExistingRepoForBind}
+        onNavigateApprovals={() => {
+          actions.resetRepoForm()
+          handleNavigateApprovals()
+        }}
       />
 
       {/* R2 发起归档审批弹窗 */}

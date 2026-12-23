@@ -5,6 +5,7 @@ import {
   buildArchBindApprovalPayload,
   buildRepoCreateApprovalPayload,
   buildSelectableArchParentTree,
+  evaluateRepoNameConflict,
   extractRepoCreateDraftFromApproval,
   filterArchParentTreeByKeyword,
   findArchParentChildConflict,
@@ -505,5 +506,75 @@ describe('approvalHelpers', () => {
     );
     assert.equal(draft.sync_to_bench, false);
     assert.equal(draft.arch_bind_mode, 'exempt');
+  });
+
+  it('evaluates repo name conflict states for binding guidance and submit blocking', () => {
+    assert.deepEqual(evaluateRepoNameConflict(null), {
+      kind: 'none',
+      blocksSubmit: false,
+      title: '',
+      description: '',
+    });
+
+    const noneState = evaluateRepoNameConflict({ exists_in_group: false });
+    assert.equal(noneState.kind, 'none');
+    assert.equal(noneState.blocksSubmit, false);
+
+    const activeConflict = evaluateRepoNameConflict({
+      exists_in_group: true,
+      existing_repo: {
+        id: 101,
+        name: 'auth-service',
+        group_id: 10,
+        group_full_path: 'org/core',
+        is_archived: false,
+        is_hidden: false,
+      },
+    });
+    assert.equal(activeConflict.kind, 'exists_in_group');
+    assert.equal(activeConflict.blocksSubmit, true);
+    assert.match(activeConflict.description, /架构绑定/);
+    assert.match(activeConflict.description, /纳管/);
+    assert.equal(activeConflict.existingRepo?.id, 101);
+
+    const archivedConflict = evaluateRepoNameConflict({
+      exists_in_group: true,
+      existing_repo: {
+        id: 102,
+        name: 'legacy-repo',
+        group_id: 10,
+        group_full_path: 'org/core',
+        is_archived: true,
+        is_hidden: true,
+      },
+    });
+    assert.equal(archivedConflict.kind, 'exists_in_group');
+    assert.equal(archivedConflict.blocksSubmit, true);
+    assert.match(archivedConflict.description, /恢复/);
+
+    const pendingConflict = evaluateRepoNameConflict({
+      exists_in_group: false,
+      pending_approval_id: 88,
+    });
+    assert.equal(pendingConflict.kind, 'pending_in_group');
+    assert.equal(pendingConflict.blocksSubmit, true);
+    assert.equal(pendingConflict.pendingApprovalId, 88);
+
+    const otherGroupWarn = evaluateRepoNameConflict({
+      exists_in_group: false,
+      other_group_matches: [
+        {
+          id: 201,
+          name: 'shared-lib',
+          group_id: 20,
+          group_full_path: 'org/tools',
+          is_archived: false,
+          is_hidden: false,
+        },
+      ],
+    });
+    assert.equal(otherGroupWarn.kind, 'exists_in_other_group');
+    assert.equal(otherGroupWarn.blocksSubmit, false);
+    assert.equal(otherGroupWarn.otherGroupMatches?.length, 1);
   });
 });

@@ -1763,6 +1763,102 @@
   color: var(--color-text-secondary);
 }
 
+.code-mrepo-name-conflict {
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  border: 1px solid var(--color-border-primary);
+  background: var(--color-bg-muted);
+  color: var(--color-text-primary);
+}
+
+.code-mrepo-name-conflict--danger {
+  background: var(--color-danger-subtle);
+  border-color: var(--color-danger-border);
+}
+
+.code-mrepo-name-conflict--warning {
+  background: var(--color-warning-subtle);
+  border-color: var(--color-warning-border);
+}
+
+.code-mrepo-name-conflict--info {
+  background: var(--color-primary-subtle);
+  border-color: var(--color-primary-border);
+}
+
+.code-mrepo-name-conflict__header {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.code-mrepo-name-conflict__icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.code-mrepo-name-conflict--danger .code-mrepo-name-conflict__icon {
+  color: var(--color-danger);
+}
+
+.code-mrepo-name-conflict--warning .code-mrepo-name-conflict__icon {
+  color: var(--color-warning);
+}
+
+.code-mrepo-name-conflict--info .code-mrepo-name-conflict__icon {
+  color: var(--color-primary);
+}
+
+.code-mrepo-name-conflict__body {
+  flex: 1;
+  min-width: 0;
+}
+
+.code-mrepo-name-conflict__title {
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.code-mrepo-name-conflict__desc {
+  margin-top: 2px;
+  color: var(--color-text-secondary);
+}
+
+.code-mrepo-name-conflict__actions {
+  margin-top: 8px;
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.code-mrepo-name-conflict__matches {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.code-mrepo-name-conflict__match-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-primary);
+}
+
+.code-mrepo-name-conflict__match-path {
+  font-size: 12px;
+  color: var(--color-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .code-mrepo-create-scroll {
   flex: 1;
   overflow-y: auto;
