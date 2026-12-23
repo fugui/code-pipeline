@@ -367,7 +367,7 @@ func resolveProductIDFromSubsystem(subsystemID *uint, nodeMap map[uint]models.Su
 	return 0
 }
 
-// CanUserReviewApproval 判断用户是否具备指定审批单的审核权限（严格禁止自审，pipeline_admin 需在名单内，super_admin 可兜底）
+// CanUserReviewApproval 判断用户是否具备指定审批单的审核权限（允许在审核人名单且作用域匹配或 super_admin 的账号审批本人申请单，pipeline_admin 仍需在名单内，super_admin 可兜底）
 func CanUserReviewApproval(user *models.User, activeRules []models.ApprovalReviewer, app *models.ManagedRepoApproval, nodeMap map[uint]models.Subsystem) (bool, string) {
 	if user == nil || !user.IsActive {
 		return false, "当前账号无效或已被停用"
@@ -377,9 +377,6 @@ func CanUserReviewApproval(user *models.User, activeRules []models.ApprovalRevie
 	}
 	if app.Status != "pending" {
 		return false, fmt.Sprintf("审批单当前状态 (%s) 不可审核", app.Status)
-	}
-	if app.ApplicantID == user.ID {
-		return false, "不允许审核本人提交的申请单"
 	}
 	if user.IsSuperAdmin() {
 		return true, ""

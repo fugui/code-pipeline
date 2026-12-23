@@ -1211,9 +1211,7 @@ export const ManagedApprovals: React.FC<ManagedApprovalsProps> = ({ apiBase, tok
                 <div className="code-approvals-readonly-notice">
                   <ShieldCheck size={15} />
                   <span>
-                    {selectedApproval.can_withdraw
-                      ? '本人提交的申请单不允许自审，请等待具备对应作用域的审核人员处理。'
-                      : '当前账号不在该审批单的独立审核人员名单或审核作用域内，仅支持查看单据详情。'}
+                    当前账号不在该审批单的独立审核人员名单或审核作用域内，仅支持查看单据详情。
                   </span>
                 </div>
               )

@@ -14,7 +14,7 @@
 1. **审核权限与管理员角色彻底解耦**：
    - `super_admin` 与 `pipeline_admin` 拥有**审核人员名单配置权**（增/删/启停）。
    - **审批权仅按独立审核人名单判定**：`pipeline_admin` 若不在审核人名单内，不可核准或驳回任何申请单；仅 `super_admin` 保留应急兜底审核能力。
-   - **严格禁止自审**：任何账号（含 `super_admin`）均不可审批本人发起的申请单（`applicant_id == current_user_id` 一律返回 `403`）。
+   - **允许具备权限者自审**：具备对应审批权限的审核人及 `super_admin` 可审批本人发起的申请单；无审核权限或超出作用域的账号仍拦截返回 `403`。
    - 独立审核人名单同时接管 `repo_create`（新建代码仓）与 `protected_branch`（保护分支）两类审批单。
    - 支持**全局（`global`）**以及按**产品（`product`）/ 子系统（`subsystem`）/ 被管代码组（`managed_group`）**维度的作用域分流配置。
 2. **代码仓创建强制绑定架构元素**：
@@ -91,7 +91,7 @@ sequenceDiagram
     participant B as code-bench (单事务)
 
     R->>P: POST /api/managed-approvals/:id/approve
-    P->>P: 1. 校验审核人权限 (含作用域与禁止自审)
+    P->>P: 1. 校验审核人权限 (含作用域)
     P->>P: 2. 乐观锁 pending -> approving (并发冲突返 409)
     P->>P: 3. 复检组/重名/架构节点未抢占
     P->>G: 4. CreateRemoteRepo + Webhook + Settings
@@ -119,6 +119,5 @@ sequenceDiagram
    - 仅申请人本人可对 `pending` 单据执行 `withdraw`，乐观锁转为 `withdrawn` 后立即释放仓库名与架构节点占位。
 3. **审批权限判定优先级**：
    - `status != "pending"` -> 不可审。
-   - `applicant_id == current_user_id` -> 不可审（禁止自审）。
    - `user.IsSuperAdmin()` -> 允许（应急兜底）。
    - 匹配 `pipeline_approval_reviewers`（`is_active = true` 且 `approval_type IN ('all', approval.Type)` 且作用域覆盖该单据）-> 允许；否则拒绝（`403`）。

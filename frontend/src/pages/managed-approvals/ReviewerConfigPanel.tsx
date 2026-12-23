@@ -235,7 +235,7 @@ export const ReviewerConfigPanel: React.FC<ReviewerConfigPanelProps> = ({
         <div className="code-approvals-reviewer-intro">
           <ShieldCheck size={17} className="code-approvals-reviewer-intro-icon" />
           <span>
-            独立审核人名单与管理员角色（<code>pipeline_admin</code>）解耦；未列入名单的管理员不可审批申请单，且所有账号均禁止审批本人发起的单据。
+            独立审核人名单与管理员角色（<code>pipeline_admin</code>）解耦；未列入名单的管理员不可审批申请单，名单内审核人可在对应作用域内审批（含本人发起的单据）。
           </span>
         </div>
 
@@ -386,7 +386,7 @@ export const ReviewerConfigPanel: React.FC<ReviewerConfigPanelProps> = ({
                     meEndpoint={resolveApiUrl('/me', apiBase)}
                   />
                   <div className="code-field-hint">
-                    支持按姓名或工号输入过滤；所有账号均禁止审批本人发起的单据。
+                    支持按姓名或工号输入过滤；配置生效后可审批对应类型与作用域内的申请单。
                   </div>
                 </div>
               ) : (

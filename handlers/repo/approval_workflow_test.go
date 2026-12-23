@@ -410,7 +410,7 @@ func TestRepoApproval_ArchValidation_Withdraw_And_Permissions(t *testing.T) {
 	if wAdminDeny.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 when pipeline_admin is NOT in reviewer list, got %d", wAdminDeny.Code)
 	}
-	// (b) 申请人本人即使被配为审核人也禁止自审
+	// (b) 不在审核人名单的普通申请人不可审批自己的单据
 	wSelfDeny := testutil.PerformJSONRequest(env.r, http.MethodPost, "/api/managed-approvals/"+strconv.Itoa(int(app2.ID))+"/approve", appTok, []byte(`{"comment":"self"}`))
 	if wSelfDeny.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 on self-review, got %d", wSelfDeny.Code)
@@ -471,7 +471,7 @@ func TestRepoApproval_ArchValidation_Withdraw_And_Permissions(t *testing.T) {
 		t.Fatalf("expected RolePipelineAdmin in internal JWT, got %+v", claims.Roles)
 	}
 
-	// (f) super_admin 兜底审批他人单据 appSub2 成功，但不可自审本人单据
+	// (f) super_admin 兜底审批他人单据 appSub2 成功
 	wSuperApprove := testutil.PerformJSONRequest(env.r, http.MethodPost, "/api/managed-approvals/"+strconv.Itoa(int(appSub2.ID))+"/approve", superTok, []byte(`{"comment":"super fallback"}`))
 	if wSuperApprove.Code != http.StatusOK {
 		t.Fatalf("expected 200 on super_admin fallback approve, got %d: %s", wSuperApprove.Code, wSuperApprove.Body.String())
@@ -682,7 +682,7 @@ func TestRepoApproval_ArchBind_AutoOnboard_Monorepo_And_Retry(t *testing.T) {
 		t.Fatalf("expected 409 for repo_create occupying arch_bind node, got %d", wCrossOcc.Code)
 	}
 
-	// 6. 禁止自审
+	// 6. 非审核人（含普通申请人）不可审批
 	wSelf := testutil.PerformJSONRequest(env.r, http.MethodPost, "/api/managed-approvals/"+strconv.Itoa(int(bindApp.ID))+"/approve", appTok, nil)
 	if wSelf.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for self-approve on arch_bind, got %d", wSelf.Code)
@@ -737,5 +737,119 @@ func TestRepoApproval_ArchBind_AutoOnboard_Monorepo_And_Retry(t *testing.T) {
 	wWd := testutil.PerformJSONRequest(env.r, http.MethodPost, "/api/managed-approvals/"+strconv.Itoa(int(appendApp.ID))+"/withdraw", appTok, nil)
 	if wWd.Code != http.StatusOK {
 		t.Fatalf("expected 200 on withdraw arch_bind, got %d", wWd.Code)
+	}
+}
+
+func TestRepoApproval_SelfReview_AllowedWhenAuthorized(t *testing.T) {
+	env := setupApprovalWorkflowEnv(t)
+	adminTok := env.tokenFor(t, env.pipelineAdmin, []string{commonAuth.RolePipelineAdmin})
+	superTok := env.tokenFor(t, env.superAdmin, []string{commonAuth.RoleSuperAdmin})
+	subRevTok := env.tokenFor(t, env.subReviewer, nil)
+
+	// 配置 subReviewer 为 sub1 子系统的 repo_create 审核人
+	wRev := testutil.PerformJSONRequest(env.r, http.MethodPost, "/api/managed-approvals/reviewers", adminTok,
+		[]byte(`{"user_id":`+strconv.Itoa(int(env.subReviewer.ID))+`,"approval_type":"repo_create","scope_type":"subsystem","scope_id":`+strconv.Itoa(int(env.sub1.ID))+`}`))
+	if wRev.Code != http.StatusCreated {
+		t.Fatalf("create subReviewer rule failed: %d %s", wRev.Code, wRev.Body.String())
+	}
+
+	containsApproval := func(items []models.ManagedRepoApproval, id uint) (bool, bool) {
+		for _, it := range items {
+			if it.ID == id {
+				return true, it.CanReview
+			}
+		}
+		return false, false
+	}
+
+	// 1. 名单内审核人在作用域内提交并自审成功
+	wSelfSub1 := testutil.PerformJSONRequest(env.r, http.MethodPost, "/api/managed-approvals", subRevTok,
+		[]byte(`{"type":"repo_create","managed_group_id":`+strconv.Itoa(int(env.group1.ID))+`,"repo_name":"self-sub1-repo","department_id":`+strconv.Itoa(int(env.dept.ID))+`,"arch_bind_mode":"existing","arch_bindings":[{"element_id":`+strconv.Itoa(int(env.modFree1.ID))+`}]}`))
+	if wSelfSub1.Code != http.StatusCreated {
+		t.Fatalf("create self sub1 approval failed: %d %s", wSelfSub1.Code, wSelfSub1.Body.String())
+	}
+	var selfSub1 models.ManagedRepoApproval
+	_ = json.Unmarshal(wSelfSub1.Body.Bytes(), &selfSub1)
+
+	wCap := testutil.PerformJSONRequest(env.r, http.MethodGet, "/api/managed-approvals/capabilities", subRevTok, nil)
+	if wCap.Code != http.StatusOK {
+		t.Fatalf("GET capabilities failed: %d %s", wCap.Code, wCap.Body.String())
+	}
+	var capResp map[string]interface{}
+	_ = json.Unmarshal(wCap.Body.Bytes(), &capResp)
+	if int(capResp["pending_review_count"].(float64)) < 1 {
+		t.Fatalf("expected pending_review_count >= 1 for authorized self-review, got %+v", capResp)
+	}
+
+	wPending := testutil.PerformJSONRequest(env.r, http.MethodGet, "/api/managed-approvals?view=pending_my_review&status=pending", subRevTok, nil)
+	if wPending.Code != http.StatusOK {
+		t.Fatalf("GET pending_my_review failed: %d %s", wPending.Code, wPending.Body.String())
+	}
+	var pendingList []models.ManagedRepoApproval
+	_ = json.Unmarshal(wPending.Body.Bytes(), &pendingList)
+	if found, canRev := containsApproval(pendingList, selfSub1.ID); !found || !canRev {
+		t.Fatalf("expected selfSub1 #%d in pending_my_review with can_review=true, got found=%v can_review=%v", selfSub1.ID, found, canRev)
+	}
+
+	wApproveSub1 := testutil.PerformJSONRequest(env.r, http.MethodPost, "/api/managed-approvals/"+strconv.Itoa(int(selfSub1.ID))+"/approve", subRevTok, []byte(`{"comment":"self approve ok"}`))
+	if wApproveSub1.Code != http.StatusOK {
+		t.Fatalf("expected 200 on scoped self-approve, got %d: %s", wApproveSub1.Code, wApproveSub1.Body.String())
+	}
+	var approvedSub1 models.ManagedRepoApproval
+	_ = json.Unmarshal(wApproveSub1.Body.Bytes(), &approvedSub1)
+	if approvedSub1.Status != "approved" {
+		t.Fatalf("expected approved status, got %q", approvedSub1.Status)
+	}
+
+	// 2. 名单内审核人跨作用域自审仍被拦截 (403)
+	wSelfSub2 := testutil.PerformJSONRequest(env.r, http.MethodPost, "/api/managed-approvals", subRevTok,
+		[]byte(`{"type":"repo_create","managed_group_id":`+strconv.Itoa(int(env.group2.ID))+`,"repo_name":"self-sub2-repo","department_id":`+strconv.Itoa(int(env.dept.ID))+`,"arch_bind_mode":"existing","arch_bindings":[{"element_id":`+strconv.Itoa(int(env.modSub2.ID))+`}]}`))
+	if wSelfSub2.Code != http.StatusCreated {
+		t.Fatalf("create self sub2 approval failed: %d %s", wSelfSub2.Code, wSelfSub2.Body.String())
+	}
+	var selfSub2 models.ManagedRepoApproval
+	_ = json.Unmarshal(wSelfSub2.Body.Bytes(), &selfSub2)
+
+	wCrossDeny := testutil.PerformJSONRequest(env.r, http.MethodPost, "/api/managed-approvals/"+strconv.Itoa(int(selfSub2.ID))+"/approve", subRevTok, []byte(`{"comment":"cross scope self"}`))
+	if wCrossDeny.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on cross-scope self-approve, got %d: %s", wCrossDeny.Code, wCrossDeny.Body.String())
+	}
+
+	// 3. super_admin 自审成功且出现在 pending_my_review
+	wSelfSuper := testutil.PerformJSONRequest(env.r, http.MethodPost, "/api/managed-approvals", superTok,
+		[]byte(`{"type":"repo_create","managed_group_id":`+strconv.Itoa(int(env.group1.ID))+`,"repo_name":"self-super-repo","department_id":`+strconv.Itoa(int(env.dept.ID))+`,"arch_bind_mode":"existing","arch_bindings":[{"element_id":`+strconv.Itoa(int(env.modFree2.ID))+`}]}`))
+	if wSelfSuper.Code != http.StatusCreated {
+		t.Fatalf("create self super approval failed: %d %s", wSelfSuper.Code, wSelfSuper.Body.String())
+	}
+	var selfSuper models.ManagedRepoApproval
+	_ = json.Unmarshal(wSelfSuper.Body.Bytes(), &selfSuper)
+
+	wSuperPending := testutil.PerformJSONRequest(env.r, http.MethodGet, "/api/managed-approvals?view=pending_my_review&status=pending", superTok, nil)
+	if wSuperPending.Code != http.StatusOK {
+		t.Fatalf("GET super pending_my_review failed: %d %s", wSuperPending.Code, wSuperPending.Body.String())
+	}
+	var superPendingList []models.ManagedRepoApproval
+	_ = json.Unmarshal(wSuperPending.Body.Bytes(), &superPendingList)
+	if found, canRev := containsApproval(superPendingList, selfSuper.ID); !found || !canRev {
+		t.Fatalf("expected selfSuper #%d in pending_my_review with can_review=true, got found=%v can_review=%v", selfSuper.ID, found, canRev)
+	}
+
+	wSuperApprove := testutil.PerformJSONRequest(env.r, http.MethodPost, "/api/managed-approvals/"+strconv.Itoa(int(selfSuper.ID))+"/approve", superTok, []byte(`{"comment":"super self ok"}`))
+	if wSuperApprove.Code != http.StatusOK {
+		t.Fatalf("expected 200 on super_admin self-approve, got %d: %s", wSuperApprove.Code, wSuperApprove.Body.String())
+	}
+
+	// 4. 未入名单的 pipeline_admin 自审仍被拦截 (403)
+	wSelfAdmin := testutil.PerformJSONRequest(env.r, http.MethodPost, "/api/managed-approvals", adminTok,
+		[]byte(`{"type":"repo_create","managed_group_id":`+strconv.Itoa(int(env.group1.ID))+`,"repo_name":"self-admin-repo","department_id":`+strconv.Itoa(int(env.dept.ID))+`,"arch_bind_mode":"existing","arch_bindings":[{"element_id":`+strconv.Itoa(int(env.modInGrp1.ID))+`}]}`))
+	if wSelfAdmin.Code != http.StatusCreated {
+		t.Fatalf("create self admin approval failed: %d %s", wSelfAdmin.Code, wSelfAdmin.Body.String())
+	}
+	var selfAdmin models.ManagedRepoApproval
+	_ = json.Unmarshal(wSelfAdmin.Body.Bytes(), &selfAdmin)
+
+	wAdminDeny := testutil.PerformJSONRequest(env.r, http.MethodPost, "/api/managed-approvals/"+strconv.Itoa(int(selfAdmin.ID))+"/approve", adminTok, []byte(`{"comment":"admin not in list"}`))
+	if wAdminDeny.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when unlisted pipeline_admin tries self-approve, got %d: %s", wAdminDeny.Code, wAdminDeny.Body.String())
 	}
 }

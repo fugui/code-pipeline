@@ -1644,7 +1644,6 @@ func (s *ApprovalService) RetryProvision(ctx context.Context, id uint, operatorI
 		}
 		tempApp := *approval
 		tempApp.Status = "pending"
-		tempApp.ApplicantID = 0
 		isAllowed = CanUserReview(user, activeRules, &tempApp, nodeMap)
 	}
 	if !isAllowed {

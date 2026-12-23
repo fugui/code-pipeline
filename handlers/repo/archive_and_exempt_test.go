@@ -173,7 +173,7 @@ func TestArchiveApproval_Restore_ToggleGuard_AndExemptRepoCreate(t *testing.T) {
 		t.Fatalf("expected 400 when directly toggling unarchived repo to archive, got %d %s", wDirectArch.Code, wDirectArch.Body.String())
 	}
 
-	// 2. 提交归档审批单（自动注入 archive_evidence，同仓防重，自审拦截）
+	// 2. 提交归档审批单（自动注入 archive_evidence，同仓防重）
 	archPayload, _ := json.Marshal(map[string]interface{}{
 		"type":                       "archive",
 		"repo_id":                    8801,
