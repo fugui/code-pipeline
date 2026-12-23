@@ -156,7 +156,7 @@ func TestManagedGitPlatformAPI(t *testing.T) {
 
 	cfg := models.CodeHubConfig{
 		BaseURL:                 server.URL + "/api/v1",
-		CreateRepoBody:          `{"name":"{REPO_NAME}","namespace_path":"{GROUP_PATH}","namespace_id":"{GROUP_ID}","tag_list":[{TAG_LIST}],"description":"{DESCRIPTION}","visibility":"private"}`,
+		CreateRepoBody:          `{"name":"{REPO_NAME}","namespace_id":{GROUP_ID},"tag_list":[{TAG_LIST}],"description":"{DESCRIPTION}","visibility":"private"}`,
 		CreateBranchBody:        `{"branch_name":"{BRANCH_NAME}","ref":"{SOURCE_REF}"}`,
 		ConfigureProtectionBody: `{"name":"{BRANCH_PATTERN}"}`,
 		ConfigureACLBody:        `{"principal_type":"{PRINCIPAL_TYPE}","principal_id":"{PRINCIPAL_ID}","access_level":{ACCESS_LEVEL}}`,
@@ -173,6 +173,16 @@ func TestManagedGitPlatformAPI(t *testing.T) {
 	}
 	if !strings.Contains(receivedPostRepo, `"tag_list":["tag1","tag2","CodeShield"]`) {
 		t.Errorf("unexpected CreateRemoteRepo body: %s", receivedPostRepo)
+	}
+	var postRepoMap map[string]interface{}
+	if err := json.Unmarshal([]byte(receivedPostRepo), &postRepoMap); err != nil {
+		t.Fatalf("invalid JSON in CreateRemoteRepo body %q: %v", receivedPostRepo, err)
+	}
+	if nsID, ok := postRepoMap["namespace_id"].(float64); !ok || nsID != 100 {
+		t.Errorf("expected numeric namespace_id=100, got %#v (body: %s)", postRepoMap["namespace_id"], receivedPostRepo)
+	}
+	if _, hasNSPath := postRepoMap["namespace_path"]; hasNSPath {
+		t.Errorf("expected namespace_path to be omitted, body: %s", receivedPostRepo)
 	}
 
 	if err := client.CreateRemoteBranch(ctx, "456", "feature-auth", "master"); err != nil {
@@ -1565,5 +1575,92 @@ func TestBranchAuthorEmailAndRepoArchiveUnarchive(t *testing.T) {
 	}
 	if len(paths) != 3 {
 		t.Fatalf("expected 3 HTTP calls, got %+v", paths)
+	}
+}
+
+func TestCreateRemoteRepo_NamespaceNormalizationEscapingAndResponses(t *testing.T) {
+	t.Parallel()
+
+	var (
+		callCount    int
+		receivedBody []map[string]interface{}
+	)
+
+	responses := []string{
+		// 1. 老模板含字符串 namespace_id + namespace_path，响应为 GitLab/CodeHub v4 裸对象
+		`{"id":789,"ssh_url_to_repo":"git@git.local:org/raw.git","http_url_to_repo":"https://git.local/org/raw.git"}`,
+		// 2. 老模板漏写 namespace_id 且 description 含特殊字符，响应为 status=success 包装格式
+		`{"status":"success","result":{"id":790,"ssh_url_to_repo":"git@git.local:org/wrap.git","http_url_to_repo":"https://git.local/org/wrap.git"}}`,
+		// 3. 缺少有效 project id 时返回错误
+		`{"status":"success","result":{"id":0}}`,
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var m map[string]interface{}
+		if err := json.Unmarshal(body, &m); err != nil {
+			t.Errorf("request body is not valid JSON: %s (%v)", string(body), err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		receivedBody = append(receivedBody, m)
+		resp := responses[callCount]
+		callCount++
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(resp))
+	}))
+	defer server.Close()
+
+	// 1. 老模板含字符串 namespace_id 与 namespace_path
+	legacyClient := NewHTTPClient(models.CodeHubConfig{
+		BaseURL:        server.URL,
+		CreateRepoBody: `{"name":"{REPO_NAME}","namespace_path":"{GROUP_PATH}","namespace_id":"{GROUP_ID}","tag_list":[{TAG_LIST}],"description":"{DESCRIPTION}","visibility":"private"}`,
+	}, server.Client())
+
+	// 1a. 非法 groupID == 0 必须在发请求前拦截
+	if _, _, _, err := legacyClient.CreateRemoteRepo(context.Background(), "bad-repo", "org/sub", 0, "", "desc"); err == nil {
+		t.Fatal("expected error when groupID is 0")
+	}
+	if callCount != 0 {
+		t.Fatalf("expected no HTTP call when groupID is 0, got %d", callCount)
+	}
+
+	id1, ssh1, http1, err := legacyClient.CreateRemoteRepo(context.Background(), "raw-repo", "org/sub", 4242, "", "simple desc")
+	if err != nil {
+		t.Fatalf("CreateRemoteRepo legacy template failed: %v", err)
+	}
+	if id1 != 789 || ssh1 != "git@git.local:org/raw.git" || http1 != "https://git.local/org/raw.git" {
+		t.Fatalf("unexpected raw v4 response parsed: id=%d ssh=%q http=%q", id1, ssh1, http1)
+	}
+	if nsID, ok := receivedBody[0]["namespace_id"].(float64); !ok || nsID != 4242 {
+		t.Fatalf("expected normalized numeric namespace_id=4242, got %#v", receivedBody[0]["namespace_id"])
+	}
+	if _, hasNSPath := receivedBody[0]["namespace_path"]; hasNSPath {
+		t.Fatalf("expected namespace_path removed for legacy template, got %#v", receivedBody[0])
+	}
+
+	// 2. 老模板漏写 namespace_id + description 含双引号、反斜杠、换行符 + 包装响应
+	missingNSClient := NewHTTPClient(models.CodeHubConfig{
+		BaseURL:        server.URL,
+		CreateRepoBody: `{"name":"{REPO_NAME}","description":"{DESCRIPTION}","visibility":"private"}`,
+	}, server.Client())
+	complexDesc := "line1 \"quoted\" \\path\\\nline2"
+	id2, ssh2, http2, err := missingNSClient.CreateRemoteRepo(context.Background(), "wrap-repo", "org/sub", 9001, "", complexDesc)
+	if err != nil {
+		t.Fatalf("CreateRemoteRepo wrapped response failed: %v", err)
+	}
+	if id2 != 790 || ssh2 != "git@git.local:org/wrap.git" || http2 != "https://git.local/org/wrap.git" {
+		t.Fatalf("unexpected wrapped response parsed: id=%d ssh=%q http=%q", id2, ssh2, http2)
+	}
+	if nsID, ok := receivedBody[1]["namespace_id"].(float64); !ok || nsID != 9001 {
+		t.Fatalf("expected injected numeric namespace_id=9001, got %#v", receivedBody[1]["namespace_id"])
+	}
+	if gotDesc, ok := receivedBody[1]["description"].(string); !ok || gotDesc != complexDesc {
+		t.Fatalf("expected escaped description roundtrip %q, got %#v", complexDesc, receivedBody[1]["description"])
+	}
+
+	// 3. 响应缺少有效 project id 时应报错
+	if _, _, _, err := missingNSClient.CreateRemoteRepo(context.Background(), "no-id-repo", "org/sub", 9001, "", ""); err == nil {
+		t.Fatal("expected error when create repo response has id=0")
 	}
 }

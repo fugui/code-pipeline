@@ -32,10 +32,11 @@
 | 占位符 | 数据类型 | 说明 / 填充格式 | 示例值 |
 | :--- | :--- | :--- | :--- |
 | `{REPO_NAME}` | String | 用户申领或创建的代码仓名称 | `"my-backend-service"` |
-| `{GROUP_PATH}` | String | 代码仓所属托管组的完整路径 | `"tech/infra"` |
-| `{GROUP_ID}` | Number/String | 代码仓所属托管组在平台的唯一数字 ID | `100` |
+| `{GROUP_PATH}` | String | 代码仓所属托管组的完整路径（兼容保留，建仓请求体仅需传 `namespace_id`） | `"tech/infra"` |
+| `{GROUP_ID}` | Number | 代码仓所属托管组在平台的唯一数字 ID（模板中请勿加双引号） | `100` |
+| `{NAMESPACE_ID}` | Number | `{GROUP_ID}` 别名，代码仓所属命名空间唯一数字 ID | `100` |
 | `{TAG_LIST}` | String Array | 格式化后的标签切片项。系统会自动去重并追加系统标识 `"CodeShield"`。在 JSON 中直接写在 `[{TAG_LIST}]` 内 | `"tag1","tag2","CodeShield"` |
-| `{DESCRIPTION}` | String | 申请单或创建请求填写的仓库详细描述说明 | `"核心鉴权与流水线服务"` |
+| `{DESCRIPTION}` | String | 申请单或创建请求填写的仓库详细描述说明（系统自动执行 JSON 字符串转义） | `"核心鉴权与流水线服务"` |
 
 **示例模板：**
 ```yaml
@@ -43,8 +44,7 @@ codehub:
   create_repo_body: |
     {
       "name": "{REPO_NAME}",
-      "namespace_path": "{GROUP_PATH}",
-      "namespace_id": "{GROUP_ID}",
+      "namespace_id": {GROUP_ID},
       "tag_list": [{TAG_LIST}],
       "description": "{DESCRIPTION}",
       "visibility": "private"
@@ -54,13 +54,13 @@ codehub:
 ```json
 {
   "name": "my-backend-service",
-  "namespace_path": "tech/infra",
-  "namespace_id": "100",
+  "namespace_id": 100,
   "tag_list": ["microservice", "go", "CodeShield"],
   "description": "核心鉴权与流水线服务",
   "visibility": "private"
 }
 ```
+> 注：客户端在发送 `POST /projects` 前会自动将 `namespace_id` 归一化为整数并移除多余的 `namespace_path` 字段，以兼容历史配置模板。
 
 ---
 

@@ -129,23 +129,64 @@ type RemoteMrSetting struct {
 	OnlyAllowMergeIfVoteBiggerThan            int    `json:"only_allow_merge_if_vote_bigger_than"`
 }
 
+// escapeJSONStringContent 将普通字符串编码为可直接嵌入 JSON 字符串字面量内部的内容（不含首尾双引号）。
+func escapeJSONStringContent(s string) string {
+	b, err := json.Marshal(s)
+	if err != nil || len(b) < 2 {
+		return s
+	}
+	return string(b[1 : len(b)-1])
+}
+
+type createRepoResult struct {
+	ID            uint   `json:"id"`
+	SSHURL        string `json:"ssh_url"`
+	HTTPURL       string `json:"http_url"`
+	SSHURLToRepo  string `json:"ssh_url_to_repo"`
+	HTTPURLToRepo string `json:"http_url_to_repo"`
+}
+
+func (r createRepoResult) urls() (string, string) {
+	sshURL := r.SSHURL
+	if sshURL == "" {
+		sshURL = r.SSHURLToRepo
+	}
+	httpURL := r.HTTPURL
+	if httpURL == "" {
+		httpURL = r.HTTPURLToRepo
+	}
+	return sshURL, httpURL
+}
+
 // CreateRemoteRepo 在远程 Git 平台创建代码仓
 func (c *HTTPClient) CreateRemoteRepo(ctx context.Context, name, groupPath string, groupID uint, tags, description string) (uint, string, string, error) {
+	if groupID == 0 {
+		return 0, "", "", fmt.Errorf("groupID must be positive")
+	}
+
 	baseURL, err := c.baseURL()
 	if err != nil {
 		return 0, "", "", err
 	}
 	apiURL := baseURL + "/projects"
 
+	groupIDStr := strconv.FormatUint(uint64(groupID), 10)
 	payload, err := utils.RenderJSONTemplate(c.cfg.CreateRepoBody, map[string]string{
-		"REPO_NAME":   name,
-		"GROUP_PATH":  groupPath,
-		"GROUP_ID":    strconv.Itoa(int(groupID)),
-		"TAG_LIST":    FormatTagList(tags),
-		"DESCRIPTION": description,
+		"REPO_NAME":    escapeJSONStringContent(name),
+		"GROUP_PATH":   escapeJSONStringContent(groupPath),
+		"GROUP_ID":     groupIDStr,
+		"NAMESPACE_ID": groupIDStr,
+		"TAG_LIST":     FormatTagList(tags),
+		"DESCRIPTION":  escapeJSONStringContent(description),
 	})
 	if err != nil {
 		return 0, "", "", fmt.Errorf("failed to render create repo template: %w", err)
+	}
+
+	// 兼容现网旧模板：统一强制 namespace_id 为数值型并移除 namespace_path
+	if bodyMap, ok := payload.(map[string]interface{}); ok {
+		bodyMap["namespace_id"] = groupID
+		delete(bodyMap, "namespace_path")
 	}
 
 	body, err := c.sendRequest(ctx, "POST", apiURL, payload, utils.HTTPOptions{
@@ -155,31 +196,25 @@ func (c *HTTPClient) CreateRemoteRepo(ctx context.Context, name, groupPath strin
 		return 0, "", "", fmt.Errorf("failed to create remote repo: %w", err)
 	}
 
-	var resp struct {
-		ID      uint   `json:"id"`
-		SSHURL  string `json:"ssh_url"`
-		HTTPURL string `json:"http_url"`
+	var wrapped struct {
+		Status string           `json:"status"`
+		Result createRepoResult `json:"result"`
+	}
+	if err := json.Unmarshal(body, &wrapped); err == nil && wrapped.Status == "success" && wrapped.Result.ID > 0 {
+		sshURL, httpURL := wrapped.Result.urls()
+		return wrapped.Result.ID, sshURL, httpURL, nil
 	}
 
+	var resp createRepoResult
 	if err := json.Unmarshal(body, &resp); err != nil {
-		var wrapped struct {
-			Status string `json:"status"`
-			Result struct {
-				ID      uint   `json:"id"`
-				SSHURL  string `json:"ssh_url"`
-				HTTPURL string `json:"http_url"`
-			} `json:"result"`
-		}
-		if err2 := json.Unmarshal(body, &wrapped); err2 == nil && wrapped.Status == "success" {
-			resp.ID = wrapped.Result.ID
-			resp.SSHURL = wrapped.Result.SSHURL
-			resp.HTTPURL = wrapped.Result.HTTPURL
-		} else {
-			return 0, "", "", fmt.Errorf("failed to parse create repo response: %w", err)
-		}
+		return 0, "", "", fmt.Errorf("failed to parse create repo response: %w", err)
+	}
+	if resp.ID == 0 {
+		return 0, "", "", fmt.Errorf("create repo response missing valid project id")
 	}
 
-	return resp.ID, resp.SSHURL, resp.HTTPURL, nil
+	sshURL, httpURL := resp.urls()
+	return resp.ID, sshURL, httpURL, nil
 }
 
 // RemoteVerifyService 远程 Merge Gate 校验服务信息（刻意忽略 private_key 等敏感凭据字段）
