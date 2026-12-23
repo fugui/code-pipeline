@@ -200,7 +200,31 @@ type RepoService struct {
 	benchClient   bench.BenchSyncClient
 	branchAuditor BranchAuditor
 	claimNotifier BranchClaimNotifier
+	oauthResolver codehub.OAuthTokenResolver
 	cfg           *models.Config
+}
+
+// SetOAuthTokenResolver 注入用户 OAuth 凭证解析器（nil 时全部远端调用回落平台服务 token）
+func (s *RepoService) SetOAuthTokenResolver(resolver codehub.OAuthTokenResolver) {
+	s.oauthResolver = resolver
+}
+
+func (s *RepoService) resolveCodeHubClient(ctx context.Context, repo *models.ManagedRepository) codehub.Client {
+	userID := codehub.OAuthUserIDFromContext(ctx)
+	if userID == 0 || s.oauthResolver == nil || !s.oauthResolver.Enabled() {
+		return s.codehubClient
+	}
+	repoPath := ""
+	if repo != nil {
+		repoPath = codehub.ResolveRepoResourcePath(repo, "")
+		if (repoPath == "" || !strings.Contains(repoPath, "/")) && repo.ManagedGroupID != 0 && s.managedRepo != nil {
+			if loaded, err := s.managedRepo.FindByIDPreloaded(ctx, repo.ID); err == nil && loaded != nil {
+				repoPath = codehub.ResolveRepoResourcePath(loaded, loaded.ManagedGroup.FullPath)
+			}
+		}
+	}
+	client, _ := codehub.ResolveIdentityClient(ctx, s.codehubClient, s.oauthResolver, s.cfg, userID, repoPath)
+	return client
 }
 
 // SetApprovalRepo 注入审批单仓储（用于在三端关联汇总中标出在途架构绑定审批单）
@@ -263,7 +287,8 @@ func (s *RepoService) CreateBranch(ctx context.Context, repoID uint, branchName,
 	}
 
 	projectIDStr := strconv.Itoa(int(repo.ID))
-	if err := s.codehubClient.CreateRemoteBranch(ctx, projectIDStr, branchName, sourceBranch); err != nil {
+	client := s.resolveCodeHubClient(ctx, repo)
+	if err := client.CreateRemoteBranch(ctx, projectIDStr, branchName, sourceBranch); err != nil {
 		return nil, svcerr.WrapServiceError(http.StatusBadGateway, fmt.Sprintf("Failed to create remote branch: %v", err), err)
 	}
 
@@ -271,7 +296,7 @@ func (s *RepoService) CreateBranch(ctx context.Context, repoID uint, branchName,
 		Repo:   repo,
 		Branch: branchName,
 	}
-	if err := s.codehubClient.ConfigureBranchProtection(ctx, projectIDStr, branchName); err != nil {
+	if err := client.ConfigureBranchProtection(ctx, projectIDStr, branchName); err != nil {
 		res.ProtectionWarning = err.Error()
 	}
 	return res, nil
@@ -321,6 +346,7 @@ func (s *RepoService) CleanupBranches(ctx context.Context, repoID uint, branchNa
 	}
 
 	projectID := strconv.FormatUint(uint64(repo.ID), 10)
+	client := s.resolveCodeHubClient(ctx, repo)
 	var deletedCount int
 	var errMsgs []string
 
@@ -328,7 +354,7 @@ func (s *RepoService) CleanupBranches(ctx context.Context, repoID uint, branchNa
 		if branchName == "" {
 			continue
 		}
-		if delErr := s.codehubClient.DeleteRemoteBranch(ctx, projectID, branchName); delErr != nil {
+		if delErr := client.DeleteRemoteBranch(ctx, projectID, branchName); delErr != nil {
 			log.Printf("[BranchCleanup] Failed to delete remote branch %s for repo %d: %v", branchName, repoID, delErr)
 			errMsgs = append(errMsgs, fmt.Sprintf("%s: %v", branchName, delErr))
 		} else {
@@ -407,7 +433,8 @@ func (s *RepoService) RestoreArchive(ctx context.Context, repoID uint, reason, c
 		}
 	}
 	if s.cfg != nil && s.cfg.Governance.RemoteArchiveEnabled && s.codehubClient != nil {
-		if remErr := s.codehubClient.UnarchiveRemoteRepo(ctx, strconv.FormatUint(uint64(repo.ID), 10)); remErr != nil {
+		client := s.resolveCodeHubClient(ctx, repo)
+		if remErr := client.UnarchiveRemoteRepo(ctx, strconv.FormatUint(uint64(repo.ID), 10)); remErr != nil {
 			log.Printf("[RestoreArchive] Warning: failed unarchiving repo %d in CodeHub: %v", repo.ID, remErr)
 			warnings = append(warnings, "CodeHub 远端解档告警: "+remErr.Error())
 		}
@@ -989,7 +1016,8 @@ func (s *RepoService) GetRemoteMembers(ctx context.Context, repoID uint) (*Manag
 		return nil, svcerr.NewServiceError(http.StatusServiceUnavailable, "CodeHub 客户端未初始化")
 	}
 
-	rawMembers, err := s.codehubClient.GetRemoteRepoMembers(ctx, strconv.FormatUint(uint64(repo.ID), 10))
+	client := s.resolveCodeHubClient(ctx, repo)
+	rawMembers, err := client.GetRemoteRepoMembers(ctx, strconv.FormatUint(uint64(repo.ID), 10))
 	if err != nil {
 		return nil, svcerr.WrapServiceError(http.StatusBadGateway, fmt.Sprintf("获取远端代码仓成员失败: %v", err), err)
 	}

@@ -131,7 +131,7 @@ func (s *RemediationService) Rollback(
 
 	var report *models.RepoComplianceReport
 	var reportIDAfter *uint
-	_, verifiedReport, verifyErr := s.complianceSvc.AuditSingleRepoByID(ctx, repoID)
+	_, verifiedReport, verifyErr := s.complianceSvc.AuditSingleRepoWithClient(ctx, repoID, client, codehub.IsUserIdentity(identity))
 	if verifyErr != nil {
 		log.Printf("[Remediation] 仓库 %d 回滚后 Verify 复检告警: %v", repoID, verifyErr)
 	} else if verifiedReport != nil {

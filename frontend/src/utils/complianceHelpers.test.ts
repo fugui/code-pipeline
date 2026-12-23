@@ -393,6 +393,10 @@ describe('OAuth 按仓授权辅助函数', () => {
       '/pipeline/managed-repos?group_id=3&repo_id=101&tab=compliance',
     );
     assert.equal(
+      buildOAuthReturnToPath('/pipeline/managed-repos', '?group_id=3', 101, 'acl'),
+      '/pipeline/managed-repos?group_id=3&repo_id=101&tab=acl',
+    );
+    assert.equal(
       buildOAuthReturnToPath('/pipeline/managed-repos', '?codehub_oauth=success', null),
       '/pipeline/managed-repos',
     );

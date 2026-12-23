@@ -11,6 +11,7 @@ import (
 	"code-pipeline/repositories"
 
 	"code-pipeline/handlers/httpx"
+	codehubclient "code-pipeline/services/clients/codehub"
 	reposvc "code-pipeline/services/repo"
 	"github.com/gin-gonic/gin"
 )
@@ -97,7 +98,8 @@ func (h *Handler) CreateManagedBranch(c *gin.Context) {
 		return
 	}
 
-	res, err := h.repoSvc.CreateBranch(c.Request.Context(), uint(repoID), req.BranchName, req.SourceBranch)
+	ctx := codehubclient.WithOAuthUserID(c.Request.Context(), httpx.GetCurrentUserID(c))
+	res, err := h.repoSvc.CreateBranch(ctx, uint(repoID), req.BranchName, req.SourceBranch)
 	if err != nil {
 		httpx.RespondServiceError(c, err)
 		return
@@ -155,7 +157,8 @@ func (h *Handler) GetManagedRepoMembers(c *gin.Context) {
 		return
 	}
 
-	res, err := h.repoSvc.GetRemoteMembers(c.Request.Context(), uint(repoID))
+	ctx := codehubclient.WithOAuthUserID(c.Request.Context(), httpx.GetCurrentUserID(c))
+	res, err := h.repoSvc.GetRemoteMembers(ctx, uint(repoID))
 	if err != nil {
 		httpx.RespondServiceError(c, err)
 		return
@@ -187,7 +190,8 @@ func (h *Handler) TriggerManagedRepoBranchAudit(c *gin.Context) {
 		return
 	}
 
-	if err := h.repoSvc.TriggerBranchAudit(c.Request.Context(), uint(repoID)); err != nil {
+	ctx := codehubclient.WithOAuthUserID(c.Request.Context(), httpx.GetCurrentUserID(c))
+	if err := h.repoSvc.TriggerBranchAudit(ctx, uint(repoID)); err != nil {
 		httpx.RespondServiceError(c, err)
 		return
 	}
@@ -246,7 +250,8 @@ func (h *Handler) CleanupManagedBranches(c *gin.Context) {
 		return
 	}
 
-	res, err := h.repoSvc.CleanupBranches(c.Request.Context(), uint(repoID), req.BranchNames)
+	ctx := codehubclient.WithOAuthUserID(c.Request.Context(), httpx.GetCurrentUserID(c))
+	res, err := h.repoSvc.CleanupBranches(ctx, uint(repoID), req.BranchNames)
 	if err != nil {
 		httpx.RespondServiceError(c, err)
 		return
@@ -345,7 +350,8 @@ func (h *Handler) ToggleRepoArchive(c *gin.Context) {
 		return
 	}
 
-	res, err := h.repoSvc.ToggleArchive(c.Request.Context(), uint(repoID), httpx.ExtractCallerBearerToken(c))
+	ctx := codehubclient.WithOAuthUserID(c.Request.Context(), httpx.GetCurrentUserID(c))
+	res, err := h.repoSvc.ToggleArchive(ctx, uint(repoID), httpx.ExtractCallerBearerToken(c))
 	if err != nil {
 		httpx.RespondServiceError(c, err)
 		return
@@ -381,7 +387,8 @@ func (h *Handler) RestoreManagedRepo(c *gin.Context) {
 		return
 	}
 
-	res, err := h.repoSvc.RestoreArchive(c.Request.Context(), uint(repoID), req.Reason, httpx.ExtractCallerBearerToken(c))
+	ctx := codehubclient.WithOAuthUserID(c.Request.Context(), httpx.GetCurrentUserID(c))
+	res, err := h.repoSvc.RestoreArchive(ctx, uint(repoID), req.Reason, httpx.ExtractCallerBearerToken(c))
 	if err != nil {
 		httpx.RespondServiceError(c, err)
 		return

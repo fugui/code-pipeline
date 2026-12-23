@@ -898,6 +898,7 @@ func TestComplianceRemediation_OAuthApplyAndRollbackWithDB(t *testing.T) {
 
 	var mu sync.Mutex
 	var userBaseServerAuth, userBaseServerPriv []string
+	var userVerifyGetHits int
 	forceUser403 := false
 
 	defaultSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -921,6 +922,9 @@ func TestComplianceRemediation_OAuthApplyAndRollbackWithDB(t *testing.T) {
 		mu.Lock()
 		userBaseServerAuth = append(userBaseServerAuth, r.Header.Get("Authorization"))
 		userBaseServerPriv = append(userBaseServerPriv, r.Header.Get("private-token"))
+		if r.Method == http.MethodGet && r.URL.Path == "/projects/101" {
+			userVerifyGetHits++
+		}
 		f403 := forceUser403
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
@@ -1011,8 +1015,11 @@ func TestComplianceRemediation_OAuthApplyAndRollbackWithDB(t *testing.T) {
 		t.Fatalf("expected fallback exec_identity, got %q", respFallback.Log.ExecIdentity)
 	}
 
-	// 授权后 Apply & Rollback → user:10(cache) + user_api_base_url + 无 private-token
+	// 授权后 Apply & Rollback → user:10(cache) + user_api_base_url + 无 private-token（含自动 Verify 复检）
 	oauthResolver.tokens[10] = "user-oauth-at-1"
+	mu.Lock()
+	userVerifyGetHits = 0
+	mu.Unlock()
 	respUser, err := remSvc.Apply(ctx, 101, 10, "dev", adminRoles, ApplyRemediationRequest{
 		CheckKeys: []string{"non_open_source_required"},
 	})
@@ -1022,6 +1029,14 @@ func TestComplianceRemediation_OAuthApplyAndRollbackWithDB(t *testing.T) {
 	if respUser.Log.ExecIdentity != "user:10(cache)" {
 		t.Fatalf("expected user:10(cache), got %q", respUser.Log.ExecIdentity)
 	}
+	// Apply 内部：Plan 快照(1) + Apply 后快照(1) + 自动 Verify 复检(1) = 至少 3 次 GET /projects/101 均走用户服务器
+	mu.Lock()
+	applyUserGets := userVerifyGetHits
+	userVerifyGetHits = 0
+	mu.Unlock()
+	if applyUserGets < 3 {
+		t.Fatalf("expected at least 3 GET /projects/101 on user server during Apply+Verify, got %d", applyUserGets)
+	}
 
 	rbResp, err := remSvc.Rollback(ctx, 101, respUser.Log.ID, 10, "dev", adminRoles)
 	if err != nil {
@@ -1029,6 +1044,12 @@ func TestComplianceRemediation_OAuthApplyAndRollbackWithDB(t *testing.T) {
 	}
 	if rbResp.Log.ExecIdentity != "user:10(cache)" {
 		t.Fatalf("expected rollback exec_identity user:10(cache), got %q", rbResp.Log.ExecIdentity)
+	}
+	mu.Lock()
+	rollbackUserGets := userVerifyGetHits
+	mu.Unlock()
+	if rollbackUserGets < 3 {
+		t.Fatalf("expected at least 3 GET /projects/101 on user server during Rollback+Verify, got %d", rollbackUserGets)
 	}
 
 	mu.Lock()

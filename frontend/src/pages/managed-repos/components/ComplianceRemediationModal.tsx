@@ -7,7 +7,6 @@ import {
   Edit3,
   GitBranch,
   KeyRound,
-  Link2Off,
   Lock,
   RefreshCw,
   ShieldAlert,
@@ -43,14 +42,11 @@ export interface ComplianceRemediationModalProps {
   isLoadingPlan: boolean
   isApplying: boolean
   oauthStatus: CodeHubOAuthStatus | null
-  isRevokingIdentity: boolean
   onClose: () => void
   onRefreshPlan: (repoId: number) => void
   onApply: (repoId: number, payload: ApplyRemediationRequest) => void
   onOpenEditDrawer: (repo: ManagedRepository) => void
   onSwitchDrawerTab: (tab: ManagedDrawerTab) => void
-  onAuthorizeIdentity: (repoPath?: string) => void
-  onRevokeIdentity: () => void
 }
 
 const METADATA_GUIDE_KEYS = new Set([
@@ -75,14 +71,11 @@ export const ComplianceRemediationModal: React.FC<ComplianceRemediationModalProp
   isLoadingPlan,
   isApplying,
   oauthStatus,
-  isRevokingIdentity,
   onClose,
   onRefreshPlan,
   onApply,
   onOpenEditDrawer,
   onSwitchDrawerTab,
-  onAuthorizeIdentity,
-  onRevokeIdentity,
 }) => {
   const [selectedKeys, setSelectedKeys] = useState<string[]>([])
   const [ackBlocking, setAckBlocking] = useState(false)
@@ -147,52 +140,24 @@ export const ComplianceRemediationModal: React.FC<ComplianceRemediationModalProp
         >
           <KeyRound size={16} className="code-mrepo-rem-banner-icon" />
           <div>
-            本次修复将以<strong>您的 CodeHub 身份</strong>执行，CodeHub 侧操作记录为本人账号
-            {identityExpiry && <>（授权有效期至 {identityExpiry}，平台自动续期）</>}
-            {grantedResourcesSummary && <>，已授权仓库：{grantedResourcesSummary}</>}。
+            执行身份：<strong>您的 CodeHub 账号</strong>（已覆盖当前仓
+            {identityExpiry && <>，有效期至 {identityExpiry}</>}
+            {grantedResourcesSummary && <>，授权范围：{grantedResourcesSummary}</>}），CodeHub 侧操作记录为本人账号。
           </div>
-          <button
-            type="button"
-            className="btn btn-secondary btn-small code-mrepo-rem-banner-action"
-            disabled={isRevokingIdentity}
-            onClick={onRevokeIdentity}
-          >
-            <Link2Off size={12} />
-            {isRevokingIdentity ? '解除中...' : '解除授权'}
-          </button>
         </div>
       )
     }
     if (oauthScopeMismatch) {
       return (
         <div
-          className="code-mrepo-rem-banner code-mrepo-rem-banner--warning"
+          className="code-mrepo-rem-banner code-mrepo-rem-banner--info"
           title={grantedResources.length > 0 ? `当前已授权仓库：${grantedResources.join(', ')}` : undefined}
         >
           <ShieldAlert size={16} className="code-mrepo-rem-banner-icon" />
           <div>
-            您当前的 CodeHub 授权仅绑定仓库 <strong>{grantedResourcesSummary}</strong>，未覆盖当前仓库{' '}
-            <strong>{currentRepoPath || activeRepo?.name || '当前仓库'}</strong>，本次修复将回落至
-            <strong>平台服务账号</strong>（<code>{hintAccount}</code>）执行。如需以本人身份执行，请为当前仓库重新授权。
-          </div>
-          <div className="code-mrepo-rem-banner-actions">
-            <button
-              type="button"
-              className="btn btn-primary btn-small"
-              onClick={() => onAuthorizeIdentity(currentRepoPath)}
-            >
-              <KeyRound size={12} />
-              为当前仓库授权
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary btn-small"
-              disabled={isRevokingIdentity}
-              onClick={onRevokeIdentity}
-            >
-              <Link2Off size={12} />
-              {isRevokingIdentity ? '解除中...' : '解除授权'}
-            </button>
+            执行身份：<strong>平台服务账号</strong>（<code>{hintAccount}</code>）。当前授权仅覆盖{' '}
+            <strong>{grantedResourcesSummary}</strong>，未覆盖当前仓{' '}
+            <strong>{currentRepoPath || activeRepo?.name || '当前仓库'}</strong>；如需以本人权限执行，请关闭弹窗后在侧边抽屉顶部完成当前仓授权。
           </div>
         </div>
       )
@@ -200,40 +165,23 @@ export const ComplianceRemediationModal: React.FC<ComplianceRemediationModalProp
     if (oauthInvalid) {
       return (
         <div
-          className="code-mrepo-rem-banner code-mrepo-rem-banner--danger"
+          className="code-mrepo-rem-banner code-mrepo-rem-banner--info"
           title={oauthStatus?.last_refresh_error || undefined}
         >
           <ShieldAlert size={16} className="code-mrepo-rem-banner-icon" />
           <div>
-            您的 CodeHub 授权已失效，本次修复将回落至<strong>平台服务账号</strong>（
-            <code>{hintAccount}</code>）执行，请重新授权本人身份。
+            执行身份：<strong>平台服务账号</strong>（<code>{hintAccount}</code>）。您的 CodeHub
+            授权已失效；如需以本人权限执行，请关闭弹窗后在侧边抽屉顶部重新授权。
           </div>
-          <button
-            type="button"
-            className="btn btn-primary btn-small code-mrepo-rem-banner-action"
-            onClick={() => onAuthorizeIdentity(currentRepoPath)}
-          >
-            <KeyRound size={12} />
-            重新授权
-          </button>
         </div>
       )
     }
     return (
-      <div className="code-mrepo-rem-banner code-mrepo-rem-banner--warning">
+      <div className="code-mrepo-rem-banner code-mrepo-rem-banner--info">
         <ShieldAlert size={16} className="code-mrepo-rem-banner-icon" />
         <div>
-          您尚未授权 CodeHub 用户身份，本次修复将以<strong>平台服务账号</strong>（
-          <code>{hintAccount}</code>）名义执行。授权后操作将以您本人身份落账，便于审计追踪。
+          执行身份：<strong>平台服务账号</strong>（<code>{hintAccount}</code>）。如需以本人权限执行并落账本人审计，请关闭弹窗后在侧边抽屉顶部完成当前仓授权。
         </div>
-        <button
-          type="button"
-          className="btn btn-primary btn-small code-mrepo-rem-banner-action"
-          onClick={() => onAuthorizeIdentity(currentRepoPath)}
-        >
-          <KeyRound size={12} />
-          授权本人身份
-        </button>
       </div>
     )
   }
@@ -352,7 +300,8 @@ export const ComplianceRemediationModal: React.FC<ComplianceRemediationModalProp
                 <div>
                   <strong>远端仓库写权限不足（403 CH.00401008）：</strong>
                   请平台管理员或仓库负责人将服务账号 <code>{hintAccount}</code>{' '}
-                  加入目标代码仓或所在群组的 Maintainer/Owner 写权限后，再重新执行一键合格。
+                  加入目标代码仓或所在群组的 Maintainer/Owner 写权限后再重试
+                  {oauthEnabled ? '，也可关闭弹窗后在侧边抽屉顶部为当前仓库授权本人身份再执行。' : '。'}
                 </div>
               </div>
             )}

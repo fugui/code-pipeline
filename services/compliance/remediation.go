@@ -16,12 +16,8 @@ import (
 	"time"
 )
 
-// OAuthTokenResolver 抽象用户 OAuth 凭证解析能力，避免合规修复域直接依赖认证域实现
-type OAuthTokenResolver interface {
-	Enabled() bool
-	ResolveAccessToken(ctx context.Context, userID uint) (token, source string, err error)
-	Status(ctx context.Context, userID uint) models.UserOAuthStatus
-}
+// OAuthTokenResolver 抽象用户 OAuth 凭证解析能力，类型别名复用 codehub 共享契约
+type OAuthTokenResolver = codehub.OAuthTokenResolver
 
 // RemediationSnapshot 记录代码仓在修复前后的无凭据远端状态快照
 type RemediationSnapshot struct {
@@ -114,10 +110,8 @@ func (s *RemediationService) resolveRepoResourcePath(ctx context.Context, repo *
 	if repo == nil {
 		return ""
 	}
-	for _, rawURL := range []string{repo.HTTPURL, repo.SSHURL} {
-		if p := strings.Trim(strings.TrimSpace(utils.ExtractRepoPath(rawURL)), "/"); p != "" && models.IsValidCodeHubOAuthResource(p) {
-			return p
-		}
+	if p := codehub.ResolveRepoResourcePath(repo, ""); p != "" && (strings.Contains(p, "/") || repo.ManagedGroupID == 0) {
+		return p
 	}
 	groupPath := strings.Trim(strings.TrimSpace(repo.ManagedGroup.FullPath), "/")
 	if groupPath == "" && repo.ManagedGroupID != 0 && s.managedRepo != nil {
@@ -125,61 +119,16 @@ func (s *RemediationService) resolveRepoResourcePath(ctx context.Context, repo *
 			groupPath = strings.Trim(strings.TrimSpace(loaded.ManagedGroup.FullPath), "/")
 		}
 	}
-	name := strings.Trim(strings.TrimSpace(repo.Name), "/")
-	candidate := name
-	if groupPath != "" && name != "" {
-		candidate = groupPath + "/" + name
-	} else if groupPath != "" {
-		candidate = groupPath
-	}
-	if models.IsValidCodeHubOAuthResource(candidate) {
-		return candidate
-	}
-	return ""
+	return codehub.ResolveRepoResourcePath(repo, groupPath)
 }
 
 // resolveIdentity 解析本次操作的 CodeHub 调用客户端与审计身份标记。
-// 身份优先级：用户 OAuth token（Bearer，移除服务 private-token）→ 服务 token 回落。
-// 若用户凭证携带仓库级 granted_resources 限制且未覆盖当前仓库，则安全回落服务账号防止错仓 403。
 func (s *RemediationService) resolveIdentity(ctx context.Context, userID uint, repo *models.ManagedRepository) (codehub.Client, string) {
-	if s.oauthResolver == nil || !s.oauthResolver.Enabled() || userID == 0 {
-		return s.codehubClient, "service"
+	repoPath := ""
+	if repo != nil && s.oauthResolver != nil && s.oauthResolver.Enabled() && userID != 0 {
+		repoPath = s.resolveRepoResourcePath(ctx, repo)
 	}
-	if repo != nil {
-		st := s.oauthResolver.Status(ctx, userID)
-		if st.Authorized && len(st.GrantedResources) > 0 {
-			repoPath := s.resolveRepoResourcePath(ctx, repo)
-			if !models.ContainsCodeHubOAuthResource(st.GrantedResources, repoPath) {
-				return s.codehubClient, "service(fallback:resource_mismatch)"
-			}
-		}
-	}
-	token, source, err := s.oauthResolver.ResolveAccessToken(ctx, userID)
-	if err != nil || strings.TrimSpace(token) == "" {
-		reason := "no_token"
-		if err != nil && !errors.Is(err, svcerr.ErrOAuthUnavailable) {
-			reason = "resolve_error"
-		}
-		if err != nil && strings.Contains(err.Error(), "failed to decrypt") {
-			reason = "decrypt_error"
-		}
-		return s.codehubClient, fmt.Sprintf("service(fallback:%s)", reason)
-	}
-	if provider, ok := s.codehubClient.(codehub.IdentityClientProvider); ok {
-		extra := map[string]string{"Authorization": "Bearer " + token}
-		if s.cfg == nil || !s.cfg.CodeHubOAuth.KeepServiceToken {
-			// 默认移除服务 private-token，确保 CodeHub 侧身份唯一
-			extra["private-token"] = ""
-		}
-		derived := provider.WithExtraHeaders(extra)
-		if s.cfg != nil && strings.TrimSpace(s.cfg.CodeHubOAuth.UserAPIBaseURL) != "" {
-			if baseProvider, ok := derived.(codehub.IdentityClientProvider); ok {
-				derived = baseProvider.WithBaseURL(s.cfg.CodeHubOAuth.UserAPIBaseURL)
-			}
-		}
-		return derived, fmt.Sprintf("user:%d(%s)", userID, source)
-	}
-	return s.codehubClient, "service(fallback:client_not_supported)"
+	return codehub.ResolveIdentityClient(ctx, s.codehubClient, s.oauthResolver, s.cfg, userID, repoPath)
 }
 
 // NewRemediationService 构造注入合规服务、仓储、CodeHub 客户端与配置的一键合格引擎

@@ -24,6 +24,14 @@ type BranchAuditor interface {
 type GormBranchAuditor struct {
 	db            *gorm.DB
 	codehubClient codehub.Client
+	oauthResolver codehub.OAuthTokenResolver
+	cfg           *models.Config
+}
+
+// SetOAuthTokenResolver 注入用户 OAuth 凭证解析器与配置（仅用于交互式单仓分支审计）
+func (a *GormBranchAuditor) SetOAuthTokenResolver(resolver codehub.OAuthTokenResolver, cfg *models.Config) {
+	a.oauthResolver = resolver
+	a.cfg = cfg
 }
 
 // NewBranchAuditor 构造注入 *gorm.DB 与 codehub.Client 的分支审计器
@@ -74,12 +82,20 @@ func (a *GormBranchAuditor) AuditSingleRepoBranches(ctx context.Context, repoID 
 	if a.codehubClient == nil {
 		return errors.New("codehub client is not initialized")
 	}
+	client := a.codehubClient
+	if userID := codehub.OAuthUserIDFromContext(ctx); userID > 0 && a.oauthResolver != nil && a.oauthResolver.Enabled() {
+		var repo models.ManagedRepository
+		if qErr := a.db.Preload("ManagedGroup").First(&repo, repoID).Error; qErr == nil {
+			repoPath := codehub.ResolveRepoResourcePath(&repo, repo.ManagedGroup.FullPath)
+			client, _ = codehub.ResolveIdentityClient(ctx, a.codehubClient, a.oauthResolver, a.cfg, userID, repoPath)
+		}
+	}
 	log.Printf("[BranchAudit] Auditing branches for repo ID %d...", repoID)
 
 	repoStrID := strconv.Itoa(int(repoID))
 
 	// 1. 获取远程分支总数，并保存/更新到本地 ManagedRepository 的 BranchCount 字段
-	branchCount, err := a.codehubClient.GetRemoteProjectBranchCount(ctx, repoStrID)
+	branchCount, err := client.GetRemoteProjectBranchCount(ctx, repoStrID)
 	if err != nil {
 		log.Printf("[BranchAudit] Warning: failed to fetch branch count for repo %d: %v. Defaulting to 1 page.", repoID, err)
 		branchCount = 0 // 容错：默认为 0，后续拉取 1 页
@@ -90,7 +106,7 @@ func (a *GormBranchAuditor) AuditSingleRepoBranches(ctx context.Context, repoID 
 	}
 
 	// 2. 分页并合并获取远程详细分支清单
-	branches, err := a.codehubClient.GetRemoteBranchesDetail(ctx, repoStrID, branchCount)
+	branches, err := client.GetRemoteBranchesDetail(ctx, repoStrID, branchCount)
 	if err != nil {
 		return fmt.Errorf("failed to fetch remote branch details: %w", err)
 	}

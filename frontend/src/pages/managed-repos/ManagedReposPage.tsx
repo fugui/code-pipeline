@@ -87,12 +87,16 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
     navigateModule(location.pathname + location.search, { replace: true, state: null })
   }, [location.state, location.pathname, location.search, data.groups.length, data.archTree, navigateModule])
 
+  const fetchOAuthStatusRef = useRef(actions.fetchOAuthStatus)
+  fetchOAuthStatusRef.current = actions.fetchOAuthStatus
+
   useEffect(() => {
     const params = new URLSearchParams(location.search)
     const oauthResult = params.get('codehub_oauth')
     if (!oauthResult) return
     if (oauthResult === 'success') {
-      showToast('success', 'CodeHub 本人身份授权成功，后续合规修复将使用本人账号执行')
+      void fetchOAuthStatusRef.current()
+      showToast('success', 'CodeHub 本人身份授权成功，后续该仓诊断、修复与分支/成员操作将优先使用本人账号执行')
     } else if (oauthResult === 'error') {
       showToast('error', 'CodeHub 身份授权未完成或已失败，请重试')
     }
@@ -405,6 +409,8 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         isLoadingCompliance={actions.isLoadingCompliance}
         isAuditingCompliance={actions.isAuditingCompliance}
         rollingBackLogId={actions.rollingBackLogId}
+        oauthStatus={actions.oauthStatus}
+        isRevokingIdentity={actions.isRevokingOAuth}
         busyActionRepoId={actions.busyActionRepoId}
         archTree={data.archTree}
         exemptRepoTags={data.exemptRepoTags}
@@ -440,6 +446,8 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         onTriggerComplianceAudit={actions.handleTriggerComplianceAudit}
         onOpenRemediationModal={actions.handleOpenRemediationModal}
         onRollbackRemediation={actions.handleRollbackRemediation}
+        onAuthorizeIdentity={actions.handleAuthorizeCodeHubOAuth}
+        onRevokeIdentity={actions.handleRevokeCodeHubOAuth}
         onCreateComplianceExemption={actions.handleCreateComplianceExemption}
         onRenewComplianceExemption={actions.handleRenewComplianceExemption}
         onRevokeComplianceExemption={actions.handleRevokeComplianceExemption}
@@ -692,12 +700,9 @@ export const ManagedReposPage: React.FC<ManagedReposProps> = ({
         isLoadingPlan={actions.isLoadingRemediationPlan}
         isApplying={actions.isApplyingRemediation}
         oauthStatus={actions.oauthStatus}
-        isRevokingIdentity={actions.isRevokingOAuth}
         onClose={actions.handleCloseRemediationModal}
         onRefreshPlan={actions.handleOpenRemediationModal}
         onApply={actions.handleApplyRemediation}
-        onAuthorizeIdentity={actions.handleAuthorizeCodeHubOAuth}
-        onRevokeIdentity={actions.handleRevokeCodeHubOAuth}
         onOpenEditDrawer={(repo) => {
           actions.handleCloseRemediationModal()
           actions.openEditDrawer(repo)

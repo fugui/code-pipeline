@@ -49,6 +49,7 @@ type ComplianceService struct {
 	pipelineRepo       repositories.PipelineRepository
 	committerRepo      repositories.CommitterRepository
 	cfg                *models.Config
+	oauthResolver      codehub.OAuthTokenResolver
 	authDeniedMu       sync.RWMutex
 	authDeniedCache    map[uint]authDeniedCacheEntry
 	authDeniedCacheTTL time.Duration
@@ -79,6 +80,35 @@ func NewComplianceService(
 		authDeniedCache:    make(map[uint]authDeniedCacheEntry),
 		authDeniedCacheTTL: defaultAuthDeniedCacheTTL,
 	}
+}
+
+// SetOAuthTokenResolver 注入用户 OAuth 凭证解析器（nil 时单仓复检全部回落服务 token）
+func (s *ComplianceService) SetOAuthTokenResolver(resolver codehub.OAuthTokenResolver) {
+	s.oauthResolver = resolver
+}
+
+func (s *ComplianceService) resolveRepoResourcePath(ctx context.Context, repo *models.ManagedRepository) string {
+	if repo == nil {
+		return ""
+	}
+	if p := codehub.ResolveRepoResourcePath(repo, ""); p != "" && (strings.Contains(p, "/") || repo.ManagedGroupID == 0) {
+		return p
+	}
+	groupPath := strings.Trim(strings.TrimSpace(repo.ManagedGroup.FullPath), "/")
+	if groupPath == "" && repo.ManagedGroupID != 0 && s.managedRepo != nil {
+		if loaded, err := s.managedRepo.FindByIDPreloaded(ctx, repo.ID); err == nil && loaded != nil {
+			groupPath = strings.Trim(strings.TrimSpace(loaded.ManagedGroup.FullPath), "/")
+		}
+	}
+	return codehub.ResolveRepoResourcePath(repo, groupPath)
+}
+
+func (s *ComplianceService) resolveIdentity(ctx context.Context, userID uint, repo *models.ManagedRepository) (codehub.Client, string) {
+	repoPath := ""
+	if repo != nil && s.oauthResolver != nil && s.oauthResolver.Enabled() && userID != 0 {
+		repoPath = s.resolveRepoResourcePath(ctx, repo)
+	}
+	return codehub.ResolveIdentityClient(ctx, s.codehubClient, s.oauthResolver, s.cfg, userID, repoPath)
 }
 
 // WithAuthDeniedCacheTTL 覆写后台巡检 401/403 仓库负缓存的有效期（<= 0 表示禁用负缓存）
@@ -171,8 +201,12 @@ func calculateGrade(score int) string {
 	}
 }
 
-// AuditRepoCompliance 对单个仓库执行 Fail-Closed 四态合规检查并生成按日快照报告
+// AuditRepoCompliance 对单个仓库执行 Fail-Closed 四态合规检查并生成按日快照报告（使用公共服务账号）
 func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *models.ManagedRepository, baseline *models.ComplianceBaseline) (*models.RepoComplianceReport, error) {
+	return s.auditRepoComplianceWithClient(ctx, repo, baseline, s.codehubClient, false)
+}
+
+func (s *ComplianceService) auditRepoComplianceWithClient(ctx context.Context, repo *models.ManagedRepository, baseline *models.ComplianceBaseline, client codehub.Client, isUserIdentity bool) (*models.RepoComplianceReport, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -205,8 +239,9 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 		whErr                   error
 	)
 
-	hasCodeHubBase := s.codehubClient != nil && (s.cfg == nil || strings.TrimSpace(s.cfg.CodeHub.BaseURL) != "")
-	hasMembersCfg := s.codehubClient != nil && (s.cfg == nil || strings.TrimSpace(s.cfg.CodeHub.BaseURL) != "" || strings.TrimSpace(s.cfg.CodeHub.GetMembersURL) != "")
+	hasUserBaseURL := isUserIdentity && s.cfg != nil && strings.TrimSpace(s.cfg.CodeHubOAuth.UserAPIBaseURL) != ""
+	hasCodeHubBase := client != nil && (s.cfg == nil || strings.TrimSpace(s.cfg.CodeHub.BaseURL) != "" || hasUserBaseURL)
+	hasMembersCfg := client != nil && (s.cfg == nil || strings.TrimSpace(s.cfg.CodeHub.BaseURL) != "" || strings.TrimSpace(s.cfg.CodeHub.GetMembersURL) != "" || hasUserBaseURL)
 
 	var (
 		needDetail            bool
@@ -259,7 +294,8 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 		madeRemoteCall     bool
 		anyRemoteSucceeded bool
 	)
-	if utils.RateLimitPriorityFromContext(ctx) == utils.RateLimitPriorityBackground {
+	// authDeniedCache 仅针对平台服务账号；用户身份巡检不得读写或清除公共账号负缓存
+	if !isUserIdentity && utils.RateLimitPriorityFromContext(ctx) == utils.RateLimitPriorityBackground {
 		if cachedErr, hit := s.getCachedAuthDeniedErr(repo.ID); hit {
 			authDeniedErr = cachedErr
 		}
@@ -305,7 +341,7 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 			if scErr := shortCircuitErr(); scErr != nil {
 				rdErr = scErr
 			} else {
-				remoteDetail, rdErr = s.codehubClient.GetRemoteRepoDetail(ctx, repoStrID)
+				remoteDetail, rdErr = client.GetRemoteRepoDetail(ctx, repoStrID)
 				recordShortCircuitErr(rdErr)
 			}
 		}
@@ -313,7 +349,7 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 			if scErr := shortCircuitErr(); scErr != nil {
 				msErr = scErr
 			} else {
-				remoteMRSetting, msErr = s.codehubClient.GetRemoteMrSetting(ctx, repoStrID)
+				remoteMRSetting, msErr = client.GetRemoteMrSetting(ctx, repoStrID)
 				recordShortCircuitErr(msErr)
 			}
 		}
@@ -321,7 +357,7 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 			if scErr := shortCircuitErr(); scErr != nil {
 				pbErr = scErr
 			} else {
-				remoteProtectedBranches, pbErr = s.codehubClient.GetRemoteProtectedBranches(ctx, repoStrID)
+				remoteProtectedBranches, pbErr = client.GetRemoteProtectedBranches(ctx, repoStrID)
 				recordShortCircuitErr(pbErr)
 			}
 		}
@@ -329,7 +365,7 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 			if scErr := shortCircuitErr(); scErr != nil {
 				vsErr = scErr
 			} else {
-				remoteVerifyServices, vsErr = s.codehubClient.GetRemoteVerifyServices(ctx, repoStrID)
+				remoteVerifyServices, vsErr = client.GetRemoteVerifyServices(ctx, repoStrID)
 				recordShortCircuitErr(vsErr)
 			}
 		}
@@ -343,7 +379,7 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 			if scErr := shortCircuitErr(); scErr != nil {
 				memErr = scErr
 			} else {
-				remoteMembers, memErr = s.codehubClient.GetRemoteRepoMembers(ctx, repoStrID)
+				remoteMembers, memErr = client.GetRemoteRepoMembers(ctx, repoStrID)
 				recordShortCircuitErr(memErr)
 			}
 		} else {
@@ -352,15 +388,15 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 	}
 
 	effectiveCH := s.cfg.EffectiveCodeHubConfig()
-	hasWebhookCfg := s.codehubClient != nil && s.cfg != nil &&
-		(strings.TrimSpace(effectiveCH.BaseURL) != "" || strings.TrimSpace(effectiveCH.GetWebhooksURL) != "") &&
+	hasWebhookCfg := client != nil && s.cfg != nil &&
+		(strings.TrimSpace(effectiveCH.BaseURL) != "" || strings.TrimSpace(effectiveCH.GetWebhooksURL) != "" || hasUserBaseURL) &&
 		strings.TrimSpace(effectiveCH.WebhookCallbackURL) != ""
 	if needWebhook {
 		if hasWebhookCfg {
 			if scErr := shortCircuitErr(); scErr != nil {
 				whErr = scErr
 			} else {
-				whRegistered, whErr = s.codehubClient.CheckWebhookRegistered(ctx, repoStrID, nil)
+				whRegistered, whErr = client.CheckWebhookRegistered(ctx, repoStrID, nil)
 				recordShortCircuitErr(whErr)
 				if whErr == nil && whRegistered != repo.WebhookRegistered {
 					dbCtx, dbCancel := newComplianceDBContext(ctx)
@@ -379,10 +415,12 @@ func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *model
 		}
 	}
 
-	if freshAuthDenied && authDeniedErr != nil {
-		s.setAuthDeniedCache(repo.ID, authDeniedErr)
-	} else if madeRemoteCall && anyRemoteSucceeded && authDeniedErr == nil {
-		s.ClearAuthDeniedCache(repo.ID)
+	if !isUserIdentity {
+		if freshAuthDenied && authDeniedErr != nil {
+			s.setAuthDeniedCache(repo.ID, authDeniedErr)
+		} else if madeRemoteCall && anyRemoteSucceeded && authDeniedErr == nil {
+			s.ClearAuthDeniedCache(repo.ID)
+		}
 	}
 
 	if errors.Is(ctx.Err(), context.Canceled) {
@@ -906,7 +944,7 @@ func hasActiveMatchingVerifyService(services []codehub.RemoteVerifyService, call
 	return false
 }
 
-// AuditSingleRepoByIDAuthorized 校验 Owner/Admin 权限后触发单仓合规巡检
+// AuditSingleRepoByIDAuthorized 校验 Owner/Admin 权限后触发单仓合规巡检（优先使用用户本人 OAuth 凭证）
 func (s *ComplianceService) AuditSingleRepoByIDAuthorized(ctx context.Context, repoID, userID uint, roles []string) (*models.ManagedRepository, *models.RepoComplianceReport, error) {
 	repo, err := s.managedRepo.FindByID(ctx, repoID)
 	if err != nil {
@@ -923,7 +961,34 @@ func (s *ComplianceService) AuditSingleRepoByIDAuthorized(ctx context.Context, r
 	if err != nil {
 		return nil, nil, svcerr.WrapServiceError(http.StatusBadRequest, err.Error(), err)
 	}
-	report, err := s.AuditRepoCompliance(ctx, repo, baseline)
+	client, identity := s.resolveIdentity(ctx, userID, repo)
+	report, err := s.auditRepoComplianceWithClient(ctx, repo, baseline, client, codehub.IsUserIdentity(identity))
+	if err != nil {
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, err.Error(), err)
+	}
+	return repo, report, nil
+}
+
+// AuditSingleRepoWithClient 使用指定 CodeHub 客户端（如已解析的用户 OAuth 客户端）执行单仓合规巡检；
+// client 为 nil 时回落至默认平台服务账号客户端。
+func (s *ComplianceService) AuditSingleRepoWithClient(ctx context.Context, repoID uint, client codehub.Client, isUserIdentity bool) (*models.ManagedRepository, *models.RepoComplianceReport, error) {
+	repo, err := s.managedRepo.FindByID(ctx, repoID)
+	if err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			return nil, nil, svcerr.NewServiceError(http.StatusNotFound, "仓库不存在")
+		}
+		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, "查询仓库失败", err)
+	}
+
+	baseline, err := s.ResolveBaselineForRepo(ctx, repo)
+	if err != nil {
+		return nil, nil, svcerr.WrapServiceError(http.StatusBadRequest, err.Error(), err)
+	}
+	if client == nil {
+		client = s.codehubClient
+		isUserIdentity = false
+	}
+	report, err := s.auditRepoComplianceWithClient(ctx, repo, baseline, client, isUserIdentity)
 	if err != nil {
 		return nil, nil, svcerr.WrapServiceError(http.StatusInternalServerError, err.Error(), err)
 	}

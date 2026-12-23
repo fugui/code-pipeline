@@ -8,6 +8,7 @@ import {
 } from '../../../utils/approvalHelpers'
 import {
   buildOAuthReturnToPath,
+  isRepoCoveredByOAuthGrant,
   resolveManagedRepoResourcePath,
 } from '../../../utils/complianceHelpers'
 import {
@@ -176,11 +177,16 @@ export function useManagedRepoActions({
   const [remediationResult, setRemediationResult] = useState<RemediationExecutionResponse | null>(null)
   const [isLoadingRemediationPlan, setIsLoadingRemediationPlan] = useState(false)
   const [isApplyingRemediation, setIsApplyingRemediation] = useState(false)
-  // CodeHub OAuth 用户身份授权状态（一键合格时决定以本人身份还是服务账号执行）
+  // CodeHub OAuth 用户身份授权状态（侧边抽屉顶部展示；合规诊断/一键合格/分支与成员操作优先使用本人身份）
   const [oauthStatus, setOauthStatus] = useState<CodeHubOAuthStatus | null>(null)
   const [isRevokingOAuth, setIsRevokingOAuth] = useState(false)
   const oauthPopupRef = useRef<Window | null>(null)
   const oauthPopupCleanupRef = useRef<(() => void) | null>(null)
+  const activeTabRef = useRef<ManagedDrawerTab>(activeTab)
+  const oauthStatusRef = useRef<CodeHubOAuthStatus | null>(oauthStatus)
+  const repoMembersErrorRef = useRef<string>('')
+  activeTabRef.current = activeTab
+  oauthStatusRef.current = oauthStatus
   const [rollingBackLogId, setRollingBackLogId] = useState<number | null>(null)
 
   // 批量选择与操作忙碌态
@@ -216,6 +222,7 @@ export function useManagedRepoActions({
   const [repoMembers, setRepoMembers] = useState<ManagedRepoMembersResponse | null>(null)
   const [isLoadingRepoMembers, setIsLoadingRepoMembers] = useState(false)
   const [repoMembersError, setRepoMembersError] = useState('')
+  repoMembersErrorRef.current = repoMembersError
   const membersRequestRepoIdRef = useRef<number | null>(null)
 
   // 未合并分支强二次确认弹窗状态
@@ -404,6 +411,19 @@ export function useManagedRepoActions({
     [systemSubsystems],
   )
 
+  const fetchOAuthStatus = useCallback(
+    async () => {
+      try {
+        const st = await getCodeHubOAuthStatus({ apiBase, token })
+        setOauthStatus(st)
+      } catch {
+        // 状态获取失败不阻断修复流程，仅不展示身份提示
+        setOauthStatus(null)
+      }
+    },
+    [apiBase, token],
+  )
+
   const handleOpenControlDrawer = useCallback(
     (repo: ManagedRepository, targetTab: ManagedDrawerTab = 'links') => {
       setActiveRepo(repo)
@@ -425,6 +445,7 @@ export function useManagedRepoActions({
       setRepoMembersError('')
       setIsLoadingRepoMembers(false)
       fetchBranchAudits(repo.id)
+      void fetchOAuthStatus()
       setActiveTab(targetTab)
       if (targetTab === 'links') {
         fetchArchTree()
@@ -436,7 +457,7 @@ export function useManagedRepoActions({
         void fetchRepoMembers(repo.id, true)
       }
     },
-    [initEditFormForRepo, fetchBranchAudits, fetchArchTree, fetchRepoComplianceData, fetchRepoMembers],
+    [initEditFormForRepo, fetchBranchAudits, fetchOAuthStatus, fetchArchTree, fetchRepoComplianceData, fetchRepoMembers],
   )
 
   const handleDrawerTabChange = useCallback(
@@ -489,19 +510,6 @@ export function useManagedRepoActions({
     [apiBase, token, onComplianceReportUpdated, showToast],
   )
 
-  const fetchOAuthStatus = useCallback(
-    async () => {
-      try {
-        const st = await getCodeHubOAuthStatus({ apiBase, token })
-        setOauthStatus(st)
-      } catch {
-        // 状态获取失败不阻断修复流程，仅不展示身份提示
-        setOauthStatus(null)
-      }
-    },
-    [apiBase, token],
-  )
-
   // 组件卸载时清理未关闭的 OAuth 弹窗监听与轮询定时器
   useEffect(() => {
     return () => {
@@ -512,10 +520,16 @@ export function useManagedRepoActions({
 
   const handleAuthorizeCodeHubOAuth = useCallback(
     async (repoPathOverride?: string) => {
+      const currTab = activeTabRef.current
+      const returnTab: ManagedDrawerTab =
+        currTab === 'compliance' || currTab === 'branches' || currTab === 'acl'
+          ? currTab
+          : 'compliance'
       const returnTo = buildOAuthReturnToPath(
         window.location.pathname,
         window.location.search,
         activeRepo?.id,
+        returnTab,
       )
       const targetRepoPath =
         (repoPathOverride || '').trim() ||
@@ -595,7 +609,10 @@ export function useManagedRepoActions({
         cleanup()
         void fetchOAuthStatus()
         if (status === 'success') {
-          showToast('success', 'CodeHub 本人身份授权成功，后续合规修复将使用本人账号执行')
+          showToast('success', 'CodeHub 本人身份授权成功，后续该仓诊断、修复与分支/成员操作将优先使用本人账号执行')
+          if (activeTabRef.current === 'acl' && activeRepo && repoMembersErrorRef.current) {
+            void fetchRepoMembers(activeRepo.id, true)
+          }
         } else if (status === 'error') {
           showToast('error', 'CodeHub 身份授权未完成或已失败，请重试')
         }
@@ -655,7 +672,7 @@ export function useManagedRepoActions({
         showToast('error', `发起 CodeHub 授权失败: ${getErrorMessage(err, '请求失败')}`)
       }
     },
-    [apiBase, token, activeRepo, remediationPlan?.repo_path, fetchOAuthStatus, showToast],
+    [apiBase, token, activeRepo, remediationPlan?.repo_path, fetchOAuthStatus, fetchRepoMembers, showToast],
   )
 
   const handleRevokeCodeHubOAuth = useCallback(
@@ -666,7 +683,7 @@ export function useManagedRepoActions({
         setOauthStatus((prev) =>
           prev ? { ...prev, authorized: false, status: 'revoked', granted_resources: undefined } : prev,
         )
-        showToast('success', '已解除 CodeHub 授权，后续修复将以平台服务账号执行')
+        showToast('success', '已解除 CodeHub 授权，后续远端操作将回落至平台服务账号执行')
       } catch (err) {
         showToast('error', `解除授权失败: ${getErrorMessage(err, '请求失败')}`)
       } finally {
@@ -687,13 +704,22 @@ export function useManagedRepoActions({
         const plan = await planRepoRemediation(repoId, { apiBase, token })
         setRemediationPlan(plan)
       } catch (err) {
-        showToast('error', `获取一键合格修复方案失败: ${getErrorMessage(err, '预览请求失败')}`)
+        const errMsg = getErrorMessage(err, '预览请求失败')
+        const st = oauthStatusRef.current
+        const repoPath = resolveManagedRepoResourcePath(activeRepo)
+        const covered = st?.authorized === true && isRepoCoveredByOAuthGrant(st.granted_resources, repoPath)
+        const needAuthHint =
+          st?.enabled === true && !covered && /401|403|权限|CH\.00401008/i.test(errMsg)
+        showToast(
+          'error',
+          `获取一键合格修复方案失败: ${errMsg}${needAuthHint ? '。请先在侧边抽屉顶部点击「为当前仓库授权」后再试' : ''}`,
+        )
         setRemediationModalOpen(false)
       } finally {
         setIsLoadingRemediationPlan(false)
       }
     },
-    [apiBase, token, showToast, fetchOAuthStatus],
+    [apiBase, token, activeRepo, showToast, fetchOAuthStatus],
   )
 
   const handleCloseRemediationModal = useCallback(() => {
@@ -1615,6 +1641,7 @@ export function useManagedRepoActions({
     handleApplyRemediation,
     handleRollbackRemediation,
     oauthStatus,
+    fetchOAuthStatus,
     handleAuthorizeCodeHubOAuth,
     handleRevokeCodeHubOAuth,
     isRevokingOAuth,

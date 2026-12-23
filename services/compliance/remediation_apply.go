@@ -158,7 +158,7 @@ func (s *RemediationService) applyInternal(
 	var report *models.RepoComplianceReport
 	var reportIDAfter *uint
 	if actionType != models.RemediationActionInitOnCreate {
-		_, verifiedReport, verifyErr := s.complianceSvc.AuditSingleRepoByID(ctx, repo.ID)
+		_, verifiedReport, verifyErr := s.complianceSvc.AuditSingleRepoWithClient(ctx, repo.ID, client, codehub.IsUserIdentity(identity))
 		if verifyErr != nil {
 			log.Printf("[Remediation] 仓库 %d 自动 Verify 复检告警: %v", repo.ID, verifyErr)
 		} else if verifiedReport != nil {

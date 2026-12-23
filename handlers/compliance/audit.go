@@ -6,6 +6,7 @@ import (
 	"code-pipeline/handlers/httpx"
 	"code-pipeline/models"
 	"code-pipeline/repositories"
+	"code-pipeline/services/clients/codehub"
 	"fmt"
 	"github.com/gin-gonic/gin"
 	"net/http"
@@ -210,7 +211,8 @@ func (h *Handler) TriggerRepoRemoteProtectionCheck(c *gin.Context) {
 		return
 	}
 
-	if err := h.complianceSvc.GetRemoteProtectionStatus(c.Request.Context(), uint(id)); err != nil {
+	ctx := codehub.WithOAuthUserID(c.Request.Context(), commonAuth.GetUserContext(c).UserID)
+	if err := h.complianceSvc.GetRemoteProtectionStatus(ctx, uint(id)); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}

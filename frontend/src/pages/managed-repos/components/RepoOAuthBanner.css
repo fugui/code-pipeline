@@ -1,0 +1,54 @@
+/* ==========================================================================
+   RepoOAuthBanner 侧边抽屉顶部 CodeHub 身份授权横幅样式 (BEM: .code-mrepo-oauth-*)
+   严格使用 @code/common theme.css 语义 Token，零硬编码色值，零固定定位与 z-index
+   ========================================================================== */
+
+.code-mrepo-oauth-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-text-primary);
+}
+
+.code-mrepo-oauth-banner--success {
+  background: var(--color-success-subtle);
+  border: 1px solid var(--color-success-border);
+}
+
+.code-mrepo-oauth-banner--warning {
+  background: var(--color-warning-subtle);
+  border: 1px solid var(--color-warning-border);
+}
+
+.code-mrepo-oauth-banner--danger {
+  background: var(--color-danger-subtle);
+  border: 1px solid var(--color-danger-border);
+}
+
+.code-mrepo-oauth-icon {
+  flex-shrink: 0;
+}
+
+.code-mrepo-oauth-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.code-mrepo-oauth-action {
+  margin-left: auto;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.code-mrepo-oauth-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex-shrink: 0;
+}

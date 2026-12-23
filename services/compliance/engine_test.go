@@ -1149,3 +1149,140 @@ func TestAuditRepoCompliance_403ShortCircuitAndNegativeCache(t *testing.T) {
 		t.Fatalf("expected remote requests after negative cache cleared, got 0")
 	}
 }
+
+func TestAuditSingleRepoByIDAuthorized_PrefersUserOAuthAndIsolatesNegCache(t *testing.T) {
+	db := testutil.SetupIsolatedTestDB(t, "comp_user_oauth_audit")
+	store := repositories.NewStore(db)
+	ctx := context.Background()
+
+	var (
+		mu           sync.Mutex
+		svcHits      int
+		userAuths    []string
+		userPrivs    []string
+		userForce403 atomic.Bool
+	)
+	svcSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		svcHits++
+		mu.Unlock()
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error_code":"CH.00401008","error_msg":"service no perm"}`))
+	}))
+	defer svcSrv.Close()
+
+	userSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		userAuths = append(userAuths, r.Header.Get("Authorization"))
+		userPrivs = append(userPrivs, r.Header.Get("private-token"))
+		mu.Unlock()
+		if userForce403.Load() {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"message":"expired"}`))
+			return
+		}
+		switch r.URL.Path {
+		case "/projects/202":
+			_, _ = w.Write([]byte(`{"id":202,"visibility":"private","security":"confidential","request_access_enabled":false}`))
+		case "/projects/202/merge_requests/setting":
+			_, _ = w.Write([]byte(`{"merge_request_setting":{"disable_merge_by_self":true}}`))
+		default:
+			_, _ = w.Write([]byte(`[]`))
+		}
+	}))
+	defer userSrv.Close()
+
+	mg := models.ManagedGroup{ID: 1, Name: "CMC", Path: "CMC", FullPath: "CMC"}
+	db.Create(&mg)
+	repo := models.ManagedRepository{
+		ID: 202, ManagedGroupID: 1, Name: "user-oauth-repo", OwnerID: 10,
+		DefaultBranch: "master", IsActive: true,
+	}
+	db.Create(&repo)
+
+	rules := []models.ComplianceRule{
+		{Dimension: "global_config", CheckKey: "private_repo_required", Label: "私有仓", Severity: "critical", Enabled: true},
+		{Dimension: "mr_review_security", CheckKey: "disable_merge_by_self", Label: "禁止自合", Severity: "critical", Enabled: true},
+	}
+	rulesJSON, _ := json.Marshal(rules)
+	baseline := &models.ComplianceBaseline{Name: "user-oauth-base", Rules: rulesJSON, GroupIDs: datatypes.JSON(`[]`)}
+	db.Create(baseline)
+
+	cfg := &models.Config{}
+	cfg.CodeHub.BaseURL = svcSrv.URL
+	cfg.CodeHub.Headers = map[string]string{"private-token": "svc-token"}
+	cfg.CodeHubOAuth.Enabled = true
+	cfg.CodeHubOAuth.UserAPIBaseURL = userSrv.URL
+
+	chClient := codehub.NewHTTPClient(cfg.EffectiveCodeHubConfig(), svcSrv.Client())
+	svc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, store.CodeRepos, store.Pipelines, store.Committers, cfg).
+		WithAuthDeniedCacheTTL(time.Minute)
+
+	resolver := &fakeOAuthTokenResolver{
+		enabled:          true,
+		tokens:           map[uint]string{10: "usr-audit-tok"},
+		errs:             map[uint]error{},
+		grantedResources: map[uint][]string{10: {"CMC/user-oauth-repo"}},
+	}
+	svc.SetOAuthTokenResolver(resolver)
+
+	// 1. 先让公共账号触发 403 写入负缓存
+	bgCtx := utils.WithRateLimitPriority(ctx, utils.RateLimitPriorityBackground)
+	repBg, err := svc.AuditRepoCompliance(bgCtx, &repo, baseline)
+	if err != nil {
+		t.Fatalf("bg audit failed: %v", err)
+	}
+	if repBg.UnknownChecks != 2 {
+		t.Fatalf("expected 2 unknown for service account, got %d", repBg.UnknownChecks)
+	}
+	mu.Lock()
+	svcHits = 0
+	mu.Unlock()
+
+	// 2. 用户已授权当前仓：走用户 Bearer 且不剥离公共账号负缓存（成功）
+	_, repUser, err := svc.AuditSingleRepoByIDAuthorized(ctx, 202, 10, []string{"user"})
+	if err != nil {
+		t.Fatalf("user authorized audit failed: %v", err)
+	}
+	if repUser.UnknownChecks != 0 || repUser.PassedChecks != 2 {
+		t.Fatalf("expected 2 passed 0 unknown with user token, got passed=%d unknown=%d", repUser.PassedChecks, repUser.UnknownChecks)
+	}
+	mu.Lock()
+	if len(userAuths) == 0 || userAuths[0] != "Bearer usr-audit-tok" || userPrivs[0] != "" {
+		mu.Unlock()
+		t.Fatalf("expected Bearer without private-token, auth=%v priv=%v", userAuths, userPrivs)
+	}
+	if svcHits != 0 {
+		mu.Unlock()
+		t.Fatalf("expected 0 service hits when user oauth covered repo, got %d", svcHits)
+	}
+	mu.Unlock()
+
+	// 3. 验证公共账号负缓存未被用户成功清除：再次后台巡检仍为 0 次 service HTTP 请求
+	_, err = svc.AuditRepoCompliance(bgCtx, &repo, baseline)
+	if err != nil {
+		t.Fatalf("second bg audit failed: %v", err)
+	}
+	mu.Lock()
+	if svcHits != 0 {
+		mu.Unlock()
+		t.Fatalf("expected service negative cache intact (0 hits), got %d", svcHits)
+	}
+	mu.Unlock()
+
+	// 4. 用户仅授权其他仓时回落服务账号
+	resolver.grantedResources[10] = []string{"CMC/other-repo"}
+	_, repMismatch, err := svc.AuditSingleRepoByIDAuthorized(ctx, 202, 10, []string{"user"})
+	if err != nil {
+		t.Fatalf("mismatch audit failed: %v", err)
+	}
+	if repMismatch.UnknownChecks != 2 {
+		t.Fatalf("expected 2 unknown on service fallback, got %d", repMismatch.UnknownChecks)
+	}
+	mu.Lock()
+	if svcHits == 0 {
+		mu.Unlock()
+		t.Fatalf("expected service hits on resource mismatch fallback")
+	}
+	mu.Unlock()
+}

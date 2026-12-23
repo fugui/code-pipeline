@@ -170,6 +170,10 @@ func NewContainer(db *gorm.DB, cfg *models.Config, opts *ContainerOptions) *Cont
 	}
 	if oauthMgr != nil {
 		remediationSvc.SetOAuthTokenResolver(oauthMgr)
+		complianceSvc.SetOAuthTokenResolver(oauthMgr)
+		if gormAuditor, ok := branchAuditor.(*reposvc.GormBranchAuditor); ok {
+			gormAuditor.SetOAuthTokenResolver(oauthMgr, cfg)
+		}
 	}
 
 	// bench 克隆走 30 分钟仓级 CI token（仅 OAuth 启用时注入；换发失败时 code-bench 回落既有凭证）
@@ -191,6 +195,9 @@ func NewContainer(db *gorm.DB, cfg *models.Config, opts *ContainerOptions) *Cont
 	managedReposSvc.SetApprovalRepo(store.Approvals)
 	managedReposSvc.SetBranchClaimNotifier(governanceSvc)
 	managedReposSvc.SetConfig(cfg)
+	if oauthMgr != nil {
+		managedReposSvc.SetOAuthTokenResolver(oauthMgr)
+	}
 
 	mrSvc := pipelinesvc.NewMRService(store.MrExec)
 	mrSvc.SetConfig(cfg)

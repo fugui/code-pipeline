@@ -438,18 +438,19 @@ export function isRepoCoveredByOAuthGrant(
 }
 
 /**
- * 构造 CodeHub OAuth 授权回调后的站内回跳路径，清理旧结果参数并保留当前代码仓合规抽屉上下文。
+ * 构造 CodeHub OAuth 授权回调后的站内回跳路径，清理旧结果参数并保留当前代码仓抽屉上下文。
  */
 export function buildOAuthReturnToPath(
   pathname: string,
   search: string,
   repoId?: number | null,
+  tab: string = 'compliance',
 ): string {
   const params = new URLSearchParams(search);
   params.delete('codehub_oauth');
   if (repoId && Number.isInteger(repoId) && repoId > 0) {
     params.set('repo_id', String(repoId));
-    params.set('tab', 'compliance');
+    params.set('tab', tab || 'compliance');
   }
   const qs = params.toString();
   return `${pathname}${qs ? `?${qs}` : ''}`;

@@ -3,6 +3,7 @@ package compliance
 import (
 	"code-pipeline/models"
 	"code-pipeline/repositories"
+	"code-pipeline/services/clients/codehub"
 	"code-pipeline/services/svcerr"
 	"context"
 	"errors"
@@ -128,19 +129,27 @@ func (s *ComplianceService) GetManagedDashboardStats(ctx context.Context) (*Mana
 	}, nil
 }
 
-// GetRemoteProtectionStatus 从远程 Git API 查询仓库保护分支状态并更新本地缓存
+// GetRemoteProtectionStatus 从远程 Git API 查询仓库保护分支状态并更新本地缓存（优先使用上下文中的用户 OAuth 凭证）
 func (s *ComplianceService) GetRemoteProtectionStatus(ctx context.Context, repoID uint) error {
-	if s.codehubClient == nil {
+	client := s.codehubClient
+	if userID := codehub.OAuthUserIDFromContext(ctx); userID > 0 && s.oauthResolver != nil && s.oauthResolver.Enabled() {
+		if s.managedRepo != nil {
+			if repo, findErr := s.managedRepo.FindByID(ctx, repoID); findErr == nil && repo != nil {
+				client, _ = s.resolveIdentity(ctx, userID, repo)
+			}
+		}
+	}
+	if client == nil {
 		return errors.New("codehub client is not initialized")
 	}
 	repoStrID := strconv.Itoa(int(repoID))
 
-	branchCount, err := s.codehubClient.GetRemoteProjectBranchCount(ctx, repoStrID)
+	branchCount, err := client.GetRemoteProjectBranchCount(ctx, repoStrID)
 	if err != nil {
 		return fmt.Errorf("获取远程分支总数失败: %w", err)
 	}
 
-	branches, err := s.codehubClient.GetRemoteBranchesDetail(ctx, repoStrID, branchCount)
+	branches, err := client.GetRemoteBranchesDetail(ctx, repoStrID, branchCount)
 	if err != nil {
 		return fmt.Errorf("获取远程分支详情失败: %w", err)
 	}

@@ -23,6 +23,7 @@ import { deriveGroupWebUrl, normalizeRepoWebUrl } from '../../../utils/repoLinks
 import type {
   ApprovalArchBindingItem,
   ArchTreeNodeOption,
+  CodeHubOAuthStatus,
   ComplianceExemption,
   ComplianceRemediationLog,
   RepoComplianceReport,
@@ -41,6 +42,7 @@ import { DrawerAclTab } from './DrawerAclTab'
 import { DrawerLinksTab } from './DrawerLinksTab'
 import { DrawerComplianceTab } from './DrawerComplianceTab'
 import { DrawerSettingsTab } from './DrawerSettingsTab'
+import { RepoOAuthBanner } from './RepoOAuthBanner'
 
 export interface RepoDetailDrawerProps {
   activeRepo: ManagedRepository | null
@@ -64,6 +66,8 @@ export interface RepoDetailDrawerProps {
   isLoadingCompliance: boolean
   isAuditingCompliance: boolean
   rollingBackLogId: number | null
+  oauthStatus: CodeHubOAuthStatus | null
+  isRevokingIdentity: boolean
   busyActionRepoId: number | null
   archTree: ArchTreeNodeOption[]
   exemptRepoTags: string[]
@@ -94,6 +98,8 @@ export interface RepoDetailDrawerProps {
   onTriggerComplianceAudit: (repoId: number) => void
   onOpenRemediationModal: (repoId: number) => void
   onRollbackRemediation: (repoId: number, log: ComplianceRemediationLog) => void
+  onAuthorizeIdentity: (repoPath?: string) => void
+  onRevokeIdentity: () => void
   onCreateComplianceExemption: (repoId: number, payload: { check_key: string; reason: string; expires_at: string }) => Promise<void>
   onRenewComplianceExemption: (repoId: number, exemptionId: number, payload: { expires_at: string; reason: string }) => Promise<void>
   onRevokeComplianceExemption: (repoId: number, exemptionId: number) => Promise<void>
@@ -145,6 +151,8 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
   isLoadingCompliance,
   isAuditingCompliance,
   rollingBackLogId,
+  oauthStatus,
+  isRevokingIdentity,
   busyActionRepoId,
   archTree,
   exemptRepoTags,
@@ -175,6 +183,8 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
   onTriggerComplianceAudit,
   onOpenRemediationModal,
   onRollbackRemediation,
+  onAuthorizeIdentity,
+  onRevokeIdentity,
   onCreateComplianceExemption,
   onRenewComplianceExemption,
   onRevokeComplianceExemption,
@@ -416,6 +426,16 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
             )}
           </div>
 
+          {(effectiveTab === 'compliance' || effectiveTab === 'branches' || effectiveTab === 'acl') && (
+            <RepoOAuthBanner
+              activeRepo={activeRepo}
+              oauthStatus={oauthStatus}
+              isRevokingIdentity={isRevokingIdentity}
+              onAuthorizeIdentity={onAuthorizeIdentity}
+              onRevokeIdentity={onRevokeIdentity}
+            />
+          )}
+
           {effectiveTab === 'branches' && (
             <DrawerBranchesTab
               activeRepo={activeRepo}
@@ -493,6 +513,7 @@ export const RepoDetailDrawer: React.FC<RepoDetailDrawerProps> = ({
               rollingBackLogId={rollingBackLogId}
               isAdmin={isAdmin}
               canOperate={canOperateCompliance}
+              oauthEnabled={oauthStatus?.enabled === true}
               onTriggerComplianceAudit={onTriggerComplianceAudit}
               onOpenRemediationModal={onOpenRemediationModal}
               onRollbackRemediation={onRollbackRemediation}

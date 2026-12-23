@@ -52,6 +52,7 @@ export interface DrawerComplianceTabProps {
   rollingBackLogId: number | null
   isAdmin: boolean
   canOperate: boolean
+  oauthEnabled?: boolean
   onTriggerComplianceAudit: (repoId: number) => void
   onOpenRemediationModal: (repoId: number) => void
   onRollbackRemediation: (repoId: number, log: ComplianceRemediationLog) => void
@@ -140,6 +141,7 @@ export const DrawerComplianceTab: React.FC<DrawerComplianceTabProps> = ({
   rollingBackLogId,
   isAdmin,
   canOperate,
+  oauthEnabled = false,
   onTriggerComplianceAudit,
   onOpenRemediationModal,
   onRollbackRemediation,
@@ -602,7 +604,8 @@ export const DrawerComplianceTab: React.FC<DrawerComplianceTabProps> = ({
           <AlertTriangle size={15} className="code-mrepo-comp-alert-icon--warning" />
           <div>
             <strong>部分检查项远端采集异常（共 {summary.unknown} 项），当前得分仅供参考。</strong>
-            若错误提示包含 <code>CH.00401008</code>，请联系平台管理员为服务账号授予该代码仓访问或写权限。
+            若错误提示包含 <code>CH.00401008</code>，请联系平台管理员为服务账号授予该代码仓访问或写权限
+            {oauthEnabled ? '，也可点击上方「为当前仓库授权」以本人权限重新点击「立即复检」。' : '。'}
           </div>
         </div>
       )}
