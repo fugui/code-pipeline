@@ -19,41 +19,104 @@ import (
 	"code-pipeline/utils"
 )
 
-// fakeOAuthTokenRepo 内存版 OAuth 凭证仓储
+// fakeOAuthTokenRepo 内存版多仓 OAuth 凭证仓储
 type fakeOAuthTokenRepo struct {
 	mu             sync.Mutex
-	recs           map[uint]*models.UserOAuthToken
+	recs           map[string]*models.UserOAuthToken
 	nextID         uint
+	seq            uint
 	notFoundOnList bool
 }
 
 func newFakeOAuthTokenRepo() *fakeOAuthTokenRepo {
-	return &fakeOAuthTokenRepo{recs: make(map[uint]*models.UserOAuthToken)}
+	return &fakeOAuthTokenRepo{recs: make(map[string]*models.UserOAuthToken)}
 }
 
-func (f *fakeOAuthTokenRepo) FindByUser(_ context.Context, userID uint, _ string) (*models.UserOAuthToken, error) {
+func fakeOAuthKey(userID uint, provider, resourceKey string) string {
+	return fmt.Sprintf("%d|%s|%s", userID, provider, resourceKey)
+}
+
+func (f *fakeOAuthTokenRepo) FindByUser(_ context.Context, userID uint, provider string) (*models.UserOAuthToken, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	rec, ok := f.recs[userID]
-	if !ok {
+	var best *models.UserOAuthToken
+	for _, rec := range f.recs {
+		if rec.UserID == userID && (provider == "" || rec.Provider == provider) {
+			if best == nil || rec.UpdatedAt.After(best.UpdatedAt) || (rec.UpdatedAt.Equal(best.UpdatedAt) && rec.ID > best.ID) {
+				best = rec
+			}
+		}
+	}
+	if best == nil {
 		return nil, repositories.ErrNotFound
 	}
-	cp := *rec
+	cp := *best
 	return &cp, nil
+}
+
+func (f *fakeOAuthTokenRepo) ListByUser(_ context.Context, userID uint, provider string) ([]models.UserOAuthToken, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []models.UserOAuthToken
+	for _, rec := range f.recs {
+		if rec.UserID == userID && (provider == "" || rec.Provider == provider) {
+			out = append(out, *rec)
+		}
+	}
+	// 按 UpdatedAt DESC, ID DESC
+	for i := 0; i < len(out); i++ {
+		for j := i + 1; j < len(out); j++ {
+			if out[j].UpdatedAt.After(out[i].UpdatedAt) || (out[j].UpdatedAt.Equal(out[i].UpdatedAt) && out[j].ID > out[i].ID) {
+				out[i], out[j] = out[j], out[i]
+			}
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeOAuthTokenRepo) FindByID(_ context.Context, id uint) (*models.UserOAuthToken, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, rec := range f.recs {
+		if rec.ID == id {
+			cp := *rec
+			return &cp, nil
+		}
+	}
+	return nil, repositories.ErrNotFound
+}
+
+func (f *fakeOAuthTokenRepo) ListActiveByProvider(_ context.Context, provider string) ([]models.UserOAuthToken, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []models.UserOAuthToken
+	for _, rec := range f.recs {
+		if (provider == "" || rec.Provider == provider) && rec.Status == models.OAuthTokenStatusActive {
+			out = append(out, *rec)
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeOAuthTokenRepo) Upsert(_ context.Context, token *models.UserOAuthToken) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if existing, ok := f.recs[token.UserID]; ok {
+	if token.ResourceKey == "" && strings.TrimSpace(token.GrantedResources) != "" {
+		token.ResourceKey = models.NormalizeCodeHubOAuthResourceKey(token.GrantedResources)
+	}
+	key := fakeOAuthKey(token.UserID, token.Provider, token.ResourceKey)
+	if existing, ok := f.recs[key]; ok {
 		token.ID = existing.ID
 	} else {
-		// 新记录分配唯一 ID：UpdateRefreshed/UpdateStatus 按 ID 定位，ID 恒 0 会在多用户场景下误伤他人记录
 		f.nextID++
 		token.ID = f.nextID
 	}
+	if token.UpdatedAt.IsZero() {
+		f.seq++
+		token.UpdatedAt = time.Unix(1700000000+int64(f.seq), 0)
+	}
 	cp := *token
-	f.recs[token.UserID] = &cp
+	f.recs[key] = &cp
 	return nil
 }
 
@@ -87,10 +150,21 @@ func (f *fakeOAuthTokenRepo) UpdateStatus(_ context.Context, id uint, status, la
 	return repositories.ErrNotFound
 }
 
-func (f *fakeOAuthTokenRepo) Delete(_ context.Context, userID uint, _ string) error {
+func (f *fakeOAuthTokenRepo) Delete(_ context.Context, userID uint, provider string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	delete(f.recs, userID)
+	for k, rec := range f.recs {
+		if rec.UserID == userID && (provider == "" || rec.Provider == provider) {
+			delete(f.recs, k)
+		}
+	}
+	return nil
+}
+
+func (f *fakeOAuthTokenRepo) DeleteByResource(_ context.Context, userID uint, provider, resourceKey string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.recs, fakeOAuthKey(userID, provider, resourceKey))
 	return nil
 }
 
@@ -279,7 +353,7 @@ func TestOAuthTokenManager_ResolveThreeStates(t *testing.T) {
 
 	// 3) 进入刷新窗口 → refreshed（access_token 距过期 < refresh_before）
 	repo.mu.Lock()
-	repo.recs[1].ExpiresAt = time.Now().Add(2 * time.Hour) // < refresh_before(24h)
+	repo.recs[fakeOAuthKey(1, OAuthProvider, "")].ExpiresAt = time.Now().Add(2 * time.Hour) // < refresh_before(24h)
 	repo.mu.Unlock()
 
 	tok, source, err = mgr.ResolveAccessToken(ctx, 1)
@@ -292,7 +366,7 @@ func TestOAuthTokenManager_ResolveThreeStates(t *testing.T) {
 
 	// 4) 状态非 active → 不可用
 	repo.mu.Lock()
-	repo.recs[1].Status = models.OAuthTokenStatusRevoked
+	repo.recs[fakeOAuthKey(1, OAuthProvider, "")].Status = models.OAuthTokenStatusRevoked
 	repo.mu.Unlock()
 	if _, _, err := mgr.ResolveAccessToken(ctx, 1); !errors.Is(err, ErrOAuthUnavailable) {
 		t.Fatalf("expected ErrOAuthUnavailable for revoked, got %v", err)
@@ -359,7 +433,7 @@ func TestOAuthTokenManager_SingleflightConcurrentRefresh(t *testing.T) {
 	ctx := context.Background()
 	// 把到期时间调进刷新窗口
 	repoShared.mu.Lock()
-	repoShared.recs[9].ExpiresAt = time.Now().Add(time.Hour)
+	repoShared.recs[fakeOAuthKey(9, OAuthProvider, "")].ExpiresAt = time.Now().Add(time.Hour)
 	repoShared.mu.Unlock()
 
 	var wg sync.WaitGroup
@@ -396,7 +470,7 @@ func TestOAuthTokenManager_RefreshLoopRefreshesExpiring(t *testing.T) {
 	// 授权后把到期时间调进刷新窗口
 	seedOAuthCredential(t, mgr, 11)
 	repo.mu.Lock()
-	repo.recs[11].ExpiresAt = time.Now().Add(time.Hour)
+	repo.recs[fakeOAuthKey(11, OAuthProvider, "")].ExpiresAt = time.Now().Add(time.Hour)
 	repo.mu.Unlock()
 
 	// 直接触发批量刷新（不等待 1h ticker）
@@ -507,7 +581,7 @@ func TestOAuthTokenManager_StatusInvalidAndCacheDecryptFailure(t *testing.T) {
 
 	// 破坏密文，触发缓存命中路径的解密失败
 	repo.mu.Lock()
-	repo.recs[8].AccessTokenEnc = "corrupted-ciphertext"
+	repo.recs[fakeOAuthKey(8, OAuthProvider, "")].AccessTokenEnc = "corrupted-ciphertext"
 	repo.mu.Unlock()
 
 	if _, _, err := mgr.ResolveAccessToken(ctx, 8); err == nil {
@@ -841,5 +915,114 @@ func TestOAuthTokenManager_PopupModeStateLifecycle(t *testing.T) {
 	}
 	if _, okAgain := mgr.ConsumeStateDetailed(state2); okAgain {
 		t.Fatalf("expected state2 to be consumed once")
+	}
+}
+
+func TestOAuthTokenManager_MultiRepoCoexistenceAndRevokeSingle(t *testing.T) {
+	seq := 0
+	mgr, _, _ := newTestOAuthManager(t, func(w http.ResponseWriter, r *http.Request) {
+		seq++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(fmt.Sprintf(`{"access_token":"at-%d","refresh_token":"rt-%d","expires_in":604800}`, seq, seq)))
+	})
+	ctx := context.Background()
+
+	// 同一用户先后授权 repo-a 与 repo-b
+	for _, res := range []string{"CMC/repo-a", "CMC/repo-b"} {
+		authURL, err := mgr.BuildAuthorizeURLWithResources(ctx, 50, "", []string{res})
+		if err != nil {
+			t.Fatalf("BuildAuthorizeURLWithResources(%s): %v", res, err)
+		}
+		u, _ := url.Parse(authURL)
+		if _, err := mgr.ExchangeCallbackDetailed(ctx, "code-"+res, u.Query().Get("state")); err != nil {
+			t.Fatalf("ExchangeCallbackDetailed(%s): %v", res, err)
+		}
+	}
+
+	// 两个仓库均精准命中各自的 token，互不覆盖
+	tokA, _, err := mgr.ResolveAccessTokenForRepo(ctx, 50, "CMC/repo-a")
+	if err != nil || tokA != "at-1" {
+		t.Fatalf("expected repo-a token at-1, got %q err=%v", tokA, err)
+	}
+	tokB, _, err := mgr.ResolveAccessTokenForRepo(ctx, 50, "CMC/repo-b")
+	if err != nil || tokB != "at-2" {
+		t.Fatalf("expected repo-b token at-2, got %q err=%v", tokB, err)
+	}
+	if _, _, err := mgr.ResolveAccessTokenForRepo(ctx, 50, "CMC/repo-c"); !errors.Is(err, ErrOAuthUnavailable) {
+		t.Fatalf("expected ErrOAuthUnavailable for unauthorized repo-c, got %v", err)
+	}
+
+	st := mgr.StatusForRepo(ctx, 50, "CMC/repo-a")
+	if !st.Authorized || len(st.GrantedResources) != 2 || st.HasGlobalGrant {
+		t.Fatalf("unexpected aggregated status: %+v", st)
+	}
+
+	// 仅解除 repo-a，repo-b 仍保持有效
+	if err := mgr.RevokeResource(ctx, 50, "CMC/repo-a"); err != nil {
+		t.Fatalf("RevokeResource: %v", err)
+	}
+	if _, _, err := mgr.ResolveAccessTokenForRepo(ctx, 50, "CMC/repo-a"); !errors.Is(err, ErrOAuthUnavailable) {
+		t.Fatalf("expected repo-a revoked, got %v", err)
+	}
+	if tokB2, _, err := mgr.ResolveAccessTokenForRepo(ctx, 50, "CMC/repo-b"); err != nil || tokB2 != "at-2" {
+		t.Fatalf("expected repo-b still valid at-2, got %q err=%v", tokB2, err)
+	}
+}
+
+func TestOAuthTokenManager_ResolveDelegatedTokensPriority(t *testing.T) {
+	mgr, repo, _ := newTestOAuthManager(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	ctx := context.Background()
+	baseTime := time.Now()
+	seed := func(userID uint, granted, plainToken string, refreshedAt time.Time) {
+		enc, _ := utils.EncryptAESGCM(plainToken, mgr.cfg.EncKey)
+		_ = repo.Upsert(ctx, &models.UserOAuthToken{
+			UserID:           userID,
+			Provider:         OAuthProvider,
+			ResourceKey:      models.NormalizeCodeHubOAuthResourceKey(granted),
+			AccessTokenEnc:   enc,
+			RefreshTokenEnc:  enc,
+			ExpiresAt:        baseTime.Add(72 * time.Hour),
+			GrantedResources: granted,
+			Status:           models.OAuthTokenStatusActive,
+			LastRefreshedAt:  &refreshedAt,
+			UpdatedAt:        refreshedAt,
+		})
+	}
+
+	// Owner=10（较早刷新，但应排第 1）；user=20 精确授权最新；user=30 精确授权较早；user=40 通用授权；user=50 错仓不应出现
+	seed(10, "CMC/target", "tok-owner", baseTime.Add(-10*time.Hour))
+	seed(20, "CMC/target", "tok-20", baseTime.Add(-1*time.Hour))
+	seed(30, "CMC/target", "tok-30", baseTime.Add(-3*time.Hour))
+	seed(40, "", "tok-global", baseTime)
+	seed(50, "CMC/other", "tok-other", baseTime)
+	// user=60/70/80 测试最多 5 个候选上限
+	seed(60, "CMC/target", "tok-60", baseTime.Add(-2*time.Hour))
+	seed(70, "CMC/target", "tok-70", baseTime.Add(-4*time.Hour))
+	seed(80, "CMC/target", "tok-80", baseTime.Add(-5*time.Hour))
+	// user=90 坏密文，跳过且不阻塞后续
+	_ = repo.Upsert(ctx, &models.UserOAuthToken{
+		UserID:           90,
+		Provider:         OAuthProvider,
+		ResourceKey:      "CMC/target",
+		AccessTokenEnc:   "corrupted-cipher",
+		RefreshTokenEnc:  "corrupted-cipher",
+		ExpiresAt:        baseTime.Add(72 * time.Hour),
+		GrantedResources: "CMC/target",
+		Status:           models.OAuthTokenStatusActive,
+		LastRefreshedAt:  &baseTime,
+		UpdatedAt:        baseTime,
+	})
+
+	cands := mgr.ResolveDelegatedTokensForRepo(ctx, "CMC/target", 10)
+	if len(cands) != 5 {
+		t.Fatalf("expected 5 delegated candidates capped, got %d: %+v", len(cands), cands)
+	}
+	wantUsers := []uint{10, 20, 60, 30, 70}
+	for i, want := range wantUsers {
+		if cands[i].UserID != want {
+			t.Fatalf("candidate[%d]: expected user %d, got %d (all=%+v)", i, want, cands[i].UserID, cands)
+		}
 	}
 }

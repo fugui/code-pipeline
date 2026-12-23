@@ -237,7 +237,7 @@ func (h *Handler) CodeHubOAuthCallback(c *gin.Context) {
 	c.String(http.StatusOK, "CodeHub 授权成功（用户 %d），请返回平台查看授权状态", res.UserID)
 }
 
-// GetCodeHubOAuthStatus 返回当前用户的 CodeHub 授权状态（GET /api/codehub/oauth/status，JWT）
+// GetCodeHubOAuthStatus 返回当前用户的 CodeHub 授权状态（GET /api/codehub/oauth/status[?resource=org/repo]，JWT）
 func (h *Handler) GetCodeHubOAuthStatus(c *gin.Context) {
 	mgr := h.oauthMgr
 	if mgr == nil || !mgr.Enabled() {
@@ -249,10 +249,11 @@ func (h *Handler) GetCodeHubOAuthStatus(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "未识别的登录用户"})
 		return
 	}
-	c.JSON(http.StatusOK, mgr.Status(c.Request.Context(), uc.UserID))
+	resource := strings.TrimSpace(c.Query("resource"))
+	c.JSON(http.StatusOK, mgr.StatusForRepo(c.Request.Context(), uc.UserID, resource))
 }
 
-// DeleteCodeHubOAuth 当前用户自助解除 CodeHub 授权（DELETE /api/codehub/oauth，JWT）
+// DeleteCodeHubOAuth 当前用户自助解除 CodeHub 授权（DELETE /api/codehub/oauth[?resource=org/repo]，JWT）
 func (h *Handler) DeleteCodeHubOAuth(c *gin.Context) {
 	mgr := h.oauthMgr
 	if mgr == nil || !mgr.Enabled() {
@@ -264,7 +265,8 @@ func (h *Handler) DeleteCodeHubOAuth(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "未识别的登录用户"})
 		return
 	}
-	if err := mgr.Revoke(c.Request.Context(), uc.UserID); err != nil {
+	resource := strings.TrimSpace(c.Query("resource"))
+	if err := mgr.RevokeResource(c.Request.Context(), uc.UserID, resource); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("解除授权失败: %s", strings.TrimSpace(err.Error()))})
 		return
 	}
@@ -273,13 +275,21 @@ func (h *Handler) DeleteCodeHubOAuth(c *gin.Context) {
 	if targetName == "" {
 		targetName = fmt.Sprintf("user:%d", uc.UserID)
 	}
+	auditDesc := fmt.Sprintf("用户 [%s] 解除 CodeHub OAuth 身份授权", targetName)
+	auditNew := map[string]interface{}{
+		"provider": models.OAuthProviderCodeHub,
+		"status":   models.OAuthTokenStatusRevoked,
+	}
+	msg := "已解除 CodeHub 授权（如需彻底撤销，请在 CodeHub 个人设置中移除应用授权）"
+	if resource != "" {
+		auditDesc = fmt.Sprintf("用户 [%s] 解除仓库 %s 的 CodeHub OAuth 授权", targetName, resource)
+		auditNew["resource"] = resource
+		msg = "已解除当前仓库 CodeHub 授权（不影响其他已授权仓库）"
+	}
 	commonAudit.SetAuditContext(c, "codehub_oauth", "revoke", commonModels.AuditLevelP1,
-		fmt.Sprintf("用户 [%s] 解除 CodeHub OAuth 身份授权", targetName),
+		auditDesc,
 		"user_oauth_token", strconv.FormatUint(uint64(uc.UserID), 10), targetName,
-		nil, map[string]interface{}{
-			"provider": models.OAuthProviderCodeHub,
-			"status":   models.OAuthTokenStatusRevoked,
-		})
+		nil, auditNew)
 
-	c.JSON(http.StatusOK, gin.H{"message": "已解除 CodeHub 授权（如需彻底撤销，请在 CodeHub 个人设置中移除应用授权）"})
+	c.JSON(http.StatusOK, gin.H{"message": msg})
 }

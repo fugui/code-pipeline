@@ -10,12 +10,14 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"code-pipeline/models"
 	"code-pipeline/repositories"
+	"code-pipeline/services/clients/codehub"
 	"code-pipeline/services/svcerr"
 	"code-pipeline/utils"
 
@@ -30,6 +32,9 @@ const oauthStateTTL = 10 * time.Minute
 
 // oauthMaxRefreshFailures 定义连续刷新失败多少次后置 invalid 并停止自动刷新
 const oauthMaxRefreshFailures = 3
+
+// oauthMaxDelegatedCandidates 定义后台只读巡检最多尝试的委托授权候选人数上限
+const oauthMaxDelegatedCandidates = 5
 
 // oauthTokenFetchPath 定义 CodeHub OAuth token 端点相对 TokenURL 的路径
 const oauthTokenFetchPath = "/oauth/token"
@@ -97,7 +102,7 @@ type OAuthTokenManager struct {
 
 	mu       sync.Mutex
 	states   map[string]oauthStateEntry
-	failures map[uint]int
+	failures map[uint]int // key: tokenID (rec.ID)，避免单仓刷新失败波及同用户其他仓
 
 	g singleflight.Group
 
@@ -365,53 +370,36 @@ func (m *OAuthTokenManager) ExchangeCallbackDetailed(ctx context.Context, code, 
 	return res, nil
 }
 
-// ResolveAccessToken 返回用户可用的 CodeHub access_token。
-// source ∈ {"cache","refreshed"}；未授权/失效返回 ErrOAuthUnavailable（调用方回落服务 token）。
-func (m *OAuthTokenManager) ResolveAccessToken(ctx context.Context, userID uint) (token, source string, err error) {
-	if !m.Enabled() {
+func (m *OAuthTokenManager) resolveRecordToken(ctx context.Context, rec *models.UserOAuthToken) (token, source string, err error) {
+	if rec == nil || rec.Status != models.OAuthTokenStatusActive {
 		return "", "", ErrOAuthUnavailable
 	}
-	rec, rErr := m.repo.FindByUser(ctx, userID, OAuthProvider)
-	if rErr != nil {
-		if errors.Is(rErr, repositories.ErrNotFound) {
-			return "", "", ErrOAuthUnavailable
-		}
-		return "", "", fmt.Errorf("failed to query oauth token: %w", rErr)
-	}
-	if rec.Status != models.OAuthTokenStatusActive {
-		return "", "", ErrOAuthUnavailable
-	}
-
 	now := m.now()
 	if now.Add(m.cfg.RefreshBefore).Before(rec.ExpiresAt) {
 		plain, dErr := utils.DecryptAESGCM(rec.AccessTokenEnc, m.cfg.EncKey)
 		if dErr != nil {
 			// 解密失败属于永久性错误（密钥轮换/密文损坏），立即置 invalid 便于用户重新授权
 			if uErr := m.repo.UpdateStatus(ctx, rec.ID, models.OAuthTokenStatusInvalid, "decrypt failed"); uErr != nil {
-				log.Printf("[OAuthTokenManager] Failed to mark token invalid after decrypt error for user %d: %v", userID, uErr)
+				log.Printf("[OAuthTokenManager] Failed to mark token invalid after decrypt error for user %d (tokenID=%d): %v", rec.UserID, rec.ID, uErr)
 			}
 			return "", "", fmt.Errorf("failed to decrypt access token: %w", dErr)
 		}
 		return plain, "cache", nil
 	}
 
-	// 进入刷新窗口或已过期：singleflight 防并发重复刷新；脱离单次请求取消以防连带拖垮同用户并发请求
-	v, vErr, _ := m.g.Do(fmt.Sprintf("oauth-refresh-%d", userID), func() (interface{}, error) {
+	// 进入刷新窗口或已过期：按记录 ID 做 singleflight 防并发重复刷新
+	v, vErr, _ := m.g.Do(fmt.Sprintf("oauth-refresh-rec-%d", rec.ID), func() (interface{}, error) {
 		refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
 		return m.refreshRecord(refreshCtx, rec)
 	})
 	if vErr != nil {
-		// 解密失败属于永久性错误（密钥轮换/密文损坏），计入失败以尽快置 invalid
 		if strings.Contains(vErr.Error(), "failed to decrypt") {
-			m.mu.Lock()
-			m.failures[userID] = oauthMaxRefreshFailures
-			m.mu.Unlock()
 			if uErr := m.repo.UpdateStatus(ctx, rec.ID, models.OAuthTokenStatusInvalid, "decrypt failed"); uErr != nil {
-				log.Printf("[OAuthTokenManager] Failed to mark token invalid after decrypt error for user %d: %v", userID, uErr)
+				log.Printf("[OAuthTokenManager] Failed to mark token invalid after decrypt error for user %d (tokenID=%d): %v", rec.UserID, rec.ID, uErr)
 			}
 			m.mu.Lock()
-			delete(m.failures, userID)
+			delete(m.failures, rec.ID)
 			m.mu.Unlock()
 		}
 		return "", "", vErr
@@ -424,61 +412,325 @@ func (m *OAuthTokenManager) ResolveAccessToken(ctx context.Context, userID uint)
 	return plain, "refreshed", nil
 }
 
-// Status 返回用户授权状态视图（不含任何 token）
+// ResolveAccessToken 返回用户最新可用的 CodeHub access_token（兼容旧调用方）。
+func (m *OAuthTokenManager) ResolveAccessToken(ctx context.Context, userID uint) (token, source string, err error) {
+	return m.ResolveAccessTokenForRepo(ctx, userID, "")
+}
+
+// ResolveAccessTokenForRepo 按目标仓库路径在用户的多仓 OAuth 凭证中精准选取可用 access_token。
+// 优先级：精确覆盖 repoPath 的最新 active 记录 → 通用授权（无 resources 限制）的最新 active 记录。
+func (m *OAuthTokenManager) ResolveAccessTokenForRepo(ctx context.Context, userID uint, repoPath string) (token, source string, err error) {
+	if !m.Enabled() {
+		return "", "", ErrOAuthUnavailable
+	}
+	recs, rErr := m.repo.ListByUser(ctx, userID, OAuthProvider)
+	if rErr != nil {
+		return "", "", fmt.Errorf("failed to query oauth tokens: %w", rErr)
+	}
+	normPath := strings.Trim(strings.TrimSpace(repoPath), "/")
+	var matched *models.UserOAuthToken
+	var globalMatch *models.UserOAuthToken
+	for i := range recs {
+		rec := &recs[i]
+		if rec.Status != models.OAuthTokenStatusActive {
+			continue
+		}
+		if normPath == "" {
+			matched = rec
+			break
+		}
+		granted := models.ParseCodeHubOAuthResources(rec.GrantedResources)
+		if len(granted) == 0 {
+			if globalMatch == nil {
+				globalMatch = rec
+			}
+			continue
+		}
+		if models.ContainsCodeHubOAuthResource(granted, normPath) {
+			matched = rec
+			break
+		}
+	}
+	if matched == nil {
+		matched = globalMatch
+	}
+	if matched == nil {
+		return "", "", ErrOAuthUnavailable
+	}
+	return m.resolveRecordToken(ctx, matched)
+}
+
+// Status 返回用户聚合 CodeHub 授权状态视图（不含任何 token）
 func (m *OAuthTokenManager) Status(ctx context.Context, userID uint) models.UserOAuthStatus {
+	return m.StatusForRepo(ctx, userID, "")
+}
+
+// StatusForRepo 返回用户相对于目标仓库的 CodeHub 授权状态视图（聚合全部已授权仓库清单，并按目标仓库返回匹配有效期/失效原因）。
+func (m *OAuthTokenManager) StatusForRepo(ctx context.Context, userID uint, repoPath string) models.UserOAuthStatus {
 	view := models.UserOAuthStatus{Enabled: m.Enabled()}
 	if !m.Enabled() || userID == 0 {
 		return view
 	}
-	rec, err := m.repo.FindByUser(ctx, userID, OAuthProvider)
-	if err != nil {
+	recs, err := m.repo.ListByUser(ctx, userID, OAuthProvider)
+	if err != nil || len(recs) == 0 {
 		return view
 	}
-	view.Authorized = rec.Status == models.OAuthTokenStatusActive
-	view.Status = rec.Status
-	view.ExpiresAt = &rec.ExpiresAt
-	view.LastRefreshedAt = rec.LastRefreshedAt
-	view.LastRefreshError = rec.LastRefreshError
-	view.GrantedResources = models.ParseCodeHubOAuthResources(rec.GrantedResources)
+
+	normPath := strings.Trim(strings.TrimSpace(repoPath), "/")
+	var (
+		allGranted     []string
+		seenGranted    = make(map[string]struct{})
+		hasGlobalGrant bool
+		firstActive    *models.UserOAuthToken
+		exactActive    *models.UserOAuthToken
+		globalActive   *models.UserOAuthToken
+		exactInvalid   *models.UserOAuthToken
+		firstInvalid   *models.UserOAuthToken
+	)
+
+	for i := range recs {
+		rec := &recs[i]
+		granted := models.ParseCodeHubOAuthResources(rec.GrantedResources)
+		switch rec.Status {
+		case models.OAuthTokenStatusActive:
+			if firstActive == nil {
+				firstActive = rec
+			}
+			if len(granted) == 0 {
+				hasGlobalGrant = true
+				if globalActive == nil {
+					globalActive = rec
+				}
+			} else {
+				for _, g := range granted {
+					ng := strings.Trim(strings.TrimSpace(g), "/")
+					if ng == "" {
+						continue
+					}
+					if _, dup := seenGranted[ng]; !dup {
+						seenGranted[ng] = struct{}{}
+						allGranted = append(allGranted, ng)
+					}
+				}
+				if normPath != "" && exactActive == nil && models.ContainsCodeHubOAuthResource(granted, normPath) {
+					exactActive = rec
+				}
+			}
+		case models.OAuthTokenStatusInvalid:
+			if firstInvalid == nil {
+				firstInvalid = rec
+			}
+			if normPath != "" && exactInvalid == nil && len(granted) > 0 && models.ContainsCodeHubOAuthResource(granted, normPath) {
+				exactInvalid = rec
+			}
+		}
+	}
+
+	view.GrantedResources = allGranted
+	view.HasGlobalGrant = hasGlobalGrant
+
+	if normPath != "" {
+		if matched := exactActive; matched != nil {
+			view.Authorized = true
+			view.Status = matched.Status
+			view.ExpiresAt = &matched.ExpiresAt
+			view.LastRefreshedAt = matched.LastRefreshedAt
+			view.LastRefreshError = matched.LastRefreshError
+			return view
+		}
+		if globalActive != nil {
+			view.Authorized = true
+			view.Status = globalActive.Status
+			view.ExpiresAt = &globalActive.ExpiresAt
+			view.LastRefreshedAt = globalActive.LastRefreshedAt
+			view.LastRefreshError = globalActive.LastRefreshError
+			return view
+		}
+		if exactInvalid != nil {
+			view.Authorized = false
+			view.Status = exactInvalid.Status
+			view.ExpiresAt = &exactInvalid.ExpiresAt
+			view.LastRefreshedAt = exactInvalid.LastRefreshedAt
+			view.LastRefreshError = exactInvalid.LastRefreshError
+			return view
+		}
+		if firstActive != nil {
+			view.Authorized = true
+			view.Status = firstActive.Status
+			view.ExpiresAt = &firstActive.ExpiresAt
+			view.LastRefreshedAt = firstActive.LastRefreshedAt
+			return view
+		}
+		if firstInvalid != nil {
+			view.Authorized = false
+			view.Status = firstInvalid.Status
+			view.ExpiresAt = &firstInvalid.ExpiresAt
+			view.LastRefreshedAt = firstInvalid.LastRefreshedAt
+			view.LastRefreshError = firstInvalid.LastRefreshError
+			return view
+		}
+		view.Status = recs[0].Status
+		return view
+	}
+
+	if firstActive != nil {
+		view.Authorized = true
+		view.Status = firstActive.Status
+		view.ExpiresAt = &firstActive.ExpiresAt
+		view.LastRefreshedAt = firstActive.LastRefreshedAt
+		return view
+	}
+	view.Authorized = false
+	view.Status = recs[0].Status
+	view.ExpiresAt = &recs[0].ExpiresAt
+	view.LastRefreshedAt = recs[0].LastRefreshedAt
+	view.LastRefreshError = recs[0].LastRefreshError
 	return view
 }
 
-// HasGrantedResource 查询用户有效凭证是否包含指定仓库路径的仓库级授权（精确匹配 path）。
+// HasGrantedResource 查询用户全部有效凭证中是否包含指定仓库路径的仓库级授权。
 func (m *OAuthTokenManager) HasGrantedResource(ctx context.Context, userID uint, resourcePath string) (bool, error) {
 	if !m.Enabled() || userID == 0 {
 		return false, nil
 	}
-	target := strings.TrimSpace(resourcePath)
+	target := strings.Trim(strings.TrimSpace(resourcePath), "/")
 	if target == "" {
 		return false, nil
 	}
-	rec, err := m.repo.FindByUser(ctx, userID, OAuthProvider)
+	recs, err := m.repo.ListByUser(ctx, userID, OAuthProvider)
 	if err != nil {
-		if errors.Is(err, repositories.ErrNotFound) {
-			return false, nil
-		}
 		return false, err
 	}
-	if rec.Status != models.OAuthTokenStatusActive {
-		return false, nil
-	}
-	for _, r := range models.ParseCodeHubOAuthResources(rec.GrantedResources) {
-		if r == target {
+	for i := range recs {
+		if recs[i].Status != models.OAuthTokenStatusActive {
+			continue
+		}
+		if models.ContainsCodeHubOAuthResource(models.ParseCodeHubOAuthResources(recs[i].GrantedResources), target) {
 			return true, nil
 		}
 	}
 	return false, nil
 }
 
-// Revoke 用户自助解除授权：删除本地凭证记录（CodeHub 侧撤销需用户自行操作）
+// ResolveDelegatedTokensForRepo 为后台定时只读巡检解析目标仓库可用的委托授权候选列表。
+// 排序优先级：preferredUserID（仓库 Owner）优先 → 仓库精确授权优先于通用授权 → 最近刷新/更新时间倒序 → ID 倒序。
+// 按 UserID 去重，最多返回 oauthMaxDelegatedCandidates 位可用候选。
+func (m *OAuthTokenManager) ResolveDelegatedTokensForRepo(ctx context.Context, repoPath string, preferredUserID uint) []codehub.DelegatedTokenCandidate {
+	if !m.Enabled() {
+		return nil
+	}
+	recs, err := m.repo.ListActiveByProvider(ctx, OAuthProvider)
+	if err != nil || len(recs) == 0 {
+		return nil
+	}
+	normPath := strings.Trim(strings.TrimSpace(repoPath), "/")
+	type matchedEntry struct {
+		rec      models.UserOAuthToken
+		isOwner  bool
+		isScoped bool
+		activeAt time.Time
+	}
+	var matched []matchedEntry
+	for i := range recs {
+		rec := recs[i]
+		granted := models.ParseCodeHubOAuthResources(rec.GrantedResources)
+		isScoped := len(granted) > 0
+		if normPath != "" {
+			if isScoped && !models.ContainsCodeHubOAuthResource(granted, normPath) {
+				continue
+			}
+		} else if isScoped {
+			// 无仓库路径时仅允许通用授权兜底，避免错仓调用
+			continue
+		}
+		activeAt := rec.UpdatedAt
+		if rec.LastRefreshedAt != nil && !rec.LastRefreshedAt.IsZero() {
+			activeAt = *rec.LastRefreshedAt
+		}
+		matched = append(matched, matchedEntry{
+			rec:      rec,
+			isOwner:  preferredUserID > 0 && rec.UserID == preferredUserID,
+			isScoped: isScoped,
+			activeAt: activeAt,
+		})
+	}
+	if len(matched) == 0 {
+		return nil
+	}
+
+	sort.Slice(matched, func(i, j int) bool {
+		if matched[i].isOwner != matched[j].isOwner {
+			return matched[i].isOwner
+		}
+		if matched[i].isScoped != matched[j].isScoped {
+			return matched[i].isScoped
+		}
+		if !matched[i].activeAt.Equal(matched[j].activeAt) {
+			return matched[i].activeAt.After(matched[j].activeAt)
+		}
+		return matched[i].rec.ID > matched[j].rec.ID
+	})
+
+	seenUsers := make(map[uint]struct{}, oauthMaxDelegatedCandidates)
+	out := make([]codehub.DelegatedTokenCandidate, 0, oauthMaxDelegatedCandidates)
+	for i := range matched {
+		if len(out) >= oauthMaxDelegatedCandidates {
+			break
+		}
+		rec := matched[i].rec
+		if _, dup := seenUsers[rec.UserID]; dup {
+			continue
+		}
+		tok, src, rErr := m.resolveRecordToken(ctx, &rec)
+		if rErr != nil || strings.TrimSpace(tok) == "" {
+			log.Printf("[OAuthTokenManager] Skipping delegated token candidate user=%d tokenID=%d for repo=%q: %v", rec.UserID, rec.ID, normPath, rErr)
+			continue
+		}
+		seenUsers[rec.UserID] = struct{}{}
+		out = append(out, codehub.DelegatedTokenCandidate{
+			UserID:  rec.UserID,
+			TokenID: rec.ID,
+			Token:   tok,
+			Source:  src,
+		})
+	}
+	return out
+}
+
+// Revoke 用户自助解除全部 CodeHub 授权：删除本地全部凭证记录
 func (m *OAuthTokenManager) Revoke(ctx context.Context, userID uint) error {
 	if !m.Enabled() {
 		return ErrOAuthUnavailable
 	}
-	m.mu.Lock()
-	delete(m.failures, userID)
-	m.mu.Unlock()
+	if recs, err := m.repo.ListByUser(ctx, userID, OAuthProvider); err == nil {
+		m.mu.Lock()
+		for i := range recs {
+			delete(m.failures, recs[i].ID)
+		}
+		m.mu.Unlock()
+	}
 	return m.repo.Delete(ctx, userID, OAuthProvider)
+}
+
+// RevokeResource 解除用户在指定仓库路径上的 CodeHub 授权；resourcePath 为空时等价于 Revoke。
+func (m *OAuthTokenManager) RevokeResource(ctx context.Context, userID uint, resourcePath string) error {
+	if !m.Enabled() {
+		return ErrOAuthUnavailable
+	}
+	if strings.TrimSpace(resourcePath) == "" {
+		return m.Revoke(ctx, userID)
+	}
+	key := models.NormalizeCodeHubOAuthResourceKey(resourcePath)
+	if recs, err := m.repo.ListByUser(ctx, userID, OAuthProvider); err == nil {
+		m.mu.Lock()
+		for i := range recs {
+			if recs[i].ResourceKey == key {
+				delete(m.failures, recs[i].ID)
+			}
+		}
+		m.mu.Unlock()
+	}
+	return m.repo.DeleteByResource(ctx, userID, OAuthProvider, key)
 }
 
 // CreateCIToken 以用户身份为指定仓库换发 30 分钟仓级 CI token（供 code-bench/code-shield 克隆代码）。
@@ -523,7 +775,16 @@ func (m *OAuthTokenManager) CreateCIToken(ctx context.Context, userID uint, proj
 		},
 		[]int{http.StatusOK, http.StatusCreated}, "CodeHubCreateCIToken")
 	if reqErr != nil {
-		if rec, rErr := m.repo.FindByUser(ctx, userID, OAuthProvider); rErr == nil && rec != nil && strings.TrimSpace(rec.GrantedResources) == "" {
+		hasScopedGrant := false
+		if recs, rErr := m.repo.ListByUser(ctx, userID, OAuthProvider); rErr == nil {
+			for i := range recs {
+				if recs[i].Status == models.OAuthTokenStatusActive && strings.TrimSpace(recs[i].GrantedResources) != "" {
+					hasScopedGrant = true
+					break
+				}
+			}
+		}
+		if !hasScopedGrant {
 			return "", time.Time{}, fmt.Errorf("failed to create CI token (hint: user OAuth token has no repository-level granted_resources; re-authorize with resource_type=project and resources): %w", reqErr)
 		}
 		return "", time.Time{}, fmt.Errorf("failed to create CI token: %w", reqErr)
@@ -598,9 +859,11 @@ func (m *OAuthTokenManager) persistTokens(ctx context.Context, userID uint, resp
 		return fmt.Errorf("failed to encrypt refresh token: %w", err)
 	}
 	now := m.now()
+	resourceKey := models.NormalizeCodeHubOAuthResourceKey(grantedResources)
 	rec := &models.UserOAuthToken{
 		UserID:           userID,
 		Provider:         OAuthProvider,
+		ResourceKey:      resourceKey,
 		AccessTokenEnc:   accessEnc,
 		RefreshTokenEnc:  refreshEnc,
 		TokenType:        tokenType,
@@ -612,9 +875,11 @@ func (m *OAuthTokenManager) persistTokens(ctx context.Context, userID uint, resp
 	if err := m.repo.Upsert(ctx, rec); err != nil {
 		return fmt.Errorf("failed to persist oauth token: %w", err)
 	}
-	m.mu.Lock()
-	delete(m.failures, userID)
-	m.mu.Unlock()
+	if rec.ID > 0 {
+		m.mu.Lock()
+		delete(m.failures, rec.ID)
+		m.mu.Unlock()
+	}
 	if grantedResources != "" {
 		log.Printf("[OAuthTokenManager] Stored CodeHub OAuth credential for user %d, granted_resources=%q, expires at %s", userID, grantedResources, rec.ExpiresAt.Format(time.RFC3339))
 	} else {
@@ -709,11 +974,11 @@ func (m *OAuthTokenManager) refreshRecord(ctx context.Context, rec *models.UserO
 		return nil, fmt.Errorf("failed to persist refreshed token: %w", uErr)
 	}
 	m.mu.Lock()
-	delete(m.failures, rec.UserID)
+	delete(m.failures, rec.ID)
 	m.mu.Unlock()
-	log.Printf("[OAuthTokenManager] Refreshed CodeHub OAuth credential for user %d, expires at %s", rec.UserID, expiresAt.Format(time.RFC3339))
+	log.Printf("[OAuthTokenManager] Refreshed CodeHub OAuth credential for user %d (tokenID=%d, resource=%q), expires at %s", rec.UserID, rec.ID, rec.ResourceKey, expiresAt.Format(time.RFC3339))
 
-	fresh, err := m.repo.FindByUser(ctx, rec.UserID, OAuthProvider)
+	fresh, err := m.repo.FindByID(ctx, rec.ID)
 	if err != nil {
 		// 落库成功但回读失败时返回内存副本，保证本次调用可用
 		cp := *rec
@@ -727,20 +992,20 @@ func (m *OAuthTokenManager) refreshRecord(ctx context.Context, rec *models.UserO
 
 func (m *OAuthTokenManager) recordRefreshFailure(ctx context.Context, rec *models.UserOAuthToken, cause error) {
 	m.mu.Lock()
-	m.failures[rec.UserID]++
-	count := m.failures[rec.UserID]
+	m.failures[rec.ID]++
+	count := m.failures[rec.ID]
 	m.mu.Unlock()
-	log.Printf("[OAuthTokenManager] Refresh failed for user %d (%d/%d): %v", rec.UserID, count, oauthMaxRefreshFailures, cause)
+	log.Printf("[OAuthTokenManager] Refresh failed for user %d (tokenID=%d, %d/%d): %v", rec.UserID, rec.ID, count, oauthMaxRefreshFailures, cause)
 	if count >= oauthMaxRefreshFailures {
 		reason := cause.Error()
 		if len(reason) > 512 {
 			reason = reason[:512]
 		}
 		if uErr := m.repo.UpdateStatus(ctx, rec.ID, models.OAuthTokenStatusInvalid, reason); uErr != nil {
-			log.Printf("[OAuthTokenManager] Failed to mark token invalid for user %d: %v", rec.UserID, uErr)
+			log.Printf("[OAuthTokenManager] Failed to mark token invalid for user %d (tokenID=%d): %v", rec.UserID, rec.ID, uErr)
 		}
 		m.mu.Lock()
-		delete(m.failures, rec.UserID)
+		delete(m.failures, rec.ID)
 		m.mu.Unlock()
 	}
 }
@@ -774,8 +1039,8 @@ func (m *OAuthTokenManager) refreshExpiring(ctx context.Context) {
 	}
 	for i := range recs {
 		rec := &recs[i]
-		// 单用户 singleflight，避免与请求路径的按需刷新重复
-		_, _, _ = m.g.Do(fmt.Sprintf("oauth-refresh-%d", rec.UserID), func() (interface{}, error) {
+		// 按记录 ID 做 singleflight，避免与请求路径的按需刷新重复
+		_, _, _ = m.g.Do(fmt.Sprintf("oauth-refresh-rec-%d", rec.ID), func() (interface{}, error) {
 			fresh, err := m.refreshRecord(ctx, rec)
 			if err != nil {
 				return nil, err

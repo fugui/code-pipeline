@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -23,36 +24,99 @@ import (
 
 type memoryOAuthRepo struct {
 	mu     sync.Mutex
-	recs   map[uint]*models.UserOAuthToken
+	recs   map[string]*models.UserOAuthToken
 	nextID uint
+	seq    uint
 }
 
 func newMemoryOAuthRepo() *memoryOAuthRepo {
-	return &memoryOAuthRepo{recs: make(map[uint]*models.UserOAuthToken)}
+	return &memoryOAuthRepo{recs: make(map[string]*models.UserOAuthToken)}
 }
 
-func (m *memoryOAuthRepo) FindByUser(_ context.Context, userID uint, _ string) (*models.UserOAuthToken, error) {
+func memoryOAuthKey(userID uint, provider, resourceKey string) string {
+	return fmt.Sprintf("%d|%s|%s", userID, provider, resourceKey)
+}
+
+func (m *memoryOAuthRepo) FindByUser(_ context.Context, userID uint, provider string) (*models.UserOAuthToken, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	r, ok := m.recs[userID]
-	if !ok {
+	var best *models.UserOAuthToken
+	for _, r := range m.recs {
+		if r.UserID == userID && (provider == "" || r.Provider == provider) {
+			if best == nil || r.UpdatedAt.After(best.UpdatedAt) || (r.UpdatedAt.Equal(best.UpdatedAt) && r.ID > best.ID) {
+				best = r
+			}
+		}
+	}
+	if best == nil {
 		return nil, repositories.ErrNotFound
 	}
-	cp := *r
+	cp := *best
 	return &cp, nil
+}
+
+func (m *memoryOAuthRepo) ListByUser(_ context.Context, userID uint, provider string) ([]models.UserOAuthToken, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []models.UserOAuthToken
+	for _, r := range m.recs {
+		if r.UserID == userID && (provider == "" || r.Provider == provider) {
+			out = append(out, *r)
+		}
+	}
+	for i := 0; i < len(out); i++ {
+		for j := i + 1; j < len(out); j++ {
+			if out[j].UpdatedAt.After(out[i].UpdatedAt) || (out[j].UpdatedAt.Equal(out[i].UpdatedAt) && out[j].ID > out[i].ID) {
+				out[i], out[j] = out[j], out[i]
+			}
+		}
+	}
+	return out, nil
+}
+
+func (m *memoryOAuthRepo) FindByID(_ context.Context, id uint) (*models.UserOAuthToken, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.recs {
+		if r.ID == id {
+			cp := *r
+			return &cp, nil
+		}
+	}
+	return nil, repositories.ErrNotFound
+}
+
+func (m *memoryOAuthRepo) ListActiveByProvider(_ context.Context, provider string) ([]models.UserOAuthToken, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []models.UserOAuthToken
+	for _, r := range m.recs {
+		if (provider == "" || r.Provider == provider) && r.Status == models.OAuthTokenStatusActive {
+			out = append(out, *r)
+		}
+	}
+	return out, nil
 }
 
 func (m *memoryOAuthRepo) Upsert(_ context.Context, token *models.UserOAuthToken) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if existing, ok := m.recs[token.UserID]; ok {
+	if token.ResourceKey == "" && strings.TrimSpace(token.GrantedResources) != "" {
+		token.ResourceKey = models.NormalizeCodeHubOAuthResourceKey(token.GrantedResources)
+	}
+	key := memoryOAuthKey(token.UserID, token.Provider, token.ResourceKey)
+	if existing, ok := m.recs[key]; ok {
 		token.ID = existing.ID
 	} else {
 		m.nextID++
 		token.ID = m.nextID
 	}
+	if token.UpdatedAt.IsZero() {
+		m.seq++
+		token.UpdatedAt = time.Unix(1700000000+int64(m.seq), 0)
+	}
 	cp := *token
-	m.recs[token.UserID] = &cp
+	m.recs[key] = &cp
 	return nil
 }
 
@@ -86,10 +150,21 @@ func (m *memoryOAuthRepo) UpdateStatus(_ context.Context, id uint, status, lastE
 	return repositories.ErrNotFound
 }
 
-func (m *memoryOAuthRepo) Delete(_ context.Context, userID uint, _ string) error {
+func (m *memoryOAuthRepo) Delete(_ context.Context, userID uint, provider string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.recs, userID)
+	for k, r := range m.recs {
+		if r.UserID == userID && (provider == "" || r.Provider == provider) {
+			delete(m.recs, k)
+		}
+	}
+	return nil
+}
+
+func (m *memoryOAuthRepo) DeleteByResource(_ context.Context, userID uint, provider, resourceKey string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.recs, memoryOAuthKey(userID, provider, resourceKey))
 	return nil
 }
 
@@ -554,5 +629,63 @@ func TestCodeHubOAuthHTTP_PopupModeCallbackHTML(t *testing.T) {
 	r.ServeHTTP(wCbFail, reqCbFail)
 	if wCbFail.Code != http.StatusOK || !strings.Contains(wCbFail.Body.String(), `"status":"error"`) {
 		t.Fatalf("expected 200 error html when code is missing in popup mode, got code=%d body=%s", wCbFail.Code, wCbFail.Body.String())
+	}
+}
+
+func TestCodeHubOAuthHTTP_StatusAndRevokeByResource(t *testing.T) {
+	r, userTok, _ := setupOAuthHandlerRouter(t, true)
+
+	// 为同一用户依次授权两个仓库
+	for _, res := range []string{"CMC/repo-a", "CMC/repo-b"} {
+		wAuth := httptest.NewRecorder()
+		reqAuth, _ := http.NewRequest(http.MethodGet, "/api/codehub/oauth/authorize?format=json&resources="+url.QueryEscape(res), nil)
+		reqAuth.Header.Set("Authorization", "Bearer "+userTok)
+		r.ServeHTTP(wAuth, reqAuth)
+		var authBody struct {
+			AuthorizeURL string `json:"authorize_url"`
+		}
+		if err := json.Unmarshal(wAuth.Body.Bytes(), &authBody); err != nil {
+			t.Fatalf("unmarshal authorize: %v", err)
+		}
+		u, _ := url.Parse(authBody.AuthorizeURL)
+		state := u.Query().Get("state")
+
+		wCb := httptest.NewRecorder()
+		reqCb, _ := http.NewRequest(http.MethodGet, "/api/codehub/oauth/callback?code=c-"+url.QueryEscape(res)+"&state="+url.QueryEscape(state), nil)
+		r.ServeHTTP(wCb, reqCb)
+		if wCb.Code != http.StatusOK && wCb.Code != http.StatusFound {
+			t.Fatalf("callback(%s) failed: %d %s", res, wCb.Code, wCb.Body.String())
+		}
+	}
+
+	// 查询状态返回两个已授权仓库
+	wSt := httptest.NewRecorder()
+	reqSt, _ := http.NewRequest(http.MethodGet, "/api/codehub/oauth/status?resource=CMC%2Frepo-a", nil)
+	reqSt.Header.Set("Authorization", "Bearer "+userTok)
+	r.ServeHTTP(wSt, reqSt)
+	var st models.UserOAuthStatus
+	_ = json.Unmarshal(wSt.Body.Bytes(), &st)
+	if !st.Authorized || len(st.GrantedResources) != 2 {
+		t.Fatalf("expected 2 granted resources, got %+v", st)
+	}
+
+	// 仅删除 CMC/repo-a
+	wDel := httptest.NewRecorder()
+	reqDel, _ := http.NewRequest(http.MethodDelete, "/api/codehub/oauth?resource=CMC%2Frepo-a", nil)
+	reqDel.Header.Set("Authorization", "Bearer "+userTok)
+	r.ServeHTTP(wDel, reqDel)
+	if wDel.Code != http.StatusOK {
+		t.Fatalf("delete single resource failed: %d %s", wDel.Code, wDel.Body.String())
+	}
+
+	// 验证 CMC/repo-b 仍保留
+	wSt2 := httptest.NewRecorder()
+	reqSt2, _ := http.NewRequest(http.MethodGet, "/api/codehub/oauth/status?resource=CMC%2Frepo-b", nil)
+	reqSt2.Header.Set("Authorization", "Bearer "+userTok)
+	r.ServeHTTP(wSt2, reqSt2)
+	var st2 models.UserOAuthStatus
+	_ = json.Unmarshal(wSt2.Body.Bytes(), &st2)
+	if !st2.Authorized || len(st2.GrantedResources) != 1 || st2.GrantedResources[0] != "CMC/repo-b" {
+		t.Fatalf("expected only CMC/repo-b remaining, got %+v", st2)
 	}
 }

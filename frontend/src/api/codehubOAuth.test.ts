@@ -166,4 +166,20 @@ describe('api/codehubOAuth', () => {
       '/pipeline/api/codehub/oauth/authorize?token=tok-pop&mode=popup',
     );
   });
+
+  it('passes optional resource query param to status and delete endpoints', async () => {
+    const calls: Array<{ url: string; method: string }> = [];
+    globalThis.fetch = (async (input, init) => {
+      calls.push({ url: String(input), method: init?.method || 'GET' });
+      return new Response(JSON.stringify({ enabled: true, authorized: true }), { status: 200 });
+    }) as FetchFn;
+
+    await getCodeHubOAuthStatus({ apiBase: '/api', token: 'jwt-r', resource: 'CMC/repo-a' });
+    await deleteCodeHubOAuth({ apiBase: '/api', token: 'jwt-r', resource: 'CMC/repo-a' });
+
+    assert.deepEqual(calls, [
+      { url: '/api/codehub/oauth/status?resource=CMC%2Frepo-a', method: 'GET' },
+      { url: '/api/codehub/oauth?resource=CMC%2Frepo-a', method: 'DELETE' },
+    ]);
+  });
 });

@@ -161,3 +161,66 @@ func TestRepoServiceAndBranchAuditor_PreferUserOAuth(t *testing.T) {
 	}
 	mu.Unlock()
 }
+
+type repoDelegatedOAuthResolver struct {
+	repoTestOAuthResolver
+	candidates []codehub.DelegatedTokenCandidate
+}
+
+func (f *repoDelegatedOAuthResolver) ResolveDelegatedTokensForRepo(_ context.Context, _ string, _ uint) []codehub.DelegatedTokenCandidate {
+	return f.candidates
+}
+
+func TestGormBranchAuditor_BackgroundDelegatedFallback(t *testing.T) {
+	db := testutil.SetupIsolatedTestDB(t, "branch_audit_delegated")
+	db.Create(&models.ManagedGroup{ID: 1, Name: "CMC", Path: "CMC", FullPath: "CMC"})
+	db.Create(&models.ManagedRepository{
+		ID: 401, ManagedGroupID: 1, Name: "bg-branch-repo", OwnerID: 10, DefaultBranch: "master", IsActive: true,
+	})
+
+	svcSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error_code":"CH.00401008","error_msg":"svc forbidden"}`))
+	}))
+	defer svcSrv.Close()
+
+	userSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer expired-owner" {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error_code":"CH.00401008"}`))
+			return
+		}
+		switch r.URL.Path {
+		case "/projects/401":
+			_, _ = w.Write([]byte(`{"id":401,"branch_count":1}`))
+		case "/projects/401/repository/branches":
+			_, _ = w.Write([]byte(`[{"name":"feat/bg","merged":false,"protected":false,"commit":{"id":"h2","committed_date":"2026-12-20T00:00:00Z","author_name":"Bob","author_email":"b@example.com"}}]`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer userSrv.Close()
+
+	cfg := &models.Config{}
+	cfg.CodeHub.BaseURL = svcSrv.URL
+	cfg.CodeHubOAuth.Enabled = true
+	cfg.CodeHubOAuth.UserAPIBaseURL = userSrv.URL
+
+	ch := codehub.NewHTTPClient(cfg.EffectiveCodeHubConfig(), svcSrv.Client())
+	auditor := NewBranchAuditor(db, ch)
+	auditor.SetOAuthTokenResolver(&repoDelegatedOAuthResolver{
+		repoTestOAuthResolver: repoTestOAuthResolver{enabled: true},
+		candidates: []codehub.DelegatedTokenCandidate{
+			{UserID: 10, TokenID: 1, Token: "expired-owner", Source: "cache"},
+			{UserID: 20, TokenID: 2, Token: "valid-member", Source: "cache"},
+		},
+	}, cfg)
+
+	if err := auditor.AuditSingleRepoBranches(context.Background(), 401); err != nil {
+		t.Fatalf("AuditSingleRepoBranches with delegated fallback failed: %v", err)
+	}
+	var mon models.ManagedBranchMonitor
+	if err := db.Where("managed_repository_id = ? AND branch_name = ?", 401, "feat/bg").First(&mon).Error; err != nil {
+		t.Fatalf("expected branch monitor created via delegated token: %v", err)
+	}
+}

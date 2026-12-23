@@ -511,6 +511,7 @@ export interface CodeHubOAuthStatus {
   last_refreshed_at?: string
   last_refresh_error?: string
   granted_resources?: string[]
+  has_global_grant?: boolean
 }
 
 // 修复或回滚执行返回

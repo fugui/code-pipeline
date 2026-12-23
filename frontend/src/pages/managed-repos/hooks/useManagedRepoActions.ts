@@ -411,10 +411,20 @@ export function useManagedRepoActions({
     [systemSubsystems],
   )
 
+  const activeRepoRef = useRef<ManagedRepository | null>(activeRepo)
+  activeRepoRef.current = activeRepo
   const fetchOAuthStatus = useCallback(
-    async () => {
+    async (repoPathOverride?: string) => {
       try {
-        const st = await getCodeHubOAuthStatus({ apiBase, token })
+        const resource =
+          repoPathOverride !== undefined
+            ? repoPathOverride.trim()
+            : resolveManagedRepoResourcePath(activeRepoRef.current)
+        const st = await getCodeHubOAuthStatus({
+          apiBase,
+          token,
+          resource: resource || undefined,
+        })
         setOauthStatus(st)
       } catch {
         // 状态获取失败不阻断修复流程，仅不展示身份提示
@@ -445,7 +455,7 @@ export function useManagedRepoActions({
       setRepoMembersError('')
       setIsLoadingRepoMembers(false)
       fetchBranchAudits(repo.id)
-      void fetchOAuthStatus()
+      void fetchOAuthStatus(resolveManagedRepoResourcePath(repo))
       setActiveTab(targetTab)
       if (targetTab === 'links') {
         fetchArchTree()
@@ -607,7 +617,7 @@ export function useManagedRepoActions({
         if (finished) return
         finished = true
         cleanup()
-        void fetchOAuthStatus()
+        void fetchOAuthStatus(targetRepoPath)
         if (status === 'success') {
           showToast('success', 'CodeHub 本人身份授权成功，后续该仓诊断、修复与分支/成员操作将优先使用本人账号执行')
           if (activeTabRef.current === 'acl' && activeRepo && repoMembersErrorRef.current) {
@@ -676,21 +686,25 @@ export function useManagedRepoActions({
   )
 
   const handleRevokeCodeHubOAuth = useCallback(
-    async () => {
+    async (repoPath?: string) => {
+      const target = (repoPath || '').trim()
       setIsRevokingOAuth(true)
       try {
-        await deleteCodeHubOAuth({ apiBase, token })
-        setOauthStatus((prev) =>
-          prev ? { ...prev, authorized: false, status: 'revoked', granted_resources: undefined } : prev,
+        await deleteCodeHubOAuth({ apiBase, token, resource: target || undefined })
+        await fetchOAuthStatus(resolveManagedRepoResourcePath(activeRepoRef.current))
+        showToast(
+          'success',
+          target
+            ? '已解除当前仓库 CodeHub 授权（不影响其他已授权仓库）'
+            : '已解除 CodeHub 授权，后续远端操作将回落至平台服务账号执行',
         )
-        showToast('success', '已解除 CodeHub 授权，后续远端操作将回落至平台服务账号执行')
       } catch (err) {
         showToast('error', `解除授权失败: ${getErrorMessage(err, '请求失败')}`)
       } finally {
         setIsRevokingOAuth(false)
       }
     },
-    [apiBase, token, showToast],
+    [apiBase, token, fetchOAuthStatus, showToast],
   )
 
   const handleOpenRemediationModal = useCallback(
@@ -707,7 +721,9 @@ export function useManagedRepoActions({
         const errMsg = getErrorMessage(err, '预览请求失败')
         const st = oauthStatusRef.current
         const repoPath = resolveManagedRepoResourcePath(activeRepo)
-        const covered = st?.authorized === true && isRepoCoveredByOAuthGrant(st.granted_resources, repoPath)
+        const covered =
+          st?.authorized === true &&
+          isRepoCoveredByOAuthGrant(st.granted_resources, repoPath, st.has_global_grant === true)
         const needAuthHint =
           st?.enabled === true && !covered && /401|403|权限|CH\.00401008/i.test(errMsg)
         showToast(

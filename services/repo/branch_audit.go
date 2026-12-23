@@ -74,7 +74,28 @@ func (a *GormBranchAuditor) AuditAllReposBranches(ctx context.Context) {
 	log.Println("[BranchAudit] Branch audit completed successfully.")
 }
 
-// AuditSingleRepoBranches 审计单个被管仓库分支的活跃状态并缓存至本地
+func (a *GormBranchAuditor) fetchRemoteBranches(ctx context.Context, client codehub.Client, repoID uint, repoStrID string) (int, []codehub.RemoteBranchDetail, bool, error) {
+	// 1. 获取远程分支总数
+	branchCount, countErr := client.GetRemoteProjectBranchCount(ctx, repoStrID)
+	if countErr != nil {
+		log.Printf("[BranchAudit] Warning: failed to fetch branch count for repo %d: %v. Defaulting to 1 page.", repoID, countErr)
+		branchCount = 0
+		if codehub.IsAuthDeniedErr(countErr) {
+			return 0, nil, true, countErr
+		}
+	}
+
+	// 2. 分页并合并获取远程详细分支清单
+	branches, err := client.GetRemoteBranchesDetail(ctx, repoStrID, branchCount)
+	if err != nil {
+		return branchCount, nil, codehub.IsAuthDeniedErr(err), fmt.Errorf("failed to fetch remote branch details: %w", err)
+	}
+	return branchCount, branches, false, nil
+}
+
+// AuditSingleRepoBranches 审计单个被管仓库分支的活跃状态并缓存至本地。
+// 交互式调用（userID > 0）仅使用当前操作人本人 OAuth 凭证或服务账号；
+// 后台全量调用（userID == 0）在服务账号鉴权失败时按 Owner 优先顺延委托授权兜底。
 func (a *GormBranchAuditor) AuditSingleRepoBranches(ctx context.Context, repoID uint) error {
 	if a.db == nil {
 		return errors.New("database is not initialized")
@@ -83,7 +104,8 @@ func (a *GormBranchAuditor) AuditSingleRepoBranches(ctx context.Context, repoID 
 		return errors.New("codehub client is not initialized")
 	}
 	client := a.codehubClient
-	if userID := codehub.OAuthUserIDFromContext(ctx); userID > 0 && a.oauthResolver != nil && a.oauthResolver.Enabled() {
+	userID := codehub.OAuthUserIDFromContext(ctx)
+	if userID > 0 && a.oauthResolver != nil && a.oauthResolver.Enabled() {
 		var repo models.ManagedRepository
 		if qErr := a.db.Preload("ManagedGroup").First(&repo, repoID).Error; qErr == nil {
 			repoPath := codehub.ResolveRepoResourcePath(&repo, repo.ManagedGroup.FullPath)
@@ -93,22 +115,41 @@ func (a *GormBranchAuditor) AuditSingleRepoBranches(ctx context.Context, repoID 
 	log.Printf("[BranchAudit] Auditing branches for repo ID %d...", repoID)
 
 	repoStrID := strconv.Itoa(int(repoID))
-
-	// 1. 获取远程分支总数，并保存/更新到本地 ManagedRepository 的 BranchCount 字段
-	branchCount, err := client.GetRemoteProjectBranchCount(ctx, repoStrID)
+	branchCount, branches, authDenied, err := a.fetchRemoteBranches(ctx, client, repoID, repoStrID)
+	if err != nil && authDenied && userID == 0 && a.oauthResolver != nil && a.oauthResolver.Enabled() {
+		if delegated, ok := a.oauthResolver.(codehub.DelegatedOAuthResolver); ok && delegated.Enabled() {
+			var repo models.ManagedRepository
+			if qErr := a.db.Preload("ManagedGroup").First(&repo, repoID).Error; qErr == nil {
+				repoPath := codehub.ResolveRepoResourcePath(&repo, repo.ManagedGroup.FullPath)
+				candidates := delegated.ResolveDelegatedTokensForRepo(ctx, repoPath, repo.OwnerID)
+				for _, cand := range candidates {
+					derived, ok := codehub.DeriveUserClient(a.codehubClient, a.cfg, cand.Token)
+					if !ok {
+						break
+					}
+					bc, brs, candDenied, candErr := a.fetchRemoteBranches(ctx, derived, repoID, repoStrID)
+					if candErr == nil {
+						log.Printf("[BranchAudit] 仓库 %d 服务账号无权限，已使用委托授权 delegated_user:%d (owner=%v) 完成只读分支审计",
+							repoID, cand.UserID, repo.OwnerID > 0 && cand.UserID == repo.OwnerID)
+						branchCount, branches, err = bc, brs, nil
+						break
+					}
+					if !candDenied {
+						log.Printf("[BranchAudit] 仓库 %d 委托授权 delegated_user:%d 分支审计异常: %v", repoID, cand.UserID, candErr)
+						continue
+					}
+					log.Printf("[BranchAudit] 仓库 %d 委托授权 delegated_user:%d 鉴权失败，尝试下一候选", repoID, cand.UserID)
+				}
+			}
+		}
+	}
 	if err != nil {
-		log.Printf("[BranchAudit] Warning: failed to fetch branch count for repo %d: %v. Defaulting to 1 page.", repoID, err)
-		branchCount = 0 // 容错：默认为 0，后续拉取 1 页
-	} else {
+		return err
+	}
+	if branchCount > 0 {
 		if errDb := a.db.Model(&models.ManagedRepository{}).Where("id = ?", repoID).Update("branch_count", branchCount).Error; errDb != nil {
 			log.Printf("[BranchAudit] Failed to update BranchCount in db for repo %d: %v", repoID, errDb)
 		}
-	}
-
-	// 2. 分页并合并获取远程详细分支清单
-	branches, err := client.GetRemoteBranchesDetail(ctx, repoStrID, branchCount)
-	if err != nil {
-		return fmt.Errorf("failed to fetch remote branch details: %w", err)
 	}
 
 	now := time.Now()

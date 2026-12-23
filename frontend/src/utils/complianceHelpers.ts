@@ -421,12 +421,16 @@ export function resolveManagedRepoResourcePath(
 
 /**
  * 判断用户当前 OAuth 授权范围是否覆盖目标代码仓。
- * granted_resources 为空代表无仓库级限制的通用授权，视为覆盖全部仓库。
+ * hasGlobalGrant=true 或 granted_resources 为空代表无仓库级限制的通用授权，视为覆盖全部仓库。
  */
 export function isRepoCoveredByOAuthGrant(
   grantedResources: string[] | null | undefined,
   repoPath: string,
+  hasGlobalGrant?: boolean,
 ): boolean {
+  if (hasGlobalGrant === true) {
+    return true;
+  }
   if (!Array.isArray(grantedResources) || grantedResources.length === 0) {
     return true;
   }

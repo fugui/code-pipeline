@@ -157,3 +157,66 @@ func TestResolveIdentityClient(t *testing.T) {
 		}
 	})
 }
+
+type fakeRepoScopedOAuthResolver struct {
+	fakeOAuthResolver
+	byRepo map[string]string
+	errMap map[string]error
+}
+
+func (f *fakeRepoScopedOAuthResolver) ResolveAccessTokenForRepo(_ context.Context, _ uint, repoPath string) (string, string, error) {
+	if err, ok := f.errMap[repoPath]; ok {
+		return "", "", err
+	}
+	if tok, ok := f.byRepo[repoPath]; ok {
+		return tok, "cache", nil
+	}
+	return "", "", svcerr.ErrOAuthUnavailable
+}
+
+func TestResolveIdentityClient_RepoScopedResolver(t *testing.T) {
+	base := NewHTTPClient(models.CodeHubConfig{
+		BaseURL: "https://api.example.com/v4",
+		Headers: map[string]string{"private-token": "svc"},
+	}, http.DefaultClient)
+
+	scoped := &fakeRepoScopedOAuthResolver{
+		fakeOAuthResolver: fakeOAuthResolver{
+			enabled: true,
+			status: models.UserOAuthStatus{
+				Enabled:          true,
+				Authorized:       true,
+				GrantedResources: []string{"CMC/a", "CMC/b"},
+			},
+		},
+		byRepo: map[string]string{
+			"CMC/a": "tok-a",
+			"CMC/b": "tok-b",
+		},
+	}
+
+	cA, idA := ResolveIdentityClient(context.Background(), base, scoped, nil, 10, "CMC/a")
+	if idA != "user:10(cache)" || cA.(*HTTPClient).cfg.Headers["Authorization"] != "Bearer tok-a" {
+		t.Fatalf("expected tok-a, got id=%s headers=%#v", idA, cA.(*HTTPClient).cfg.Headers)
+	}
+	cB, idB := ResolveIdentityClient(context.Background(), base, scoped, nil, 10, "CMC/b")
+	if idB != "user:10(cache)" || cB.(*HTTPClient).cfg.Headers["Authorization"] != "Bearer tok-b" {
+		t.Fatalf("expected tok-b, got id=%s headers=%#v", idB, cB.(*HTTPClient).cfg.Headers)
+	}
+	cC, idC := ResolveIdentityClient(context.Background(), base, scoped, nil, 10, "CMC/c")
+	if cC != base || idC != "service(fallback:resource_mismatch)" {
+		t.Fatalf("expected resource_mismatch fallback for CMC/c, got %s", idC)
+	}
+}
+
+func TestNormalizeCodeHubOAuthResourceKey(t *testing.T) {
+	if got := models.NormalizeCodeHubOAuthResourceKey(""); got != "" {
+		t.Fatalf("expected empty key, got %q", got)
+	}
+	if got := models.NormalizeCodeHubOAuthResourceKey(" /CMC/demo/ "); got != "CMC/demo" {
+		t.Fatalf("expected CMC/demo, got %q", got)
+	}
+	if got := models.NormalizeCodeHubOAuthResourceKey("CMC/b, CMC/a/, CMC/a"); got != "CMC/a,CMC/b" {
+		t.Fatalf("expected sorted dedup key CMC/a,CMC/b, got %q", got)
+	}
+}

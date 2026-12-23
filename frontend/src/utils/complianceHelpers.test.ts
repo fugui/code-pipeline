@@ -384,6 +384,7 @@ describe('OAuth 按仓授权辅助函数', () => {
     assert.equal(isRepoCoveredByOAuthGrant([], 'CMC/demo1'), true);
     assert.equal(isRepoCoveredByOAuthGrant(['CMC/demo1', 'ORG/repo2'], ' /CMC/demo1/ '), true);
     assert.equal(isRepoCoveredByOAuthGrant(['CMC/demo1'], 'CMC/demo2'), false);
+    assert.equal(isRepoCoveredByOAuthGrant(['CMC/demo1'], 'CMC/demo2', true), true);
     assert.equal(isRepoCoveredByOAuthGrant(['CMC/demo1'], ''), false);
   });
 

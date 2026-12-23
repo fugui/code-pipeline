@@ -99,7 +99,7 @@ export interface RepoDetailDrawerProps {
   onOpenRemediationModal: (repoId: number) => void
   onRollbackRemediation: (repoId: number, log: ComplianceRemediationLog) => void
   onAuthorizeIdentity: (repoPath?: string) => void
-  onRevokeIdentity: () => void
+  onRevokeIdentity: (repoPath?: string) => void
   onCreateComplianceExemption: (repoId: number, payload: { check_key: string; reason: string; expires_at: string }) => Promise<void>
   onRenewComplianceExemption: (repoId: number, exemptionId: number, payload: { expires_at: string; reason: string }) => Promise<void>
   onRevokeComplianceExemption: (repoId: number, exemptionId: number) => Promise<void>

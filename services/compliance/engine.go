@@ -201,21 +201,125 @@ func calculateGrade(score int) string {
 	}
 }
 
-// AuditRepoCompliance 对单个仓库执行 Fail-Closed 四态合规检查并生成按日快照报告（使用公共服务账号）
-func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *models.ManagedRepository, baseline *models.ComplianceBaseline) (*models.RepoComplianceReport, error) {
-	return s.auditRepoComplianceWithClient(ctx, repo, baseline, s.codehubClient, false)
+func (s *ComplianceService) resolveDelegatedCandidates(ctx context.Context, repo *models.ManagedRepository) []codehub.DelegatedTokenCandidate {
+	if repo == nil || s.oauthResolver == nil || !s.oauthResolver.Enabled() {
+		return nil
+	}
+	delegated, ok := s.oauthResolver.(codehub.DelegatedOAuthResolver)
+	if !ok || !delegated.Enabled() {
+		return nil
+	}
+	if _, ok := s.codehubClient.(codehub.IdentityClientProvider); !ok {
+		return nil
+	}
+	repoPath := s.resolveRepoResourcePath(ctx, repo)
+	return delegated.ResolveDelegatedTokensForRepo(ctx, repoPath, repo.OwnerID)
 }
 
-func (s *ComplianceService) auditRepoComplianceWithClient(ctx context.Context, repo *models.ManagedRepository, baseline *models.ComplianceBaseline, client codehub.Client, isUserIdentity bool) (*models.RepoComplianceReport, error) {
+func (s *ComplianceService) saveComplianceReport(ctx context.Context, repoID uint, report *models.RepoComplianceReport) error {
+	dbCtx, dbCancel := newComplianceDBContext(ctx)
+	defer dbCancel()
+	if err := s.complianceRepo.ReplaceRepoReport(dbCtx, repoID, report); err != nil {
+		return fmt.Errorf("保存合规报告失败: %w", err)
+	}
+	return nil
+}
+
+// AuditRepoCompliance 对单个仓库执行 Fail-Closed 四态合规检查并生成按日快照报告。
+// 身份策略：平台公共服务账号优先；当公共账号 401/403（或命中后台负缓存）时，
+// 仅限本只读巡检路径按「Owner 有效授权优先 → 其余 active 授权按最近活跃时间倒序顺延」兜底。
+func (s *ComplianceService) AuditRepoCompliance(ctx context.Context, repo *models.ManagedRepository, baseline *models.ComplianceBaseline) (*models.RepoComplianceReport, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return nil, ctx.Err()
 	}
+
+	var (
+		svcReport     *models.RepoComplianceReport
+		svcAuthDenied bool
+		svcErr        error
+		skipService   bool
+	)
+	if repo != nil && utils.RateLimitPriorityFromContext(ctx) == utils.RateLimitPriorityBackground {
+		if _, hit := s.getCachedAuthDeniedErr(repo.ID); hit {
+			skipService = true
+		}
+	}
+
+	if !skipService {
+		svcReport, svcAuthDenied, svcErr = s.evaluateRepoComplianceWithClient(ctx, repo, baseline, s.codehubClient, false)
+		if svcErr != nil {
+			return nil, svcErr
+		}
+		if !svcAuthDenied {
+			if err := s.saveComplianceReport(ctx, repo.ID, svcReport); err != nil {
+				return nil, err
+			}
+			return svcReport, nil
+		}
+	}
+
+	// 公共账号无权限（或命中负缓存）：按确定性优先级尝试委托授权候选（不读写公共账号负缓存）
+	candidates := s.resolveDelegatedCandidates(ctx, repo)
+	for _, cand := range candidates {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return nil, ctx.Err()
+		}
+		derived, ok := codehub.DeriveUserClient(s.codehubClient, s.cfg, cand.Token)
+		if !ok {
+			break
+		}
+		candReport, candAuthDenied, candErr := s.evaluateRepoComplianceWithClient(ctx, repo, baseline, derived, true)
+		if candErr != nil {
+			if errors.Is(candErr, context.Canceled) {
+				return nil, candErr
+			}
+			log.Printf("[Compliance] 仓库 %s (ID:%d) 委托授权 delegated_user:%d 执行异常: %v", repo.Name, repo.ID, cand.UserID, candErr)
+			continue
+		}
+		if !candAuthDenied {
+			if err := s.saveComplianceReport(ctx, repo.ID, candReport); err != nil {
+				return nil, err
+			}
+			log.Printf("[Compliance] 仓库 %s (ID:%d) 服务账号无权限，已使用委托授权 delegated_user:%d (owner=%v) 完成只读巡检 (得分:%d 等级:%s)",
+				repo.Name, repo.ID, cand.UserID, repo.OwnerID > 0 && cand.UserID == repo.OwnerID, candReport.Score, candReport.Grade)
+			return candReport, nil
+		}
+		log.Printf("[Compliance] 仓库 %s (ID:%d) 委托授权 delegated_user:%d 鉴权失败，尝试下一候选", repo.Name, repo.ID, cand.UserID)
+	}
+
+	if svcReport != nil {
+		if err := s.saveComplianceReport(ctx, repo.ID, svcReport); err != nil {
+			return nil, err
+		}
+		return svcReport, nil
+	}
+	return s.auditRepoComplianceWithClient(ctx, repo, baseline, s.codehubClient, false)
+}
+
+func (s *ComplianceService) auditRepoComplianceWithClient(ctx context.Context, repo *models.ManagedRepository, baseline *models.ComplianceBaseline, client codehub.Client, isUserIdentity bool) (*models.RepoComplianceReport, error) {
+	report, _, err := s.evaluateRepoComplianceWithClient(ctx, repo, baseline, client, isUserIdentity)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.saveComplianceReport(ctx, repo.ID, report); err != nil {
+		return nil, err
+	}
+	return report, nil
+}
+
+func (s *ComplianceService) evaluateRepoComplianceWithClient(ctx context.Context, repo *models.ManagedRepository, baseline *models.ComplianceBaseline, client codehub.Client, isUserIdentity bool) (*models.RepoComplianceReport, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return nil, false, ctx.Err()
+	}
 	var rules []models.ComplianceRule
 	if err := json.Unmarshal(baseline.Rules, &rules); err != nil {
-		return nil, fmt.Errorf("解析合规规则失败: %w", err)
+		return nil, false, fmt.Errorf("解析合规规则失败: %w", err)
 	}
 
 	defaultBranch := repo.DefaultBranch
@@ -424,7 +528,7 @@ func (s *ComplianceService) auditRepoComplianceWithClient(ctx context.Context, r
 	}
 
 	if errors.Is(ctx.Err(), context.Canceled) {
-		return nil, ctx.Err()
+		return nil, false, ctx.Err()
 	}
 
 	dbCtx, dbCancel := newComplianceDBContext(ctx)
@@ -436,7 +540,7 @@ func (s *ComplianceService) auditRepoComplianceWithClient(ctx context.Context, r
 	activeExemptions, exErr := s.complianceRepo.ListActiveExemptionsByRepoID(dbCtx, repo.ID, time.Now().UTC())
 	if exErr != nil {
 		log.Printf("[Compliance] 查询仓库 %d 有效豁免失败: %v", repo.ID, exErr)
-		return nil, fmt.Errorf("%w (repo=%d): %w", ErrComplianceExemptionLookupFailed, repo.ID, exErr)
+		return nil, false, fmt.Errorf("%w (repo=%d): %w", ErrComplianceExemptionLookupFailed, repo.ID, exErr)
 	}
 	for _, ex := range activeExemptions {
 		if _, exists := exemptionMap[ex.CheckKey]; !exists {
@@ -862,7 +966,7 @@ func (s *ComplianceService) auditRepoComplianceWithClient(ctx context.Context, r
 
 	detailsJSON, err := json.Marshal(results)
 	if err != nil {
-		return nil, fmt.Errorf("序列化合规详情失败: %w", err)
+		return nil, false, fmt.Errorf("序列化合规详情失败: %w", err)
 	}
 	now := time.Now()
 
@@ -883,11 +987,7 @@ func (s *ComplianceService) auditRepoComplianceWithClient(ctx context.Context, r
 		CreatedAt:           now,
 	}
 
-	if err := s.complianceRepo.ReplaceRepoReport(dbCtx, repo.ID, report); err != nil {
-		return nil, fmt.Errorf("保存合规报告失败: %w", err)
-	}
-
-	return report, nil
+	return report, authDeniedErr != nil, nil
 }
 
 func markResultBool(res *models.ComplianceCheckResult, passed bool) {

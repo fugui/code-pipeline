@@ -1286,3 +1286,119 @@ func TestAuditSingleRepoByIDAuthorized_PrefersUserOAuthAndIsolatesNegCache(t *te
 	}
 	mu.Unlock()
 }
+
+type fakeDelegatedOAuthResolver struct {
+	fakeOAuthTokenResolver
+	candidates []codehub.DelegatedTokenCandidate
+}
+
+func (f *fakeDelegatedOAuthResolver) ResolveDelegatedTokensForRepo(_ context.Context, _ string, _ uint) []codehub.DelegatedTokenCandidate {
+	return f.candidates
+}
+
+func TestAuditRepoCompliance_BackgroundDelegatedFallbackPreservesNegCache(t *testing.T) {
+	db := testutil.SetupIsolatedTestDB(t, "comp_bg_delegated_fallback")
+	store := repositories.NewStore(db)
+	ctx := context.Background()
+
+	var (
+		mu      sync.Mutex
+		svcHits int
+		userSeq []string
+	)
+	svcSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		svcHits++
+		mu.Unlock()
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error_code":"CH.00401008","error_msg":"svc forbidden"}`))
+	}))
+	defer svcSrv.Close()
+
+	userSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		mu.Lock()
+		userSeq = append(userSeq, auth)
+		mu.Unlock()
+		if auth == "Bearer owner-expired" {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error_code":"CH.00401008","error_msg":"owner revoked"}`))
+			return
+		}
+		switch r.URL.Path {
+		case "/projects/303":
+			_, _ = w.Write([]byte(`{"id":303,"visibility":"private","security":"confidential","request_access_enabled":false}`))
+		case "/projects/303/merge_requests/setting":
+			_, _ = w.Write([]byte(`{"merge_request_setting":{"disable_merge_by_self":true}}`))
+		default:
+			_, _ = w.Write([]byte(`[]`))
+		}
+	}))
+	defer userSrv.Close()
+
+	mg := models.ManagedGroup{ID: 1, Name: "CMC", Path: "CMC", FullPath: "CMC"}
+	db.Create(&mg)
+	repo := models.ManagedRepository{
+		ID: 303, ManagedGroupID: 1, Name: "delegated-repo", OwnerID: 10,
+		DefaultBranch: "master", IsActive: true,
+	}
+	db.Create(&repo)
+
+	rules := []models.ComplianceRule{
+		{Dimension: "global_config", CheckKey: "private_repo_required", Label: "私有仓", Severity: "critical", Enabled: true},
+		{Dimension: "mr_review_security", CheckKey: "disable_merge_by_self", Label: "禁止自合", Severity: "critical", Enabled: true},
+	}
+	rulesJSON, _ := json.Marshal(rules)
+	baseline := &models.ComplianceBaseline{Name: "delegated-base", Rules: rulesJSON, GroupIDs: datatypes.JSON(`[]`)}
+	db.Create(baseline)
+
+	cfg := &models.Config{}
+	cfg.CodeHub.BaseURL = svcSrv.URL
+	cfg.CodeHub.Headers = map[string]string{"private-token": "svc-token"}
+	cfg.CodeHubOAuth.Enabled = true
+	cfg.CodeHubOAuth.UserAPIBaseURL = userSrv.URL
+
+	chClient := codehub.NewHTTPClient(cfg.EffectiveCodeHubConfig(), svcSrv.Client())
+	svc := NewComplianceService(store.Compliance, store.ManagedRepos, store.ManagedGroups, store.Approvals, chClient, store.CodeRepos, store.Pipelines, store.Committers, cfg).
+		WithAuthDeniedCacheTTL(time.Minute)
+
+	svc.SetOAuthTokenResolver(&fakeDelegatedOAuthResolver{
+		fakeOAuthTokenResolver: fakeOAuthTokenResolver{enabled: true},
+		candidates: []codehub.DelegatedTokenCandidate{
+			{UserID: 10, TokenID: 1, Token: "owner-expired", Source: "cache"},
+			{UserID: 20, TokenID: 2, Token: "member-valid", Source: "cache"},
+		},
+	})
+
+	bgCtx := utils.WithRateLimitPriority(ctx, utils.RateLimitPriorityBackground)
+	// 第 1 次：服务账号 403 -> Owner 403 -> 顺延 member-valid 成功
+	rep1, err := svc.AuditRepoCompliance(bgCtx, &repo, baseline)
+	if err != nil {
+		t.Fatalf("AuditRepoCompliance #1 failed: %v", err)
+	}
+	if rep1.UnknownChecks != 0 || rep1.PassedChecks != 2 {
+		t.Fatalf("expected 2 passed 0 unknown via delegated fallback, got passed=%d unknown=%d", rep1.PassedChecks, rep1.UnknownChecks)
+	}
+	mu.Lock()
+	firstSvcHits := svcHits
+	svcHits = 0
+	mu.Unlock()
+	if firstSvcHits != 1 {
+		t.Fatalf("expected 1 service hit on first attempt, got %d", firstSvcHits)
+	}
+
+	// 第 2 次：公共账号负缓存未被委托成功清除，应跳过公共账号直接用委托授权成功（0 次 service 请求）
+	rep2, err := svc.AuditRepoCompliance(bgCtx, &repo, baseline)
+	if err != nil {
+		t.Fatalf("AuditRepoCompliance #2 failed: %v", err)
+	}
+	if rep2.UnknownChecks != 0 || rep2.PassedChecks != 2 {
+		t.Fatalf("expected 2 passed on second delegated run, got passed=%d unknown=%d", rep2.PassedChecks, rep2.UnknownChecks)
+	}
+	mu.Lock()
+	secondSvcHits := svcHits
+	mu.Unlock()
+	if secondSvcHits != 0 {
+		t.Fatalf("expected 0 service hits when negative cache intact, got %d", secondSvcHits)
+	}
+}

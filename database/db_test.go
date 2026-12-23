@@ -448,6 +448,43 @@ func TestGormOAuthTokenRepository_CRUDAndExpiring(t *testing.T) {
 	if _, err := repo.FindByUser(ctx, 101, models.OAuthProviderCodeHub); err != repositories.ErrNotFound {
 		t.Fatalf("expected ErrNotFound after Delete, got %v", err)
 	}
+
+	// 多仓并行存储：同用户分别授权 repo-a 和 repo-b，互不覆盖
+	recA := &models.UserOAuthToken{
+		UserID: 202, Provider: models.OAuthProviderCodeHub,
+		AccessTokenEnc: "enc-a", RefreshTokenEnc: "enc-ra", TokenType: "Bearer",
+		ExpiresAt: now.Add(24 * time.Hour), GrantedResources: "CMC/repo-a", Status: models.OAuthTokenStatusActive,
+	}
+	recB := &models.UserOAuthToken{
+		UserID: 202, Provider: models.OAuthProviderCodeHub,
+		AccessTokenEnc: "enc-b", RefreshTokenEnc: "enc-rb", TokenType: "Bearer",
+		ExpiresAt: now.Add(24 * time.Hour), GrantedResources: "CMC/repo-b", Status: models.OAuthTokenStatusActive,
+	}
+	if err := repo.Upsert(ctx, recA); err != nil {
+		t.Fatalf("Upsert repo-a failed: %v", err)
+	}
+	if err := repo.Upsert(ctx, recB); err != nil {
+		t.Fatalf("Upsert repo-b failed: %v", err)
+	}
+	listed, err := repo.ListByUser(ctx, 202, models.OAuthProviderCodeHub)
+	if err != nil || len(listed) != 2 {
+		t.Fatalf("expected 2 records for user 202, got %+v err=%v", listed, err)
+	}
+	byID, err := repo.FindByID(ctx, listed[0].ID)
+	if err != nil || byID.ID != listed[0].ID {
+		t.Fatalf("FindByID failed: %+v err=%v", byID, err)
+	}
+	actives, err := repo.ListActiveByProvider(ctx, models.OAuthProviderCodeHub)
+	if err != nil || len(actives) != 2 {
+		t.Fatalf("expected 2 active records, got %+v err=%v", actives, err)
+	}
+	if err := repo.DeleteByResource(ctx, 202, models.OAuthProviderCodeHub, "CMC/repo-a"); err != nil {
+		t.Fatalf("DeleteByResource failed: %v", err)
+	}
+	afterDel, err := repo.ListByUser(ctx, 202, models.OAuthProviderCodeHub)
+	if err != nil || len(afterDel) != 1 || afterDel[0].ResourceKey != "CMC/repo-b" {
+		t.Fatalf("expected only CMC/repo-b remaining, got %+v err=%v", afterDel, err)
+	}
 }
 
 func TestLoadConfig_CodeHubOAuthValidationAndEffective(t *testing.T) {

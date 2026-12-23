@@ -1,6 +1,9 @@
 package models
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -22,17 +25,19 @@ const (
 const (
 	DefaultCodeHubOAuthResourceType    = "project"
 	MaxCodeHubOAuthResourceItemLen     = 256
+	MaxCodeHubOAuthResourceKeyLen      = 256
 	MaxCodeHubOAuthGrantedResourcesLen = 2048
 )
 
-// UserOAuthToken 存储用户对 CodeHub 的 OAuth 授权凭证。
+// UserOAuthToken 存储用户对 CodeHub 的 OAuth 授权凭证（支持同用户多仓并行存储）。
 // AccessToken/RefreshToken 仅以 AES-256-GCM 密文落库（见 utils.EncryptAESGCM），任何 API 出参与日志均不得出现明文。
 type UserOAuthToken struct {
 	ID               uint       `gorm:"primaryKey" json:"id"`
-	UserID           uint       `gorm:"uniqueIndex:idx_pipeline_user_oauth_provider;not null" json:"user_id"` // 平台 users.id
-	Provider         string     `gorm:"uniqueIndex:idx_pipeline_user_oauth_provider;size:32;not null;default:'codehub'" json:"provider"`
-	AccessTokenEnc   string     `gorm:"type:text;not null" json:"-"` // 密文，永不出参
-	RefreshTokenEnc  string     `gorm:"type:text;not null" json:"-"` // 密文，永不出参
+	UserID           uint       `gorm:"uniqueIndex:idx_pipeline_user_oauth_provider_res;not null" json:"user_id"` // 平台 users.id
+	Provider         string     `gorm:"uniqueIndex:idx_pipeline_user_oauth_provider_res;size:32;not null;default:'codehub'" json:"provider"`
+	ResourceKey      string     `gorm:"uniqueIndex:idx_pipeline_user_oauth_provider_res;size:256;not null;default:''" json:"resource_key"` // 归一化资源键（空串=通用授权）
+	AccessTokenEnc   string     `gorm:"type:text;not null" json:"-"`                                                                       // 密文，永不出参
+	RefreshTokenEnc  string     `gorm:"type:text;not null" json:"-"`                                                                       // 密文，永不出参
 	TokenType        string     `gorm:"size:32;not null;default:'Bearer'" json:"token_type"`
 	ExpiresAt        time.Time  `gorm:"index:idx_pipeline_oauth_status_exp;not null" json:"expires_at"` // access_token 过期时间
 	GrantedResources string     `gorm:"type:text;not null;default:''" json:"granted_resources"`
@@ -57,6 +62,7 @@ type UserOAuthStatus struct {
 	LastRefreshedAt  *time.Time `json:"last_refreshed_at,omitempty"`
 	LastRefreshError string     `json:"last_refresh_error,omitempty"`
 	GrantedResources []string   `json:"granted_resources,omitempty"`
+	HasGlobalGrant   bool       `json:"has_global_grant,omitempty"`
 }
 
 // IsValidCodeHubOAuthResourceType 校验仓库级授权 resource_type（仅允许 1..64 位 ASCII 字母/数字/'-'/'_'）。
@@ -134,4 +140,44 @@ func ContainsCodeHubOAuthResource(granted []string, target string) bool {
 		}
 	}
 	return false
+}
+
+// NormalizeCodeHubOAuthResourceKey 计算用于联合唯一索引的规范化资源键：
+//   - 空值（全局通用授权）返回 ""；
+//   - 单仓去除首尾空白与斜杠；
+//   - 多仓归一化去重并字典序排序后逗号拼接；
+//   - 超出 256 字节时截断前 239 字节并附加 "#<16位sha256>" 保证确定性与唯一性。
+func NormalizeCodeHubOAuthResourceKey(grantedResources string) string {
+	parsed := ParseCodeHubOAuthResources(grantedResources)
+	if len(parsed) == 0 {
+		return ""
+	}
+	seen := make(map[string]struct{}, len(parsed))
+	items := make([]string, 0, len(parsed))
+	for _, p := range parsed {
+		norm := strings.Trim(strings.TrimSpace(p), "/")
+		if norm == "" {
+			continue
+		}
+		if _, dup := seen[norm]; dup {
+			continue
+		}
+		seen[norm] = struct{}{}
+		items = append(items, norm)
+	}
+	if len(items) == 0 {
+		return ""
+	}
+	var joined string
+	if len(items) == 1 {
+		joined = items[0]
+	} else {
+		sort.Strings(items)
+		joined = strings.Join(items, ",")
+	}
+	if len(joined) <= MaxCodeHubOAuthResourceKeyLen {
+		return joined
+	}
+	sum := sha256.Sum256([]byte(joined))
+	return joined[:239] + "#" + hex.EncodeToString(sum[:8])
 }

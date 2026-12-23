@@ -17,18 +17,24 @@ function normalizeResourcesParam(resources?: string[]): string | undefined {
 }
 
 /**
- * 查询当前登录用户的 CodeHub OAuth 授权状态。
+ * 查询当前登录用户的 CodeHub OAuth 授权状态（支持按 resource 查询目标仓库的覆盖情况与有效期）。
  * 未配置 codehub_oauth 或功能关闭时返回 { enabled: false, authorized: false }。
  */
-export function getCodeHubOAuthStatus(ctx?: ApiContext): Promise<CodeHubOAuthStatus> {
-  return request<CodeHubOAuthStatus>('/codehub/oauth/status', { ...ctx });
+export function getCodeHubOAuthStatus(
+  ctx?: ApiContext & { resource?: string },
+): Promise<CodeHubOAuthStatus> {
+  const qs = buildQueryString({ resource: ctx?.resource?.trim() || undefined });
+  return request<CodeHubOAuthStatus>(`/codehub/oauth/status${qs}`, { ...ctx });
 }
 
 /**
- * 解除当前用户的 CodeHub OAuth 授权（删除本地凭证；如需彻底撤销请在 CodeHub 个人设置移除应用授权）。
+ * 解除当前用户的 CodeHub OAuth 授权（传 resource 时仅解除该仓库授权，不影响其他已授权仓库）。
  */
-export function deleteCodeHubOAuth(ctx?: ApiContext): Promise<MessageResponse> {
-  return request<MessageResponse>('/codehub/oauth', { method: 'DELETE', ...ctx });
+export function deleteCodeHubOAuth(
+  ctx?: ApiContext & { resource?: string },
+): Promise<MessageResponse> {
+  const qs = buildQueryString({ resource: ctx?.resource?.trim() || undefined });
+  return request<MessageResponse>(`/codehub/oauth${qs}`, { method: 'DELETE', ...ctx });
 }
 
 /**

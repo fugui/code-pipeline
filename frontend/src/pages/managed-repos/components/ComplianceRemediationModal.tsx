@@ -127,7 +127,12 @@ export const ComplianceRemediationModal: React.FC<ComplianceRemediationModalProp
     [activeRepo, plan?.repo_path],
   )
   const oauthCoversCurrentRepo =
-    oauthAuthorized && isRepoCoveredByOAuthGrant(grantedResources, currentRepoPath)
+    oauthAuthorized &&
+    isRepoCoveredByOAuthGrant(
+      grantedResources,
+      currentRepoPath,
+      oauthStatus?.has_global_grant === true,
+    )
   const oauthScopeMismatch = oauthAuthorized && !oauthCoversCurrentRepo
 
   const renderIdentityBanner = () => {
@@ -155,9 +160,9 @@ export const ComplianceRemediationModal: React.FC<ComplianceRemediationModalProp
         >
           <ShieldAlert size={16} className="code-mrepo-rem-banner-icon" />
           <div>
-            执行身份：<strong>平台服务账号</strong>（<code>{hintAccount}</code>）。当前授权仅覆盖{' '}
-            <strong>{grantedResourcesSummary}</strong>，未覆盖当前仓{' '}
-            <strong>{currentRepoPath || activeRepo?.name || '当前仓库'}</strong>；如需以本人权限执行，请关闭弹窗后在侧边抽屉顶部完成当前仓授权。
+            执行身份：<strong>平台服务账号</strong>（<code>{hintAccount}</code>）。您已授权其他代码仓（
+            <strong>{grantedResourcesSummary}</strong>），但当前仓{' '}
+            <strong>{currentRepoPath || activeRepo?.name || '当前仓库'}</strong> 尚未授权；如需以本人权限执行，请关闭弹窗后在侧边抽屉顶部为当前仓授权（不会覆盖其他已授权仓库）。
           </div>
         </div>
       )
