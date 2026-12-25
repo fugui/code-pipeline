@@ -56,7 +56,7 @@ func (s *Subsystem) AfterFind(tx *gorm.DB) (err error) {
 type Repository struct {
 	ID                  uint              `gorm:"primaryKey" json:"id"`
 	DepartmentID        *uint             `gorm:"index" json:"department_id"`
-	Name                string            `gorm:"uniqueIndex;not null;default:''" json:"name"`
+	Name                string            `gorm:"index;not null;default:''" json:"name"`
 	ProjectID           string            `gorm:"default:''" json:"project_id"`
 	URL                 string            `gorm:"default:''" json:"url"`
 	HTTPURL             string            `gorm:"default:''" json:"http_url"`
