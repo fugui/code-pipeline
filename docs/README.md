@@ -51,7 +51,7 @@ docs/
 │   ├── 03-frontend-de-monolith-and-vanilla-css.md                # ADR-03：前端巨石拆解、React Router 化与 100% Vanilla CSS 治理
 │   ├── 04-third-party-sync-reliability-and-apig-migration.md    # ADR-04：执行方案三方同步可靠性治理与 BFF 全量切换 APIG（提议）
 │   ├── 05-backend-domain-package-reorganization.md               # ADR-05：后端 handlers 与 services 按粗粒度业务域子包化重组（提议）
-│   └── 06-merge-gate-ai-development-screening.md                 # ADR-06：基于 Merge Gate 的 MR AI 开发方式异步初筛架构与规则体系（提议）
+│   └── 06-merge-gate-ai-development-screening.md                 # ADR-06：基于代码库证据的 MR AI 开发方式异步初筛架构与算法（提议 r2）
 ├── 06-ops/                                                       # 运维、验证与发布指南
 │   ├── 01-verification-and-deployment-guide.md                   # TEST_DB_DSN 隔离验证、静态扫描门禁与现网灰度回滚指南
 │   ├── 02-repo-compliance-operation-guide.md                     # 代码仓合规治理与一键合格全角色操作指南
@@ -76,7 +76,7 @@ docs/
 | **核对现网 HTTP 路由与兼容性契约** | [01-http-api-contract.md](./03-api/01-http-api-contract.md) |
 | **查看后端三层 DI 与拆分目标** | [02-backend-di-and-clients.md](./02-design/02-backend-di-and-clients.md) |
 | **评审后端业务域子包重组方案** | [05-backend-domain-package-reorganization.md](./05-adr/05-backend-domain-package-reorganization.md) |
-| **评审 Merge Gate AI 开发方式异步初筛方案** | [06-merge-gate-ai-development-screening.md](./05-adr/06-merge-gate-ai-development-screening.md) |
+| **评审 MR AI 开发方式异步初筛方案（代码库信号 + 历史基线）** | [06-merge-gate-ai-development-screening.md](./05-adr/06-merge-gate-ai-development-screening.md) |
 | **查看前端组件拆解与 Vanilla CSS 规范** | [03-frontend-architecture-and-css.md](./02-design/03-frontend-architecture-and-css.md) |
 | **查看代码仓审批流与架构强绑定设计** | [07-repo-creation-approval-and-arch-binding.md](./02-design/07-repo-creation-approval-and-arch-binding.md) |
 | **查看代码仓合规检查与一键合格设计** | [08-repo-compliance-and-auto-remediation.md](./02-design/08-repo-compliance-and-auto-remediation.md) |

@@ -1,8 +1,16 @@
-# ADR-06：基于 Merge Gate 的 MR AI 开发方式异步初筛架构与规则体系
+# ADR-06：基于代码库证据的 MR AI 开发方式异步初筛架构与算法
 
-- **状态**：提议 (Proposed)，待管理口径对齐与 CodeHub MR/Commit 接口现网核实
-- **日期**：2026-12-25
+- **状态**：提议 (Proposed)，修订版 r2；待管理口径对齐与 CodeHub MR/Commit 接口现网核实
+- **日期**：2026-12-25（r1 初稿）· 2026-12-25（r2 修订：重构度量定义、判定算法与校准体系）
 - **关联文档**：[ADR-01](./01-legacy-table-preservation-and-prefix-policy.md) · [ADR-02](./02-backend-three-layer-di-refactoring.md) · [ADR-05](./05-backend-domain-package-reorganization.md) · [01-system-architecture.md](../02-design/01-system-architecture.md) · [04-database-schema.md](../02-design/04-database-schema.md) · [01-http-api-contract.md](../03-api/01-http-api-contract.md) · [06-codehub-apig-migration.md](../03-api/06-codehub-apig-migration.md)
+
+> **r2 修订要点**
+> 1. 新增「度量定义」：明确要估计的是**群体渗透率**（带下界与校正区间），而不是给单个 MR 下判决。
+> 2. 废弃 `likely_manual`：「未检出」≠「手工」，改为 `no_signal`；新增 `declared_manual` / `conflict`。
+> 3. 在 AI 网关 / IDE 插件**无法强制使用**的前提下，信号**只来自代码库**：显式标记指纹 + 提交行为 + Diff 风格计量 + **作者历史基线漂移**。
+> 4. 利用「AI 工具普及前的历史 MR」作为**干净负样本**，用 Neyman-Pearson 方式标定阈值，**误报率可度量、可控**。
+> 5. 特征提取与判定解耦：落库特征向量（不含源码），规则升级时离线重放，不再重复拉取远端。
+> 6. 采集入口多路化（Merge Gate + Webhook merge 事件 + 每日补偿扫描），增加合入状态对账。
 
 ---
 
@@ -10,382 +18,472 @@
 
 ### 1.1 业务诉求
 
-团队主管希望了解每个合入的 Merge Request（MR）是 **AI 开发** 还是 **手工开发**，并期望先利用现有的 **Merge Gate 合入门禁** 切入，做一轮**低成本、不要求特别准确**的初筛，用于观察 AI 开发渗透率趋势、辅助识别高风险大变更 MR 的评审投入，并为后续更精细的治理或工具规范提供数据基线。
+团队主管希望了解合入的 Merge Request（MR）中 **AI 开发** 与 **手工开发** 的大致比例与趋势，期望借助现有 **Merge Gate 合入门禁** 低成本切入，做一轮**不要求单条准确、但群体统计要可信**的初筛，用于：
 
-### 1.2 仓库现有架构约束与关键事实
+- 观察 AI 开发渗透率的**月度 / 部门 / 仓库趋势**；
+- 辅助识别高风险大变更 MR，分配评审投入；
+- 为后续工具规范与治理积累数据基线。
 
-结合 `code-pipeline` 当前实现（已按 [ADR-05](./05-backend-domain-package-reorganization.md) 完成域子包重组），在 Merge Gate 链路接入初筛必须面对以下 6 项硬约束：
+### 1.2 关键约束
 
-1. **Merge Gate 回调参数极简且响应契约已锁定**
-   - [handlers/repo/merge_gate.go](../../handlers/repo/merge_gate.go) 暴露的免认证端点为：
-     `GET /api/merge-gate/projects/:project_id/merge_requests/:mr_iid/username/:username`
-   - 请求中**仅携带 `project_id`、`mr_iid`、`username` 三个路径参数**，不包含 MR 标题、描述、Labels、Commits 或 Diff 内容。
-   - 响应契约锁定为 **永远返回 HTTP 200** + 大写 JSON 字段 `{"Status":"success|failed","Message":"..."}`（由 `handlers/contract_baseline_test.go` 中的 `TestContractBaseline_MergeGate` 守卫）。
-2. **同步拦截链严禁引入慢速远端 I/O**
-   - [services/repo/merge_gate.go](../../services/repo/merge_gate.go) 中的 `MergeGateService.Check` 处于开发者点击「合并」按钮的**同步阻塞路径**。
-   - 当前唯一拦截器 `CommitterInterceptor` 基于 `CommitterCache` 执行纯内存 `O(1)` 判定，毫秒级返回。若在同步链路中调用 CodeHub 拉取 MR/Commits/Diff，一旦远端抖动、超时或触发限流，将直接拖慢甚至阻断全员正常代码合入。
-3. **`username` 是合入操作人（Committer），不是 MR 作者（Author）**
-   - 回调中的 `username` 代表执行合入操作且已获任命的 Committer。若直接将 `username` 用于 AI 开发分布统计，会导致归因严重失真。统计与看板归因**必须**以从 CodeHub 拉回的 MR `author`（结合 Commits 作者）为准。
-4. **`merge_gate_logs` 不可直接作为 MR 维度汇总源**
-   - 存量表 `merge_gate_logs`（见 [models/committer.go](../../models/committer.go)）按“每次门禁校验事件”追加记录，同一个 MR 在被拦截、重试或重新点击合并时会产生多条日志。直接对日志表聚合会造成严重重复计数。
-5. **私有仓鉴权受限与双层限流共享**
-   - CodeHub 平台服务 Token 在部分私有代码仓可能遭遇 `403 CH.00401008`（`ErrCodeNoWritePermission`）。后台只读拉取需要复用 [services/clients/codehub/identity.go](../../services/clients/codehub/identity.go) 提供的 `DelegatedOAuthResolver` 多授权顺延委托兜底机制。
-   - 全系统与 CodeHub 的交互共享双层令牌桶限流器 `codehubLimiter`（`rate_limit_per_minute` / `rate_limit_per_hour`），初筛任务不得挤占用户交互请求与合规主流程配额。
-6. **算法与组织治理边界**
-   - 经人工微调后的 AI 代码在静态文本层面与手工代码高度趋同，**事后纯启发式检测存在天然误差上限**（假阳性与假阴性并存）。
-   - 若直接作为黑盒定性结论或与个人绩效惩罚挂钩，必然导致开发者规避标注甚至对抗规则，最终使数据彻底失去参考价值。
+1. **AI 网关与 IDE 插件不可依赖**：团队无法强制使用统一 AI 网关或 IDE 插件，端侧遥测路线基本不可行。**所有判定信号必须从代码库本身（MR 元数据、Commits、Diff、历史记录）获取。**
+2. **Merge Gate 回调参数极简且响应契约锁定**
+   - [handlers/repo/merge_gate.go](../../handlers/repo/merge_gate.go)：`GET /api/merge-gate/projects/:project_id/merge_requests/:mr_iid/username/:username`，仅携带 `project_id`、`mr_iid`、`username`。
+   - 响应永远 HTTP 200 + `{"Status":"success|failed","Message":"..."}`，由 `handlers/contract_baseline_test.go` 的 `TestContractBaseline_MergeGate` 守卫。
+3. **同步链路不得新增远端 I/O**
+   - [services/repo/merge_gate.go](../../services/repo/merge_gate.go) 的 `MergeGateService.Check` 处于点击合并的同步路径：拦截判定为内存 `O(1)`（`CommitterCache`），通过后另有 `FindActiveByAccount` 与 `CreateMergeGateLog` 两次本地 DB 操作。初筛**只允许在其后做一次非阻塞入队**，不得新增任何同步 I/O。
+4. **`username` 是合入操作人（Committer），不是作者**：归因必须以 CodeHub 返回的 MR `author` 与 Commit 作者为准。
+5. **Merge Gate 通过 ≠ 已合入**：`evaluation_merge_gate` 的调用时机与频率（仅点击合并时？每次评估刷新时？）尚未核实；通过后 MR 仍可能因冲突、流水线、审批而未合入，squash/rebase 合入还会改变最终 SHA。统计口径必须以**对账后确认已合入**为准。
+6. **`merge_gate_logs` 是事件流而非 MR 维度表**：同一 MR 会多次记录，不能直接聚合；但它与 `mr_events`（[services/pipeline/mr_service.go](../../services/pipeline/mr_service.go) 已落库的 MR Webhook 事件，含 `action=merge`）可以作为**MR 清单的历史来源**，用于补偿扫描和基线回填。
+7. **私有仓鉴权与共享限流**：服务 Token 可能遭遇 `403 CH.00401008`，需复用 [identity.go](../../services/clients/codehub/identity.go) 的 `DelegatedOAuthResolver` 兜底；全系统共享 `codehubLimiter` 双层令牌桶，初筛与基线回填不得挤占交互配额。
+8. **算法天然有误差上限**：人工微调后的 AI 代码与手工代码在文本上高度趋同，行内补全几乎不留痕迹。单条判定只能是概率性的；**设计目标是让误差可度量、群体估计可校正**，而不是追求单条“定性”。
+9. **治理边界**：一旦与个人绩效挂钩，开发者就会规避标注或对抗规则，数据随即失效。
 
 ---
 
-## 2. 目标与非目标 (Goals & Non-Goals)
+## 2. 目标与非目标
 
-### 2.1 目标 (Goals)
+### 2.1 目标
 
-1. **合入链路零阻塞**：同步 Merge Gate 判定耗时保持不变（纯内存 O(1) 校验），不因初筛逻辑、CodeHub 抖动或限流而延迟/阻断正常合入。
-2. **现网契约零破坏**：不改变 `/api/merge-gate/*` 的路径、请求参数、HTTP 状态码及 `Status`/`Message` JSON 契约，不破坏存量 `merge_gate_logs` 结构与语义。
-3. **可解释的多信号初筛**：输出分档结论 + 综合分值 + 命中证据明细 + 规则版本号，支持抽样复核与阈值迭代，而非黑盒 `true/false`。
-4. **Fail-Closed 可信状态模型**：远端鉴权失败、限流放弃、纯非代码变更或拉取超时一律标记为 `unknown`，避免将采集故障误计入“手工开发”。
-5. **可平滑演进**：在不推翻一期架构的前提下，预留向「工具自动 Trailer 约定 → 声明式软门禁 → 企业 AI 网关 / Git Notes 采纳率统计」演进的扩展点。
+1. **合入链路零阻塞、契约零破坏**：同步判定耗时与 `/api/merge-gate/*` 契约保持不变，不修改 `merge_gate_logs`。
+2. **群体估计可信**：输出「已标记下界 / 检出率 / 校正估计（含 95% 区间）」三层口径，误报率（FPR）有历史负样本支撑、可度量。
+3. **单条结果可解释**：每条 MR 保留判定来源、命中证据、特征偏离明细、规则与特征版本。
+4. **只依赖代码库**：不依赖 AI 网关、IDE 插件或端侧采集。
+5. **可回测、可演进**：特征与判定解耦，规则升级前可在历史特征上离线重放。
 
-### 2.2 非目标 (Non-Goals)
+### 2.2 非目标
 
-1. **一期不做基于启发式分值的同步合入阻断**（严禁“疑似 AI 代码直接拒绝合入”）。
-2. **不做重型 LLM 鉴伪服务或代码内容外发**：不引入外部大模型调用对源码做逐行鉴伪（既不准确又带来源码安全/合规与成本风险）。
-3. **不做端侧 IDE / 按键 / 剪贴板监控**。
-4. **不作为个人绩效考核或惩罚依据**：初筛结果仅面向管理趋势洞察与评审风险分级。
-5. **一期不改动 `merge_gate_logs` 既有记录结构与清理策略**。
+1. 不基于启发式结果做同步合入阻断。
+2. 不调用外部 LLM 对源码鉴伪，不外发源码；**数据库不存储源码正文**，只存数值特征与短摘要。
+3. 不做 IDE / 按键 / 剪贴板 / AI 网关采集。
+4. 不作为个人绩效考核或惩罚依据，不默认展示个人排名。
+5. 不追求单条 MR 的「确诊」准确率。
 
 ---
 
-## 3. 架构决策 (D1 ~ D8)
+## 3. 度量定义（先定义要估计什么）
 
-### D1：执行模式——「同步零阻塞 + 异步旁路初筛 (Shadow Mode)」+ 可选声明卡点演进位
+| 指标 | 定义 | 用途与说明 |
+| :--- | :--- | :--- |
+| **统计口径 (population)** | 对账确认 `mr_state = merged`、作者非 Bot、`effective_additions > 0` 的 MR | 未合入、纯噪音（文档/锁文件/生成代码）MR 不进入分母 |
+| **可判定集 (decidable)** | 口径内 `fetch_status = ok` 的 MR | `unknown`（采集失败）**不进分母**，单独展示 |
+| `marked_rate`（**下界**） | `marked_ai` 数 / 可判定数 | 仅依赖强标记信号，精确率高，召回率低 |
+| `detected_rate` | (`marked_ai` + `suspected_ai`) / 可判定数 | 包含启发式检出 |
+| `est_rate`（**校正估计**） | Rogan-Gladen 校正：`(detected_rate − α) / (β − α)`，`α` = 历史负样本上的 FPR，`β` = 检出召回率；Bootstrap 给出 95% 区间 | 仅在 `β` 估计样本量达标时展示（见 D7） |
+| `ai_line_share` | AI 归因的有效新增行 / 全部有效新增行 | 按代码量加权，避免被大量小 MR 稀释 |
+| `unknown_rate` | 采集失败 MR / 口径内 MR | 超过 `15%` 时当期数据在看板标灰 |
+| **分层展示** | 上述指标均支持按 MR 体量分桶（S/M/L/XL）展示 | 自检「检出率是否只是体量的影子」 |
+
+> 主视图展示 **`marked_rate`（下界）+ `est_rate`（区间）**，且只展示团队 / 部门 / 仓库 / 时间维度。
+
+---
+
+## 4. 架构决策 (D1 ~ D9)
+
+### D1：执行模式——多入口异步旁路 + 合入对账
 
 ```mermaid
 flowchart LR
-    CodeHub["CodeHub 合入回调"] --> Handler["CheckMergeGate Handler"]
-    Handler --> SyncGate["MergeGateEngine (同步内存 O(1) 校验)"]
-    SyncGate -->|"HTTP 200 Status/Message"| CodeHub
-    SyncGate -->|"Passed == true 非阻塞入队"| Queue["有界内存队列 (按 project_id + mr_iid 去重)"]
-    Queue -->|"队列满时丢弃并告警"| DropLog["指标与告警日志"]
-    Queue --> Worker["后台初筛 Worker 池 (并发 2)"]
-    Worker -->|"受 codehubLimiter 与 ExecBudget 约束"| CHAPI["CodeHub 只读 API (MR / Commits / Changes)"]
-    Worker -->|"服务 Token 403 时委托兜底"| OAuth["DelegatedOAuthResolver"]
-    Worker --> Screener["分层规则打分引擎 (Tier 1/2/3 + 噪音过滤)"]
-    Screener --> DB[("pipeline_mr_ai_screenings (唯一键 upsert)")]
-    DB --> API["管理查询 / 趋势汇总 / 人工复核 API"]
+    Gate["Merge Gate 回调 (Passed)"] -->|"非阻塞入队"| Q["有界去重队列 (project_id, mr_iid)"]
+    Hook["MR Webhook merge 事件 (mr_events)"] -->|"非阻塞入队"| Q
+    Sweep["每日补偿扫描 (当日已合入但无记录)"] --> Q
+    Q -->|"满则丢弃 + 计数告警"| Drop["dropped_total 指标"]
+    Q --> W["初筛 Worker 池 (并发 2)"]
+    W -->|"codehubLimiter + ExecBudget"| API["CodeHub 只读 API"]
+    W -->|"403 委托兜底"| OAuth["DelegatedOAuthResolver"]
+    W --> FX["特征提取 (标记 / 行为 / Diff 风格)"]
+    FX --> FS[("features JSON (无源码)")]
+    FS --> J["判定引擎 (标记判定表 + 基线漂移 + 模型分)"]
+    BL[("作者 / 仓库历史基线")] --> J
+    J --> DB[("pipeline_mr_ai_screenings")]
+    Recon["合入对账 (T+30m / T+24h)"] --> DB
+    Backfill["历史基线回填 (夜间低优先级)"] --> FS
+    FS --> BLJob["基线计算 (每周)"] --> BL
 ```
 
-核心运行机制如下：
-
-1. **默认仅在 `Passed == true` 时入队**：未通过 Committer 门禁的请求往往处于反复重试中，一期仅对已通过门禁即将合入的 MR 触发旁路初筛（可通过配置开关 `screen_on_rejected` 按需调整）。
-2. **有界队列 + 绝对不反压**：采用固定容量内存 channel（默认 `512`），使用非阻塞 `select { case ch <- task: default: drop++ }` 入队。队列满时直接丢弃并记录限频告警日志与丢弃计数，**绝不阻塞同步合入请求**。
-3. **接入优雅停机生命周期**：初筛器实现标准 `Start(ctx)` / `Stop()` / `Wait()` 方法，与 `main.go` 中现有的 `MR`、`OAuthTokenManager`、`ComplianceScheduler`、`Governance`、`GroupSyncQueue` 保持一致，在 `OnShutdown` 阶段尽量排空在途任务后退出。
-4. **冷却去重与 SHA/版本变更重筛**：
-   - **内存短冷却去重**：同一 `(project_id, mr_iid)` 在冷却窗口（默认 `10m`）内不重复入队（除非人工显式触发重筛）。
-   - **持久化跳过与重筛判定**：Worker 拿到 MR 详情的 `head_sha` 后与库内既有记录比对：若 `screened_head_sha == mr.head_sha` 且 `rule_version == current_rule_version` 且 `fetch_status == "ok"`，则直接跳过 Commits/Changes 拉取与重算；若 MR 追加了新 commit 或规则版本升级，则自动重筛并幂等更新。
-5. **预留 Phase 3 显式声明软卡点扩展位**：
-   - 后续若团队明确推行 MR Label/模板声明且需防遗漏，可在 `MergeGateEngine` 中新增可选的 `DevModeDeclarationInterceptor`：
-     - **仅检查显式声明**（是否存在约定 Label 或 Description 声明），绝不跑启发式/Diff 规则；
-     - 支持 `observe`（仅记日志告警）与 `enforce`（未声明时拦截并提示补标）双模式，按被管组/仓库灰度开启；
-     - 独立短超时（`<= 1.5s`），远端超时、限流、403 或解析异常一律 **Fail-Open 放行**，确保不影响正常研发交付。
+1. **入口**
+   - **Merge Gate**：在 `Check` 完成门禁判定与日志落库**之后**，若 `Passed == true`，通过可选接口 `AIScreeningEnqueuer` 非阻塞投递；`select { case ch <- task: default: drop++ }`，永不反压。
+   - **Webhook merge 事件**：在 `MRService.HandleWebhook` 入库 `action=merge` 事件后同样非阻塞投递。Webhook 载荷中已有的 title、source_branch 等字段可直接复用，减少一次 `GetMergeRequest`。
+   - **每日补偿扫描**：每天在咨询锁保护下扫描当天 `merge_gate_logs(passed)` ∪ `mr_events(merge)` 中还没有初筛记录的 `(project_id, mr_iid)` 并补投，覆盖队列丢弃和进程重启的情况。
+2. **去重与幂等**：内存冷却（默认 `10m`）+ 数据库 `UNIQUE(project_id, mr_iid)` upsert。Worker 获取 MR 详情后，若 `screened_head_sha` 未变且 `feature_version` 未升级，则跳过远端拉取；若只是 `rule_version` 升级，则**只用已存特征离线重算**，不再调用远端。
+3. **合入对账**：入队时状态为 `gate_passed`；T+30m 与 T+24h 各复查一次 MR `state`，确认 `merged` 后写入 `merged_at`、`merge_commit_sha`，进入统计口径。`closed` 则标记为 `not_merged` 并排除。
+4. **生命周期**：实现 `Start(ctx)` / `Stop()` / `Wait()`，与 `main.go` 中的现有后台组件一起在 `OnShutdown` 阶段优雅退出。
+5. **Phase 3 预留**：可选的 `DevModeDeclarationInterceptor` 只检查**显式声明**（Label / 模板勾选），支持 `observe` / `enforce` 两种模式，独立 `≤1.5s` 超时，任何异常都 Fail-Open。**永远不在同步链路运行启发式规则。**
 
 ---
 
-### D2：分类口径与可解释结论模型
+### D2：结论模型
 
-放弃失真的“纯 AI / 纯手工”二元标签，采用 **「初筛结论 `verdict` + 管理归类 `development_mode` + 完整证据链」** 的多维建模：
-
-| 维度 | 枚举值 | 含义说明 |
+| 维度 | 枚举 | 含义 |
 | :--- | :--- | :--- |
-| **初筛结论 (`verdict`)** | `confirmed_ai` | 命中至少一条 **Tier 1 强信号**（如 Commit Trailer、MR 显式声明 AI 开发），可信度高 |
-| | `suspected_ai` | 未命中强信号，但 **Tier 2/3 行为与结构启发式** 综合得分达到阈值（如 `>= 50`） |
-| | `likely_manual` | 正常完成采集与分析，未命中强信号且启发式得分低于阈值（如 `< 50`） |
-| | `unknown` | **Fail-Closed**：远端拉取失败（401/403/429/超时）、空提交、或过滤噪音后无有效代码变更 |
-| **管理归类 (`development_mode`)** | `ai_led` | AI 主导开发（如命中明确 AI Agent Trailer / `dev:ai-led` / `ai-led` 标记） |
-| | `ai_assisted` | AI 辅助开发（如命中 `ai-assisted` 标记，或部分 `suspected_ai` 样本） |
-| | `manual` | 手工开发（显式声明 `dev:manual` 或归为 `likely_manual` 且人工确认为手工） |
-| | `unknown` | 无法归类（未标注且采集异常/无有效信号） |
-| **判定来源 (`verdict_source`)** | `manual_override` > `explicit_mr` > `commit_trailer` > `heuristic` > `none` | 明确记录最终生效结论来自哪一层证据，便于评估自动打标覆盖率 |
-| **置信度 (`confidence`)** | `high` / `medium` / `low` | `confirmed_ai` 及人工覆写为 `high`；`suspected_ai` / `likely_manual` 视得分距阈值边界远近为 `medium` 或 `low` |
+| **`verdict`** | `marked_ai` | 命中强标记（Trailer、工具页脚、Agent 分支、Agent 身份或显式 AI 声明） |
+| | `suspected_ai` | 没有强标记，但行为 / 风格模型分超过 Neyman-Pearson 阈值 |
+| | `declared_manual` | 作者显式声明手工开发，且没有冲突痕迹 |
+| | `conflict` | 显式声明与客观痕迹矛盾（例如声明手工但 Commit 带 AI Trailer），**强制进入抽检** |
+| | `no_signal` | 采集正常，未检出任何足以判定的信号（**不等于手工**） |
+| | `unknown` | 采集失败（401/403/429/超时）或无有效代码变更 |
+| **`development_mode`** | `ai_led` / `ai_assisted` / `manual` / `unknown` | 由 D3 §3.5 判定表**确定性**推出 |
+| **`verdict_source`** | `manual_override` > `explicit_mr` > `commit_marker` > `branch_marker` > `model` > `none` | 最终结论来自哪一层证据 |
+| **`confidence`** | `high` / `medium` / `low` | 标记类为 `high`；`suspected_ai` 按模型概率分段（见 D3 §3.5） |
+| **`granularity`** | `commit` / `mr` | 归因粒度；squash 或单 commit MR 只能做 MR 级归因 |
 
-同时遵循两条不可变性原则：
-
-- **可解释证据保留**：每次自动初筛产出 `evidence` JSON 数组，每项结构为 `{"rule_id":"...","tier":1,"weight":90,"detail":"...","sample":"..."}`（`sample` 仅存短摘要/路径/Trailer 片段，**不存储源代码正文**）。
-- **人工覆写不覆盖算法原始结论**：复核结果写入独立的 `override_verdict`、`override_dev_mode`、`override_reason`、`override_by`、`override_at` 字段，展示/统计层按 `COALESCE(override_verdict, verdict)` 取生效值，以便持续计算各规则的准确率与误报率。
-
----
-
-### D3：分层信号体系、规则打分卡与噪音白名单
-
-#### 3.1 分层信号规则表（默认权重可通过配置调整）
-
-| 层级 | 规则 ID | 检测内容与判定示例 | 默认权重 | 所需接口 |
-| :--- | :--- | :--- | :---: | :--- |
-| **Tier 1 强信号** | `mr_explicit_label` | MR Labels 命中约定标签（如 `dev:ai-led`、`dev:ai-assisted`、`dev:manual`、`ai-generated`） | 直接定性（AI +95 / Manual 覆盖为 `likely_manual`） | `GetMergeRequest` |
-| **Tier 1 强信号** | `mr_explicit_text` | MR 标题/描述命中显式声明（如 `[AI]`、`[AI-Assisted]`、模板单选勾选 `[x] AI 主导` / `[x] AI 辅助` / `[x] 手工开发`） | 直接定性（AI +90 / Manual 覆盖为 `likely_manual`） | `GetMergeRequest` |
-| **Tier 1 强信号** | `commit_trailer_tool` | Commit Message 含 AI 工具签名或标准 Trailer：<br>`Co-authored-by:` 匹配 `Claude` / `Copilot` / `Cursor` / `Windsurf` / `Codeium` / `Antigravity` / `Gemini` / `Codex` / `Aider` / `[bot]`；<br>或 `Generated-by:` / `AI-Tool:` / `AI-Mode:` / `AI-Assisted: true` | `+90`（`confirmed_ai`，记录 `detected_tools`） | `ListMergeRequestCommits` |
-| **Tier 2 中信号** | `large_single_commit` | 排除白名单文件后，单次非 merge commit 净增代码行数异常偏高（如 `>= 300` 行记 `+25`，`>= 600` 行且涉及 `>= 4` 文件记 `+35`） | `+25 ~ +35` | `ListMergeRequestCommits`（含 stats；缺失时按需 `GetMergeRequestChanges`） |
-| **Tier 2 中信号** | `burst_large_commits` | 极短时间窗口（如 `10m`）内出现 `>= 2` 次净增均 `>= 150` 行的非 merge commit | `+25` | `ListMergeRequestCommits` |
-| **Tier 2 中信号** | `structured_commit_desc` | Commit Message 或 MR 描述（剥离默认模板后）呈现高度结构化特征（Markdown 多级标题 + 列表 + `Summary / Changes / Verification / Test Plan` 等固定段式且长度 `>= 300` 字符） | `+20` | `GetMergeRequest` / `ListMergeRequestCommits` |
-| **Tier 2 中信号** | `ai_config_file_touched` | 变更路径包含 `.cursorrules`、`CLAUDE.md`、`AGENTS.md`、`.github/copilot-instructions.md`、`.windsurfrules` 等 | `+15` | `GetMergeRequestChanges` |
-| **Tier 3 弱信号** *(默认关闭)* | `high_comment_density` | 过滤注释文件头后，新增代码中教学式/解释性注释占比异常偏高（如 `>= 28%`） | `+15` | `GetMergeRequestChanges` |
-| **Tier 3 弱信号** *(默认关闭)* | `code_and_test_burst` | 同一批 commit 同时大幅新增业务代码（`>= 150` 行）与规整单测文件（`>= 120` 行且 `*_test.*` / `*.spec.*`） | `+15` | `GetMergeRequestChanges` |
-
-#### 3.2 合成打分与封顶规则
-
-1. **强信号优先**：
-   - 若命中 `mr_explicit_label` / `mr_explicit_text` 的 **人工显式声明**，优先采纳 `verdict_source = "explicit_mr"`（例如开发者明确勾选 `[x] 手工开发`，即使写了长 Markdown 描述也不会被启发式误判为 `suspected_ai`；但若 Commit 中存在明确 AI Trailer，则在 `evidence` 中额外标注冲突提示 `declaration_conflict` 供抽检关注）。
-   - 未命中 MR 显式声明时，若命中 `commit_trailer_tool`，直接判定 `verdict = "confirmed_ai"`、`score = max(90, total)`、`verdict_source = "commit_trailer"`。
-2. **纯启发式封顶（核心防误判设计）**：
-   - 当未命中任何 Tier 1 强信号时，**Tier 2 + Tier 3 累计分值封顶为 `85`**，**绝不升格为 `confirmed_ai`**。
-   - 默认阈值：`score >= 50` 判为 `suspected_ai`；`0 <= score < 50` 判为 `likely_manual`；`verdict_source = "heuristic"`。
-3. **无有效信号兜底**：
-   - 若有效代码文件数为 0（如仅改文档、锁文件、生成代码或纯删除）且无 Tier 1 声明，判为 `verdict = "unknown"`、`fetch_status = "no_effective_code"`。
-
-#### 3.3 噪音白名单过滤（防止机器生成代码污染统计）
-
-在计算任何体量、文件数与注释率指标前，必须执行以下过滤：
-
-- **自动生成代码与产物**：`*.pb.go`、`*.pb.gw.go`、`*_gen.go`、`*_generated.*`、`*.g.dart`、`*.d.ts`、`zz_generated.*`、`mock_*`、`*/mocks/*`、`vendor/`、`node_modules/`、`dist/`、`build/`、`coverage/`
-- **锁文件与大体积数据/快照**：`go.sum`、`package-lock.json`、`yarn.lock`、`pnpm-lock.yaml`、`Cargo.lock`、`poetry.lock`、`*.lock`、`*.snap`、`*.svg`、`*.min.js`、`*.min.css`、`*.sql`、`*.csv`、`*.json`（体积超过阈值时忽略）
-- **低信号提交类型**：Merge Commit（`parent_ids` 数量 `>= 2` 或标题以 `Merge ` 开头）、Revert Commit、纯重命名/纯移动、纯删除提交（`additions == 0`）、纯格式化（可通过 config 配置忽略关键字如 `gofmt` / `prettier` / `chore(format)`）
-- **自动化 Bot 账号白名单**：排除 `dependabot`、`renovate`、`ci-bot`、`sync-bot` 等配置化的非研发个人提交账号（默认标记为忽略或 `unknown`，不混入人工/AI 分布）
-- **标准 MR 模板剥离**：对 MR Description 做正则剥离常见固定模板占位符与 HTML 注释，避免全团队共用详尽 MR 模板时把所有 MR 误加分。
+不可变性原则：
+- **证据可解释**：`evidence` 为 JSON 数组，每项形如 `{"rule_id","layer","value","baseline","z","contribution","sample"}`，`sample` 仅限路径、Trailer 片段或分支名，**不含源码**。
+- **人工覆写与算法结论分开存储**：`override_*` 字段独立保存，统计时按 `COALESCE(override, verdict)` 取值，同时保留算法原始结论，用于计算规则准确率。
 
 ---
 
-### D4：CodeHub 数据采集、权限兜底与限流预算
+### D3：信号体系与判定算法（核心）
 
-#### 4.1 拟新增的 CodeHub 只读客户端接口
+整体分四层：**L1 显式标记 → L2 提交行为 → L3 Diff 风格计量 → L4 历史基线漂移**。L1 是确定性判定；L2~L4 产出连续特征，经基线归一后进入模型打分。
 
-拟在 [services/clients/codehub/](../../services/clients/codehub/) 下新增 `mr.go`，统一收口以下 3 个只读方法（具体 URL 路径与响应字段待 Phase 0 对照现网 CodeHub APIG/API 文档核实）：
+#### 3.1 L1 显式标记指纹（确定性，高精度）
 
-| 方法名 | 对应远端端点（示例） | 核心提取字段 | 护栏约束 |
+| 规则 ID | 检测内容 | 数据来源 | 归因 |
 | :--- | :--- | :--- | :--- |
-| `GetMergeRequest(ctx, projectID, mrIID)` | `GET /projects/{id}/merge_requests/{mr_iid}` | `iid`、`title`、`description`、`labels`、`state`、`author`、`source_branch`、`target_branch`、`head_sha`、`web_url`、`created_at`、`merged_at` | 必填基础信息 |
-| `ListMergeRequestCommits(ctx, projectID, mrIID, maxCount)` | `GET /projects/{id}/merge_requests/{mr_iid}/commits` | `id`、`title`、`message`、`author_name`、`author_email`、`authored_date`、`parent_ids`、`stats`（若返回） | 分页上限默认 `50` commits，超限标记 `truncated=true` |
-| `GetMergeRequestChanges(ctx, projectID, mrIID)` | `GET /projects/{id}/merge_requests/{mr_iid}/changes` | `changes[]`（`old_path`、`new_path`、`renamed_file`、`deleted_file`、`diff`） | **按需调用**；响应体上限 `512KB`，超限截断并记 `truncated=true` |
+| `mr_label` | Labels 命中 `dev:ai-led` / `dev:ai-assisted` / `dev:manual` / `ai-generated` | MR 详情 | 显式声明 |
+| `mr_template` | 描述模板勾选 `[x] AI 主导` / `[x] AI 辅助` / `[x] 手工开发`，或标题前缀 `[AI]` / `[AI-Assisted]` | MR 详情 | 显式声明 |
+| `commit_trailer` | `Co-authored-by:` 匹配 `claude\|copilot\|cursor\|windsurf\|codeium\|gemini\|codex\|aider\|antigravity\|\[bot\]`；或 `Generated-by:` / `AI-Tool:` / `AI-Mode:` / `AI-Assisted:` | Commit message | commit 级 AI |
+| `tool_footer` | 工具默认页脚，如 `🤖 Generated with [Claude Code]`、`Co-Authored-By: Claude <noreply@anthropic.com>`、其他工具的默认签名 | MR 描述 / Commit message | commit 级或 MR 级 AI |
+| `agent_branch` | `source_branch` 匹配 `^(claude\|codex\|copilot\|cursor\|devin\|ai\|agent)[/-]` 等可配置前缀 | MR 详情 | MR 级 AI，倾向 `ai_led` |
+| `agent_identity` | Commit `author_email` / `committer_email` 属于已知 Agent / noreply 账号，或作者为可配置的 Agent 账号 | Commits | commit 级 AI，倾向 `ai_led` |
 
-#### 4.2 短路省配额策略
+所有模式均可配置（`marker_patterns`），可随团队实际使用的工具扩展。
 
-为了最大化节省 CodeHub API 配额与内存开销：
-1. 先调用 `GetMergeRequest`：校验 `head_sha` & `rule_version` 是否已筛过（命中则立即结束）。
-2. 若已命中 `mr_explicit_label` / `mr_explicit_text` 且配置无需交叉校验 commit，可直接结束；否则调用 `ListMergeRequestCommits`。
-3. **仅当以下条件同时满足时**才调用最重的 `GetMergeRequestChanges`：
-   - 配置开启了 `enable_diff_heuristics`（Tier 3）或需要文件路径/stats 补全；
-   - 且前两步尚未命中 Tier 1 强信号（命中强信号直接短路）。
+#### 3.2 L2 提交行为特征（commit 元数据，低成本）
 
-#### 4.3 权限兜底与限流退避
-
-- **鉴权优先级**：
-  1. 优先使用平台服务 Token（`codehub.Client` 基础实例）；
-  2. 若返回 `codehub.IsAuthDeniedErr(err)`（HTTP 401/403 或 `CH.00401008`），复用 `services/clients/codehub/identity.go` 中的 `DelegatedOAuthResolver.ResolveDelegatedTokensForRepo(ctx, repoPath, 0)` + `DeriveUserClient` 顺延尝试已授权的只读候选凭证；
-  3. 全部不可用时，**Fail-Closed** 落库 `fetch_status = "auth_denied"`、`verdict = "unknown"`，不重试刷爆远端日志。
-- **限流与执行预算**：
-  - 全程复用容器级 `codehubLimiter`（走后台低优先级通道，不抢占交互请求），Worker 默认并发数 **`2`**。
-  - 每个 MR 初筛任务绑定 `codehub.WithExecBudget(ctx, 10*time.Second)`（纯远端 HTTP 执行时间预算，不含排队等待）。
-  - 遇到 `codehub.IsTooManyRequestsErr(err)`（HTTP 429）时按指数退避（`5s` -> `20s` -> `60s`）最多重试 3 次，仍失败则记 `fetch_status = "rate_limited"`、`verdict = "unknown"`。
-- **离线联调配套**：若实施时推进端到端联调，需在 `gitlab-proxy/proxy.go` 中补充 `/projects/{id}/merge_requests/{iid}` 与 `/projects/{id}/merge_requests/{iid}/commits` 的同构转发路由（目前该代理仅实现 MR 列表与 `/changes`）。
-
----
-
-### D5：数据模型与持久化设计（严格遵循 ADR-01）
-
-按照 [ADR-01](./01-legacy-table-preservation-and-prefix-policy.md) 规范：**存量表 `merge_gate_logs` 保持零改动**；新增模型 `models.MrAIScreening` 必须显式实现 `TableName() string` 且以 `pipeline_` 为前缀，并登记到 [database/db.go](../../database/db.go) 的 `OwnModels()`。
-
-**表名**：`pipeline_mr_ai_screenings`
-
-| 字段名 | Go 类型 | DB 约束 / 索引 | 说明 |
-| :--- | :--- | :--- | :--- |
-| `id` | `uint` | `primaryKey` | 主键 |
-| `project_id` | `int` | `uniqueIndex:idx_mr_ai_proj_iid,not null` | CodeHub 项目 ID |
-| `mr_iid` | `int` | `uniqueIndex:idx_mr_ai_proj_iid,not null` | MR 序号 |
-| `managed_repo_id` | `*uint` | `index` | 关联的 `managed_repositories.id`（按 `project_id` 查表填充，便于按部门/被管组聚合） |
-| `repo_name` | `string` | `size:255` | 仓库名称快照 |
-| `mr_title` | `string` | `size:512` | MR 标题快照 |
-| `mr_url` | `string` | `size:1024` | 跳转 CodeHub 的 MR 页面链接 |
-| `mr_author` | `string` | `size:100;index` | **真实 MR 作者账号（非门禁合入人）** |
-| `mr_author_user_id` | `*uint` | `index` | 映射后的平台 `users.id`（便于按部门级联筛选） |
-| `merged_by` | `string` | `size:100` | 最近一次通过 Merge Gate 的合入操作人（`params.Username`） |
-| `source_branch` | `string` | `size:255` | 源分支 |
-| `target_branch` | `string` | `size:255` | 目标分支 |
-| `screened_head_sha` | `string` | `size:64;index` | 本次初筛对应的 MR Head Commit SHA |
-| `commit_count` | `int` | `default:0` | 采集到的 commit 总数 |
-| `effective_commit_count` | `int` | `default:0` | 过滤 merge/revert/bot 后的有效 commit 数 |
-| `effective_additions` | `int` | `default:0` | 过滤噪音文件后的有效新增行数 |
-| `truncated` | `bool` | `default:false` | Commits 或 Changes 是否触发上限截断 |
-| `verdict` | `string` | `size:32;index;not null` | 算法初筛结论：`confirmed_ai` / `suspected_ai` / `likely_manual` / `unknown` |
-| `development_mode` | `string` | `size:32;index;not null` | 管理归类：`ai_led` / `ai_assisted` / `manual` / `unknown` |
-| `verdict_source` | `string` | `size:32;not null` | 结论来源：`explicit_mr` / `commit_trailer` / `heuristic` / `none` |
-| `score` | `int` | `not null;default:0` | 综合得分（`0~100`，纯启发式封顶 `85`） |
-| `confidence` | `string` | `size:16;not null;default:'low'` | 置信度：`high` / `medium` / `low` |
-| `detected_tools` | `datatypes.JSON` | `type:text` | 识别到的 AI 工具列表（JSON 数组，如 `["claude","cursor"]`） |
-| `evidence` | `datatypes.JSON` | `type:text` | 命中规则证据链（JSON 数组，含 `rule_id`、`tier`、`weight`、`detail`） |
-| `rule_version` | `string` | `size:32;not null` | 本次打分规则版本（如 `v1`） |
-| `fetch_status` | `string` | `size:32;not null;index` | 采集状态：`ok` / `auth_denied` / `rate_limited` / `timeout` / `upstream_error` / `no_effective_code` |
-| `fetch_error` | `string` | `size:500` | 采集失败脱敏摘要（不含 Token/源码） |
-| `override_verdict` | `string` | `size:32` | 人工复核覆写结论（空表示未覆写） |
-| `override_dev_mode` | `string` | `size:32` | 人工复核覆写开发方式 |
-| `override_reason` | `string` | `size:500` | 人工复核原因 |
-| `override_by` | `*uint` | `index` | 复核操作人 `users.id` |
-| `override_at` | `*time.Time` | | 复核时间 |
-| `screened_at` | `time.Time` | `index;not null` | 最近一次初筛完成时间 |
-| `created_at` | `time.Time` | | 创建时间 |
-| `updated_at` | `time.Time` | | 更新时间 |
-
-**数据保留策略**：默认保留 **`180` 天**（`retention_days: 180`），沿用 [services/container.go](../../services/container.go) 中 `newAdvisoryCycleLocker` 咨询锁模式定期清理过期记录（分配独立锁 ID，避免与现有 `74202612` 合规巡检 / `74202613` MR 事件清理冲突）。
-
----
-
-### D6：包归属、配置项与 API / 看板集成（严格遵循 ADR-05）
-
-#### 6.1 模块落点（零跨业务域循环依赖）
-
-所有新增后端代码严格沿用 `repositories -> services/clients -> services/repo -> handlers/repo` 三层架构，无需新增顶层业务域：
-
-| 层级 | 文件路径（拟新增/调整） | 职责 |
+| 特征 ID | 计算方式 | 直觉 |
 | :--- | :--- | :--- |
-| Model | `models/mr_ai_screening.go` | `MrAIScreening` 实体、`TableName()` 与常量枚举 |
-| Model / Config | `models/config.go`、`config.yaml.example` | 新增 `MergeGate.AIScreening` 配置结构体与默认值注释 |
-| Database | `database/db.go` | 将 `&models.MrAIScreening{}` 加入 `OwnModels()` |
-| Client | `services/clients/codehub/mr.go` | 新增 `GetMergeRequest`、`ListMergeRequestCommits`、`GetMergeRequestChanges` 及 DTO |
-| Repository | `repositories/mr_ai_screening_repo.go` | `Upsert`、`FindByProjectAndMRIid`、`List`、`AggregateSummary`、`UpdateOverride`、`DeleteBefore` |
-| Service | `services/repo/mr_ai_rules.go` | 纯函数规则引擎（噪音过滤 + Tier 1/2/3 打分 + 证据构造，零 DB/HTTP 依赖，便于高覆盖表驱动单测） |
-| Service | `services/repo/mr_ai_screener.go` | 异步有界队列、去重冷却、Delegated OAuth 兜底、重试退避、`Start`/`Stop`/`Wait`、清理任务 |
-| Service | `services/repo/merge_gate.go` | 通过可选回调/接口 `AIScreeningEnqueuer` 在 `Check` 通过后非阻塞投递 `(ProjectID, MRIid, Username)` |
-| Container / Main | `services/container.go`、`main.go` | 装配 `MRAIScreener`、注入 `DelegatedOAuthResolver`（避免 typed-nil 陷阱）、接入 `Start`/`Stop`/`Wait` |
-| Handler | `handlers/repo/mr_ai_screening.go` | 列表、趋势汇总、人工复核覆写（接入字段级审计）与手动重筛端点 |
+| `velocity_lpm` | 会话内（相邻 commit 间隔 `< 60m` 归为同一会话）的有效新增行数 / 会话时长（分钟），取 MR 内 P90 | 持续超过人工合理产出速率 |
+| `commit_size_pct` | 单 commit 有效新增行数在**该作者历史**分布中的分位 | 相对自己而言异常大的提交 |
+| `msg_lang_shift` | Commit message 的语言（中文占比）与作者历史分布的偏离 | 平时写中文短句，突然改为规整的英文 |
+| `msg_structure` | message 中的多行要点列表、Conventional Commit 格式、段落化正文所占比例 | AI 生成的 message 结构高度规整 |
+| `msg_len_pct` | message 长度在作者历史中的分位 | 突然变长 |
+| `msg_uniformity` | MR 内多个 commit message 句式的一致度（前缀 / 长度方差） | Agent 连续提交风格一致 |
 
-#### 6.2 配置结构示例（默认关闭，灰度开启）
+> 体量只作为**分层变量**，不再作为直接加分项（r1 的 `large_single_commit` / `burst_large_commits` 已合并入 `velocity_lpm` 与 `commit_size_pct`，并且只看相对于个人基线的偏离）。
+
+#### 3.3 L3 Diff 风格计量特征（基于 `/changes`，只看有效文件的新增行）
+
+对 unified diff 按语言做**轻量词法解析**（正则级别，v1 不引入 AST）。支持 Go / Java / TS·JS / Python / C·C++；其他语言只计算与语言无关的特征。
+
+| 特征 ID | 计算方式 | 直觉 |
+| :--- | :--- | :--- |
+| `comment_ratio` | 新增注释行 / 新增代码行 | AI 倾向于写解释性注释 |
+| `comment_lang_ratio` | 注释中 CJK 字符占比 | 团队习惯中文注释，AI 默认写英文（或反之） |
+| `doc_coverage` | 新增函数 / 方法中带文档注释的比例（含非导出函数） | AI 几乎给每个函数都写 docstring |
+| `restating_comment` | 命中「复述代码」式注释模板的比例，如 `// Helper function to`、`// Check if`、`// Step 1:`、`# Initialize the` | 典型 AI 注释句式 |
+| `ai_lexicon_rate` | 注释 / 字符串 / message 中 AI 高频词（`comprehensive`、`robust`、`ensure`、`seamless`、`leverage`、`enhanced` 等）的每千词频率 | 词汇指纹 |
+| `emoji_symbol` | 日志 / 字符串中出现 `✅ ❌ 🚀 ⚠️` 等符号 | AI 生成日志的常见风格 |
+| `ident_len` | 新增标识符的平均长度 | AI 偏好长描述性命名 |
+| `line_len_cv` | 新增行长度的变异系数 | AI 代码格式更均匀 |
+| `err_wrap_uniformity` | 错误处理模板（如 `fmt.Errorf("failed to ...: %w")`）的一致率 | 高度模板化的错误处理 |
+| `new_file_ratio` | 新文件新增行 / 全部有效新增行 | 整文件生成 |
+| `hunk_contiguity` | 每个 hunk 平均新增行数、大块替换（同一区域先删后增）占比 | Agent 倾向整块重写；人工修改更零散 |
+| `test_co_add` | 同一 MR 内业务代码与同名测试文件同时大幅新增，且测试为表驱动 / 多用例 | 代码 + 测试一并生成 |
+
+#### 3.4 L4 历史基线与漂移分（「以前的记录」）
+
+**核心假设**：每个人的编码与提交风格相对稳定；AI 生成的内容会把风格拉向一个「通用 AI 风格」。因此**和作者自己的历史比较**，比和全局阈值比较更可靠。
+
+1. **基线来源**
+   - **AI 时代前的历史 MR**：合入时间早于 `ai_era_start`（可配置，默认 `2023-01-01`，可按团队实际引入 AI 工具的时间调整）的 MR，视为**几乎确定的手工样本**。
+   - **近期 `declared_manual` / 人工复核为手工的 MR**：用于更新基线，缓解个人风格的长期漂移。
+2. **基线结构**：按 `(author, language_family)` 计算每个 L2/L3 特征的 **median 与 MAD**，最少 `8` 个 MR；样本不足时按 `(repo, language_family)` 的仓库基线做收缩估计：`b = (n·b_author + k·b_repo) / (n + k)`，`k = 8`。
+3. **漂移分**：每个特征计算稳健 z 分数 `z_i = (x_i − median_i) / (1.4826 · MAD_i)`，裁剪到 `[-4, 4]`；**只计入朝「AI 方向」的偏离**（方向由 v1 先验定义，v2 由模型系数的符号确定）。`drift = mean(top-3 方向性 z)`。
+4. **新人 / 无历史作者**：只使用仓库基线，`confidence` 最高为 `low`，看板单独统计。
+
+#### 3.5 判定流程
+
+**Stage 1：L1 确定性判定表**（按顺序匹配，取第一条命中的规则）
+
+| # | 条件 | `verdict` | `development_mode` | `confidence` |
+| :-: | :--- | :--- | :--- | :--- |
+| 1 | 采集失败，或过滤噪音后 `effective_additions = 0` | `unknown` | `unknown` | — |
+| 2 | 显式声明与 L1 客观痕迹矛盾 | `conflict` | 按客观痕迹推断 | `low` |
+| 3 | `agent_branch` / `agent_identity` 命中，或 `marked_line_share ≥ 0.6`，或声明 `ai-led` | `marked_ai` | `ai_led` | `high` |
+| 4 | `0 < marked_line_share < 0.6`，或声明 `ai-assisted` | `marked_ai` | `ai_assisted` | `high` |
+| 5 | 声明 `manual`，且无冲突痕迹 | `declared_manual` | `manual` | `medium`（自报） |
+| 6 | 以上都不满足 | 进入 Stage 2 | | |
+
+其中 `marked_line_share = Σ effective_additions(L1 命中的 commit) / Σ effective_additions(全部有效 commit)`；缺少 commit 级 stats 时按 commit 个数计算并标注 `granularity = mr`。
+
+**Stage 2：模型打分**（L2~L4）
+
+- **v1（冷启动，没有足够正样本时）**：`score = drift`（序数分，只用于排序）。阈值 `τ` 取**历史负样本（AI 时代前 MR）上 drift 的 P95**，即目标 FPR ≈ 5%。
+- **v2（正样本 ≥ 200 后）**：按语言族训练 **L1 正则 logistic 回归**。
+  - 正样本：AI 时代内的 `marked_ai` MR（其 L2~L4 特征，**不含 L1 特征本身**，避免信息泄漏）；
+  - 负样本：AI 时代前的历史 MR + `declared_manual` / 复核为手工的 MR；
+  - 输入：基线归一后的 z 分数 + 少量原始比值特征；
+  - 输出：概率 `p`，经 isotonic 校准；阈值 `τ` 按**留出负样本 FPR ≤ 5%** 选取（Neyman-Pearson 准则）。
+  - 系数即每个特征的权重，写入 `evidence.contribution`，保持可解释。
+- **判定**：`score ≥ τ` → `suspected_ai`（`development_mode = ai_assisted`，**不推断 `ai_led`**）；否则 → `no_signal`（`development_mode = unknown`，**不默认为 manual**）。
+- **置信度**：`p ≥ 0.85` 或 drift 在负样本 P99 以上为 `medium`，其余为 `low`。启发式结论的置信度**永远不会是 `high`**。
+
+#### 3.6 噪音过滤（计算任何特征前执行）
+
+- **生成代码 / 产物**：`*.pb.go`、`*.pb.gw.go`、`*_gen.go`、`*_generated.*`、`zz_generated.*`、`*.g.dart`、`*.d.ts`、`mock_*`、`**/mocks/**`、`vendor/**`、`node_modules/**`、`dist/**`、`build/**`、`coverage/**`
+- **锁文件 / 数据 / 快照**：`go.sum`、`*lock*`（`package-lock.json`、`yarn.lock`、`pnpm-lock.yaml`、`Cargo.lock`、`poetry.lock`）、`*.snap`、`*.svg`、`*.min.*`、`*.csv`；超过体积阈值的 `*.json` / `*.sql`
+- **低信号 commit**：Merge commit（`parent_ids ≥ 2`）、Revert、纯重命名 / 移动、纯删除、命中格式化关键字（`gofmt`、`prettier`、`chore(format)`）的提交
+- **Bot 账号**：`dependabot`、`renovate`、`ci-bot`、`sync-bot` 等可配置账号，**整条 MR 排除出统计口径**
+- **MR 模板剥离**：计算描述类特征前，先剥离团队公共模板占位符与 HTML 注释
+
+#### 3.7 已知局限（必须在看板与评审中明示）
+
+- **行内补全 / 小片段复制几乎不可检测**：会体现为 `no_signal`，是 `marked_rate` 只能作为下界、`est_rate` 依赖召回率估计的根本原因。
+- **正样本偏向 Agent 主导风格**：用 `marked_ai` 训练的模型对 `ai_led` 敏感、对 `ai_assisted` 不敏感，召回率 `β` 估计会偏高，进而导致 `est_rate` 偏低。缓解：分 `development_mode` 估计召回率，并在 Phase 3 用自报样本修正。
+- **时间混杂**：AI 时代前后语言版本、仓库成熟度、团队构成都会变化，模型可能学到的是「时间」而不是「AI」。缓解：特征按个人基线归一；监控 **AI 时代前最后一个季度留出集上的 FPR**，如明显高于更早期的 FPR，说明存在时间混杂，需要剔除对应特征。
+
+---
+
+### D4：数据采集、配额模型与权限兜底
+
+#### 4.1 CodeHub 只读客户端（`services/clients/codehub/mr.go`）
+
+| 方法 | 端点（待 Phase 0 核实） | 关键字段 | 护栏 |
+| :--- | :--- | :--- | :--- |
+| `GetMergeRequest` | `GET /projects/{id}/merge_requests/{iid}` | `title`、`description`、`labels`、`state`、`author`、`source_branch`、`target_branch`、`sha`、`merge_commit_sha`、`merged_at`、`web_url` | 必调（有 Webhook 载荷时可省） |
+| `ListMergeRequestCommits` | `GET /projects/{id}/merge_requests/{iid}/commits` | `id`、`message`、`author_name/email`、`committer_email`、`authored_date`、`parent_ids`、`stats`（如有） | 最多 `max_commits=50`，超出标 `truncated` |
+| `GetCommitStats` | `GET /projects/{id}/repository/commits/{sha}` | `stats.additions/deletions` | **仅当 commits 列表不带 stats 时**调用，且只针对按时间排序的前 `K=10` 个非 merge commit |
+| `GetMergeRequestChanges` | `GET /projects/{id}/merge_requests/{iid}/changes` | `changes[].new_path/old_path/new_file/deleted_file/renamed_file/diff` | 响应上限 `512KB`，超出截断并标 `truncated`；L3 必需 |
+| `ListMergedMergeRequests` | `GET /projects/{id}/merge_requests?state=merged&updated_after=...` | 分页清单 | 仅用于基线回填与补偿扫描 |
+
+#### 4.2 配额模型
+
+- **增量**：每个 MR 期望调用次数 ≈ `1 (MR) + 1 (commits) + 1 (changes) + 0~10 (stats)` ≈ **3~13 次**。按日合入量 `N_day` 估算日调用量 `≈ 8·N_day`，Phase 0 需用 `mr_events` 的历史合入量核算其相对 `rate_limit_per_hour` 的占比，**目标 ≤ 10%**。
+- **基线回填**：每个被管仓按 `baseline_lookback`（默认回溯到 `ai_era_start` 前 12 个月）枚举已合入 MR，在夜间窗口按 `backfill_daily_call_budget`（默认 `3000`）**限额慢速回填**，可中断续跑（记录游标）。
+- **可选的 Git 镜像数据面（Phase 3）**：如果配额成为瓶颈，可用只读凭证对试点仓做 bare clone / 增量 `git fetch`，在本地用 `git log --numstat` / `git show` 计算 commit 级 stats 与 diff 特征，**零 API 配额**并拿到精确的 commit 级粒度；代价是磁盘占用与凭证管理，需单独评审。
+
+#### 4.3 权限兜底与退避
+
+- 优先使用服务 Token；遇到 `codehub.IsAuthDeniedErr(err)` 时，经 `DelegatedOAuthResolver.ResolveDelegatedTokensForRepo` + `DeriveUserClient` 顺延尝试；全部失败则 `fetch_status = auth_denied`、`verdict = unknown`，不重试。
+- 共享 `codehubLimiter`（低优先级）；每个 MR 绑定 `codehub.WithExecBudget(ctx, 10s)`；429 按 `5s → 20s → 60s` 最多重试 3 次，仍失败记 `rate_limited`。
+- 离线联调：在 `gitlab-proxy/proxy.go` 中补齐 MR 详情、commits、单 commit 的同构路由。
+
+---
+
+### D5：数据模型（遵循 ADR-01）
+
+新增两张表，均以 `pipeline_` 为前缀，显式实现 `TableName()` 并登记到 [database/db.go](../../database/db.go) 的 `OwnModels()`；`merge_gate_logs` 与 `mr_events` 零改动。
+
+#### 5.1 `pipeline_mr_ai_screenings`（每个 MR 一行，同时容纳历史回填样本）
+
+| 字段 | 类型 | 约束 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `id` | `uint` | PK | |
+| `project_id` / `mr_iid` | `int` | `uniqueIndex:idx_mr_ai_proj_iid` | |
+| `managed_repo_id` | `*uint` | index | 关联被管仓，用于按部门 / 被管组聚合 |
+| `repo_name` / `mr_title` / `mr_url` | `string` | | 快照 |
+| `mr_author` | `string` | index | **真实 MR 作者** |
+| `mr_author_user_id` | `*uint` | index | 映射后的 `users.id` |
+| `merged_by` | `string` | | 最近一次通过门禁的合入人 |
+| `source_branch` / `target_branch` | `string` | | |
+| `ingest_source` | `string` | `size:16` | `merge_gate` / `webhook` / `sweep` / `backfill` / `manual` |
+| `mr_state` | `string` | `size:16;index` | `gate_passed` / `merged` / `not_merged` |
+| `merged_at` | `*time.Time` | index | 统计时间轴以此为准 |
+| `merge_commit_sha` / `screened_head_sha` | `string` | `size:64` | |
+| `in_ai_era` | `bool` | index | `merged_at >= ai_era_start`；`false` 的样本作为负样本 / 基线 |
+| `language_family` | `string` | `size:16` | 有效新增行数最多的语言族 |
+| `commit_count` / `effective_commit_count` | `int` | | |
+| `effective_additions` | `int` | | |
+| `size_bucket` | `string` | `size:4` | `S` / `M` / `L` / `XL` |
+| `granularity` | `string` | `size:8` | `commit` / `mr` |
+| `truncated` | `bool` | | |
+| `features` | `datatypes.JSON` | | L2/L3 原始特征值（**无源码**） |
+| `feature_version` | `string` | `size:16` | 特征提取器版本 |
+| `marked_line_share` | `float64` | | L1 归因行数占比 |
+| `drift_score` / `model_score` | `float64` | | L4 漂移分 / v2 模型概率 |
+| `verdict` / `development_mode` / `verdict_source` / `confidence` | `string` | index（前两者） | 见 D2 |
+| `detected_tools` | `datatypes.JSON` | | 例如 `["claude","cursor"]` |
+| `evidence` | `datatypes.JSON` | | 证据链 |
+| `rule_version` | `string` | `size:16` | 判定规则 / 模型版本 |
+| `fetch_status` / `fetch_error` | `string` | index / `size:500` | `ok` / `auth_denied` / `rate_limited` / `timeout` / `upstream_error` / `no_effective_code` |
+| `self_report` / `self_report_at` | `string` / `*time.Time` | | 可选的作者自报（Phase 3） |
+| `override_verdict` / `override_dev_mode` / `override_reason` / `override_by` / `override_at` | | | 人工复核覆写 |
+| `screened_at` / `created_at` / `updated_at` | `time.Time` | | |
+
+#### 5.2 `pipeline_mr_ai_baselines`（作者 / 仓库风格基线）
+
+| 字段 | 说明 |
+| :--- | :--- |
+| `scope_type` / `scope_key` / `language_family` | `author` + 账号，或 `repo` + `managed_repo_id`；联合唯一 |
+| `sample_count` | 参与计算的 MR 数 |
+| `stats` | JSON：每个特征的 `median`、`mad`、`p95`、`p99` |
+| `window_start` / `window_end` | 样本时间窗 |
+| `feature_version` / `computed_at` | |
+
+**保留策略**：AI 时代内的初筛记录默认保留 `retention_days: 365`（趋势需要同比）；`in_ai_era = false` 的基线样本**不按时间清理**，只在 `feature_version` 升级时重建。清理任务复用 `newAdvisoryCycleLocker`，分配独立锁 ID（避开 `74202612` / `74202613`）。
+
+---
+
+### D6：包归属、配置与 API（遵循 ADR-02 / ADR-05）
+
+#### 6.1 模块落点
+
+| 层级 | 文件（拟新增 / 调整） | 职责 |
+| :--- | :--- | :--- |
+| Model | `models/mr_ai_screening.go`、`models/mr_ai_baseline.go` | 实体、`TableName()`、枚举常量 |
+| Config | `models/config.go`、`config.yaml.example` | `MergeGate.AIScreening` 配置 |
+| Client | `services/clients/codehub/mr.go` | D4 中的只读方法与 DTO |
+| Repository | `repositories/mr_ai_screening_repo.go` | upsert、列表、聚合、覆写、清理、按特征版本批量读取 |
+| Service（纯函数） | `services/repo/mraiscreen/markers.go` | L1 指纹与判定表 |
+| | `services/repo/mraiscreen/features.go` | 噪音过滤、diff 词法解析、L2/L3 特征提取 |
+| | `services/repo/mraiscreen/baseline.go` | median/MAD、收缩估计、漂移分 |
+| | `services/repo/mraiscreen/model.go` | v2 logistic 推理（系数从配置或 DB 加载）、阈值、置信度 |
+| | `services/repo/mraiscreen/estimate.go` | Rogan-Gladen 校正、Bootstrap 区间、Wilson 区间 |
+| Service（编排） | `services/repo/mr_ai_screener.go` | 队列、去重、采集、对账、补偿扫描、回填、基线任务 |
+| Hook | `services/repo/merge_gate.go`、`services/pipeline/mr_service.go` | 通过可选 `AIScreeningEnqueuer` 接口非阻塞投递（`pipeline` 域只依赖接口，不反向依赖 `repo` 域实现） |
+| Container | `services/container.go`、`main.go` | 装配、注入 `DelegatedOAuthResolver`（避免 typed-nil）、生命周期 |
+| Handler | `handlers/repo/mr_ai_screening.go` | 明细、汇总、覆写、重筛、回测报告 |
+| Tool | `cmd/mr-ai-train`（可选，离线） | 从库中导出特征、训练 v2 系数、输出回测报告 |
+
+> `mraiscreen` 子包零 DB / HTTP 依赖，全部用表驱动单测覆盖；v2 模型的**训练**放在离线工具中，线上服务只做推理（加载系数）。
+
+#### 6.2 配置示例（默认关闭）
 
 ```yaml
 merge_gate:
   ai_screening:
-    enabled: false                    # 总开关，默认关闭；灰度验证后再开启
-    screen_on_rejected: false         # 是否对门禁拦截的 MR 也执行初筛（默认仅 Passed=true）
-    rule_version: "v1"
-    worker_count: 2                   # 后台 Worker 并发数
-    queue_size: 512                   # 有界队列容量，满则丢弃并打告警
-    cooldown_minutes: 10              # 同 (project_id, mr_iid) 内存冷却时间
-    exec_budget_seconds: 10           # 单个 MR 远端 HTTP 执行预算（不含限流等待）
-    max_commits: 50                   # 单 MR 最多拉取 commit 数
-    max_changes_bytes: 524288         # 单 MR changes 响应上限 (512KB)
-    enable_diff_heuristics: false     # 是否启用 Tier 3 Diff 轻启发式（默认关闭，省配额）
-    retention_days: 180               # 结果保留天数
-    thresholds:
-      suspected_ai_score: 50          # >= 50 判为 suspected_ai
-      heuristic_cap_score: 85         # 纯启发式总分封顶，绝不升格 confirmed_ai
-      large_commit_additions: 300     # 单次 commit 有效净增阈值
-      burst_window_minutes: 10        # 连续大提交时间窗口
-      burst_min_additions: 150        # 连续大提交单次有效净增下限
-    ignore_globs:
-      - "*.pb.go"
-      - "*_gen.go"
-      - "*.generated.*"
-      - "go.sum"
-      - "package-lock.json"
-      - "yarn.lock"
-      - "pnpm-lock.yaml"
-      - "vendor/**"
-      - "dist/**"
-      - "**/mock_*"
-    bot_accounts:
-      - "dependabot"
-      - "renovate"
-    trailer_patterns:                 # 支持随内部新 AI 工具持续扩展
-      - "(?i)co-authored-by:.*(claude|copilot|cursor|windsurf|codeium|antigravity|gemini|codex|aider|\\[bot\\])"
-      - "(?i)^(generated-by|ai-tool|ai-mode|ai-assisted)\\s*:"
+    enabled: false
+    screen_on_rejected: false
+    ingest:
+      merge_gate: true
+      webhook_merge: true
+      daily_sweep: true
+    worker_count: 2
+    queue_size: 512
+    cooldown_minutes: 10
+    exec_budget_seconds: 10
+    max_commits: 50
+    max_stats_commits: 10
+    max_changes_bytes: 524288
+    reconcile_delays: ["30m", "24h"]
+    ai_era_start: "2023-01-01"          # 按团队实际引入 AI 工具的时间调整
+    baseline:
+      lookback_months: 12                # 回溯到 ai_era_start 之前的月数
+      min_author_samples: 8
+      shrinkage_k: 8
+      backfill_daily_call_budget: 3000
+      backfill_window: "01:00-06:00"
+      recompute_cron: "0 3 * * 0"
+    scoring:
+      rule_version: "v1"
+      feature_version: "f1"
+      mode: "drift"                     # drift (v1) | model (v2)
+      target_fpr: 0.05
+      model_coefficients_path: ""       # v2 离线训练产物
+    retention_days: 365
+    ignore_globs: ["*.pb.go", "*_gen.go", "*_generated.*", "zz_generated.*", "go.sum", "*lock*", "vendor/**", "dist/**", "**/mocks/**", "**/mock_*"]
+    bot_accounts: ["dependabot", "renovate"]
+    marker_patterns:
+      trailers:
+        - "(?im)^co-authored-by:.*(claude|copilot|cursor|windsurf|codeium|gemini|codex|aider|antigravity|\\[bot\\])"
+        - "(?im)^(generated-by|ai-tool|ai-mode|ai-assisted)\\s*:"
+      footers:
+        - "(?i)generated with \\[?claude code"
+        - "(?i)noreply@anthropic\\.com"
+      agent_branches:
+        - "^(claude|codex|copilot|cursor|devin|ai|agent)[/-]"
+      agent_emails: []
+    lexicon:
+      restating_comments: ["helper function to", "check if", "step \\d+:", "initialize the"]
+      ai_words: ["comprehensive", "robust", "ensure", "seamless", "leverage", "enhanced", "streamline"]
 ```
 
-#### 6.3 规划中的 HTTP API（不侵入既有 `/api/merge-gate/*`）
+#### 6.3 HTTP API（不侵入 `/api/merge-gate/*`）
 
-挂载在 `handlers/repo/` 现有鉴权分组（`authed` / `admin`）下：
-
-| Method | Path | 权限层级 | 说明 |
+| Method | Path | 权限 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/managed-repos/mr-ai-screenings` | `authed` | 分页查询初筛明细（支持 `managed_group_id`、`dept_id`、`repo_name`、`author`、`verdict`、`development_mode`、`fetch_status`、`start_date`/`end_date` 筛选） |
-| `GET` | `/api/managed-repos/mr-ai-screenings/summary` | `authed` | 按时间周期 / 部门 / 被管组 / 仓库汇总各 `verdict`、`development_mode`、工具分布与 `unknown` 占比（供治理看板消费） |
-| `PATCH` | `/api/managed-repos/mr-ai-screenings/:id/override` | `authed`（仓库 Owner / 审核人 / `pipeline_admin`） | 人工复核覆写结论与原因，保留算法原始字段并写入全局字段级审计 |
-| `POST` | `/api/managed-repos/mr-ai-screenings/rescreen` | `admin` | 按 `(project_id, mr_iid)` 手动绕过冷却触发重筛（支持阈值/规则升级后回溯） |
+| `GET` | `/api/managed-repos/mr-ai-screenings` | 见 Open Question 6 | 明细（筛选：被管组、部门、仓库、作者、verdict、mode、fetch_status、size_bucket、时间） |
+| `GET` | `/api/managed-repos/mr-ai-screenings/summary` | `authed` | 按周期 / 部门 / 仓库汇总 `marked_rate`、`detected_rate`、`est_rate`（含区间）、`ai_line_share`、`unknown_rate`，支持按体量分桶 |
+| `PATCH` | `/api/managed-repos/mr-ai-screenings/:id/override` | 仓库 Owner / 审核人 / `pipeline_admin` | 人工覆写，接入字段级审计 |
+| `POST` | `/api/managed-repos/mr-ai-screenings/rescreen` | `admin` | 重筛；`mode=refetch` 重新拉取，`mode=rescore` 只用已存特征重算 |
+| `GET` | `/api/managed-repos/mr-ai-screenings/backtest` | `admin` | 用候选 `rule_version` 在近 90 天特征上重放，返回新旧混淆矩阵与指标变化 |
 
 ---
 
-### D7：可观测性、抽样校准与数据使用红线
+### D7：校准、验证与发布
 
-1. **核心运行指标（结构化日志 / 监控埋点）**：
-   - 入队成功数、冷却跳过数、队列满丢弃数（`dropped_total`）；
-   - 按 `fetch_status` 分布（监控 `auth_denied` 与 `rate_limited` 是否异常飙升）；
-   - 按 `verdict` 与 `verdict_source` 分布（重点监控 `unknown` 率与强信号覆盖率）；
-   - 单 MR 初筛耗时 P50/P95 与 `changes` 短路跳过率。
-2. **双周抽样复核校准机制**：
-   - 试运行期每两周随机抽取 `confirmed_ai` / `suspected_ai` / `likely_manual` 各 10~20 条（结合 `evidence` 人工判断）录入 `override_*` 字段；
-   - 计算疑似样本精确率与误报来源，据此动态调整 `thresholds`、`ignore_globs` 与 `trailer_patterns` 并递增 `rule_version`（如 `v1` -> `v2`）。
-3. **数据使用与沟通红线**：
-   - 看板与导出报表中**必须显式展示免责说明**：“初筛结果基于显式声明与启发式特征自动生成，存在一定误判/漏判，**仅用于研发效能趋势观察与 Code Review 风险分级参考，不可直接作为个人绩效考核或惩罚依据**”。
-   - 默认主视图优先展示**团队 / 部门 / 仓库 / 时间趋势**聚合口径，谨慎暴露按个人排名的“AI 使用率榜单”。
+1. **真值来源（按可得性排序，全部来自代码库）**
+   - **负样本**：AI 时代前的历史 MR（大批量、近乎干净）→ 用于估计 FPR `α` 并标定阈值。
+   - **正样本**：L1 `marked_ai` MR → 用于估计召回率 `β`（偏向 `ai_led`，见 D3 §3.7）。
+   - **补充（可选，Phase 3）**：对合入 MR 分层抽样 5%~10%，邀请作者一键自报（AI 主导 / AI 辅助 / 手工 / 不愿透露），匿名聚合、不用于考核；对 `no_signal` 档**过采样**，用于修正 `β`。
+   - **不使用「复核人看着 evidence 判断」作为真值**（存在循环论证）；人工复核只用于排查误报原因。
+2. **样本量门槛**：估计 `β` 至少需要 `100` 个正样本（95% 置信度下误差约 ±10%），否则看板只展示 `marked_rate` 与 `detected_rate`，不展示 `est_rate`。
+3. **逐特征评估**：对每个特征 / 规则输出命中率、precision、lift，以及在负样本上的 FPR 贡献；lift `< 1.5` 的特征降权或下线。
+4. **发布流程**：调整规则 / 特征后，先调用 `backtest` 在历史特征上重放，评审混淆矩阵与 `est_rate` 变化；通过后递增 `rule_version`，看板趋势在版本切换点画断点标注。
+5. **漂移监控**：每月计算 AI 时代前最后一个季度留出集上的 FPR，以及各特征的分布漂移（PSI），超过阈值时告警。
 
 ---
 
-### D8：分阶段演进路线 (Phase 0 ~ Phase 3)
+### D8：可观测性与数据使用红线
 
-| 阶段 | 核心交付内容 | 预计周期 | 退出/升级条件 |
+- **运行指标**：入队数（按来源）、冷却跳过、`dropped_total`、`fetch_status` 分布、对账结果分布、回填进度与配额消耗、单 MR 耗时 P50/P95。
+- **算法指标**：`verdict` / `verdict_source` 分布、`conflict` 数、无历史作者占比、FPR 留出值、`β` 估计及其区间。
+- **红线**：看板与导出必须展示免责说明：“结果基于代码库中的显式标记与统计特征自动生成，单条存在误判 / 漏判；`marked_rate` 为下界，`est_rate` 为统计校正估计。**仅用于趋势观察与评审风险分级，不可作为个人绩效或惩罚依据。**” 默认不提供个人排名；个人维度明细的可见范围见 Open Question 6。
+
+---
+
+### D9：分阶段路线
+
+| 阶段 | 交付 | 周期 | 退出条件 |
 | :--- | :--- | :---: | :--- |
-| **Phase 0：前置摸底与口径对齐** | 与主管确认 4 档口径及非惩罚原则；现网核实 CodeHub MR / Commits / Changes API 契约与权限；确定试点仓库清单 | 0.5~1 周 | 接口契约与样本 JSON 归档，ADR-06 评审转为 `已采纳` |
-| **Phase 1：旁路初筛 MVP（Tier 1 + Tier 2）** | 建表 `pipeline_mr_ai_screenings`、实现 `codehub/mr.go`、`mr_ai_rules.go`（纯函数 + 单测）、`mr_ai_screener.go` 与 `merge_gate.go` 旁路挂钩；先在试点仓灰度开启 `enabled: true`（`enable_diff_heuristics: false`） | 1~2 周 | 合入延迟零回归、队列零阻塞、`unknown` 率可控（如 `< 15%`）、抽样人工复核完成首轮调参 |
-| **Phase 2：工具约定 + 趋势看板 + 人工复核** | 在团队主力 AI 工具全局规则中推行 Commit Trailer / MR 模板声明；上线管理 API、治理看板趋势页与人工复核覆写入口；开启 `retention_days` 定期清理 | 2~3 周 | Tier 1 强信号覆盖率显著提升，主管可稳定按月/按部门查看趋势报表 |
-| **Phase 3：按需强化与长期演进** | 视误差与管理需求选择性开启：`enable_diff_heuristics`（Tier 3）、`DevModeDeclarationInterceptor` 声明软卡点（`observe` -> `enforce`）、或对接企业内网 AI 网关 / Git Notes 测算“AI 代码行占比” | 按需评估 | 满足精细化度量 ROI，且不牺牲研发交付效率 |
+| **Phase 0：摸底** | 核实 Merge Gate 调用时机与频率（分析 `merge_gate_logs` 同一 MR 的调用间隔）；核实 MR / commits / 单 commit / changes 接口与 `stats` 是否返回；用 `mr_events` 估算日合入量与配额占比；确定 `ai_era_start` 与试点仓；与主管对齐度量口径与非惩罚原则 | 1 周 | 接口样本 JSON 归档；配额占比 ≤ 10%；ADR 转为 `Accepted` |
+| **Phase 1：采集 + L1 + 特征落库** | 建表；`mr.go`；多入口队列、对账、补偿扫描；L1 判定表；L2/L3 特征提取落库（**暂不出启发式结论**，未标记的 MR 一律 `no_signal`）；看板展示 `marked_rate` | 2 周 | 同步链路零回归；`unknown_rate < 15%`；特征提取单测覆盖率达标 |
+| **Phase 2：历史基线 + 漂移判定** | 基线回填与基线表；L4 漂移分 v1；以负样本 P95 为阈值输出 `suspected_ai`；`backtest` 接口；看板展示 `detected_rate` 与体量分桶 | 2~3 周 | 负样本留出 FPR ≤ 5%；时间混杂检查通过 |
+| **Phase 3：模型与校正** | 正样本 ≥ 200 时上线 v2 logistic 模型与 `est_rate`；可选：作者自报、Git 镜像数据面、`DevModeDeclarationInterceptor`（observe → enforce） | 按需 | `β` 样本量达标；`est_rate` 区间宽度 ≤ ±10% |
 
 ---
 
-## 4. 备选方案与权衡
+## 5. 备选方案与权衡
 
-| 方案 | 优点 | 缺点与风险 | 结论 |
+| 方案 | 优点 | 缺点 | 结论 |
 | :--- | :--- | :--- | :--- |
-| **A. Merge Gate 同步阻塞判定** | 判定即时，似乎可直接反馈给合入人 | 同步调远端易因超时/429 阻断全员合入；仅凭 3 个参数无法免 API 判定；纯启发式误杀成本极高 | 放弃 |
-| **B. 仅靠 MR Webhook 采集判定** | 与合入门禁解耦，覆盖打开/更新等全生命周期 | 现网部分老仓可能未正确配置/漏发 Webhook；未合入的废弃 MR 会额外消耗大量 API 配额 | 暂不作为主入口（后续可作补充） |
-| **C. 引入 LLM 对 Diff 逐行鉴伪** | 看似智能化程度高 | 业界公认事后鉴伪误报率高；源码外发或内网算力成本大；无法满足轻量初筛定位 | 放弃 |
-| **D. Merge Gate 异步旁路多信号初筛（本方案）** | 零阻塞合入、聚焦真正合入 MR、契约零破坏、可解释、可配合 Trailer 约定快速提升准度 | 队列满或极端宕机时允许少量丢弃（非强一致账本）；纯启发式仍存在误判上限 | **推荐采纳** |
+| A. Merge Gate 同步判定 | 即时 | 同步调远端会阻断合入；启发式误杀代价高 | 放弃 |
+| B. 只用 Webhook | 语义准确（已合入） | 部分仓漏配；单入口有丢失风险 | **作为入口之一纳入 D1** |
+| C. LLM 对 diff 鉴伪 | 看似智能 | 误报率高、源码外发、成本高、不可解释 | 放弃 |
+| D. AI 网关 / IDE 插件遥测 | 理论上最准 | **无法强制使用**，覆盖率不可控，有选择偏差 | 放弃（若未来能强制，可作为 L0 信号接入） |
+| E. 全局阈值加权打分（r1 方案） | 实现简单 | 与体量强相关、重复计分、阈值无依据、无法度量误差 | 被本方案取代 |
+| **F. 代码库多层信号 + 历史基线 + NP 标定（本方案）** | 零阻塞；只依赖代码库；误报率可度量；群体估计可校正；可解释、可回测 | 需要历史回填；行内补全不可检测；正样本有偏 | **推荐采纳** |
 
 ---
 
-## 5. 风险清单与缓解措施
+## 6. 风险与缓解
 
-| 风险 | 影响 | 缓解措施 |
+| 风险 | 影响 | 缓解 |
 | :--- | :--- | :--- |
-| **有界内存队列溢出或进程重启丢任务** | 个别合入 MR 缺失初筛记录 | 初筛定位为非强一致统计；记录丢弃指标并支持管理员通过 `/rescreen` 或后续批处理脚本补筛 |
-| **CodeHub 429 限流抢占交互配额** | 影响主站页面与合规操作 | 严格限制后台 Worker 并发（默认 `2`）、启用 `changes` 短路、共享 `codehubLimiter` 低优先级限流并指数退避 |
-| **私有仓服务 Token 403 (`CH.00401008`)** | 大量 MR 落入 `unknown` | 复用 `DelegatedOAuthResolver` 委托兜底；在看板单列 `auth_denied` 计数，推动仓库补齐服务账号只读权限 |
-| **超大重构/生成文件 Diff 导致 OOM** | 后端服务内存抖动 | 限制 `max_commits=50`、`max_changes_bytes=512KB`、默认关闭 Diff 启发式、前置过滤白名单路径 |
-| **多副本部署下同一 MR 并发重复拉取** | 浪费 CodeHub 配额 | 进程内冷却去重 + 数据库 `UNIQUE(project_id, mr_iid)` 幂等 `upsert`；必要时在清理/补偿任务中加咨询锁 |
-| **Author 与 Committer 混淆** | 部门与个人归因完全错误 | 严禁使用 `CheckMergeGate` 路径中的 `username` 作为作者；仅将 CodeHub 返回的 `mr.author` 写入 `mr_author` |
-| **机器生成代码/标准模板造成大量误报** | 疑似 AI 比例虚高，主管失信 | 完善 `ignore_globs`、merge/revert/bot 过滤与模板文本剥离；纯启发式封顶 `85` 分 |
-| **指标异化引发团队抵触或虚标** | 数据质量崩塌 | 显式声明非惩罚用途，默认按部门/仓库趋势聚合，避免公布个人排名榜单 |
+| 检出率只是体量的影子 | 结论失真 | 体量不直接加分；按体量分桶展示；特征按个人基线归一 |
+| 时间混杂（模型学到的是「时间」） | FPR 被低估 | 监控 AI 时代前最后一个季度的留出 FPR 与 PSI；剔除随时间单调漂移的特征 |
+| 正样本偏向 `ai_led` | `est_rate` 偏低 | 分 mode 估计 `β`；Phase 3 用自报修正；看板明示 |
+| 新人无历史基线 | 误报上升 | 仓库基线收缩估计；置信度上限 `low`；单独统计 |
+| commits 不带 stats 导致调用激增 | 配额压力 | 只补拉 Top-K；可选 Git 镜像数据面 |
+| 历史回填占用配额 | 影响交互请求 | 夜间窗口 + 日配额上限 + 低优先级 + 可续跑 |
+| Gate 通过但未合入 / squash 改 SHA | 分母污染 | 两次对账；以 `merged_at` 为时间轴 |
+| 队列溢出 / 重启丢失 | 记录缺失 | Webhook 双入口 + 每日补偿扫描 |
+| 指标异化（刻意规避标记） | `marked_rate` 失真 | 非惩罚承诺；L2~L4 不依赖自愿标记；`conflict` 进入抽检 |
+| 源码泄露 | 合规风险 | 只存数值特征与短摘要；diff 只在内存中处理，用完即弃 |
 
 ---
 
-## 6. 待确认事项 (Open Questions) 与现网摸底清单
+## 7. 待确认事项 (Open Questions)
 
-实施 Phase 1 前需逐项确认以下 6 项问题：
-
-1. **CodeHub 现网 MR / Commits / Changes API 契约核实**：确认 `GET /projects/{id}/merge_requests/{mr_iid}`、`.../commits`、`.../changes` 在当前 CodeHub APIG/API 版本下的确切路径、鉴权方式、分页参数，以及 `/commits` 是否直接携带 `stats`（增删行数）与 `parent_ids`。
-2. **门禁失败（`Passed == false`）的 MR 是否需要初筛**：一期建议默认 `false`（仅筛选真正获准合入的 MR，减少无效调用）；需确认是否符合主管关注口径。
-3. **团队实际使用的 AI 编程工具清单**：梳理团队当前主流工具（如 Cursor、Claude Code、Copilot、Windsurf、内部 Agent 等），以便补齐 `trailer_patterns` 并在 Phase 2 统一植入规则。
-4. **`mr_author` 与平台 `users` 表的映射规则**：确认 CodeHub 返回的 `author.username` 是否与 `users.username` 或 `managed_committers.account`（工号格式）一致，以便准确关联 `mr_author_user_id` 实现部门子树级联聚合。
-5. **是否同步推行轻量级规范约定**：若主管愿意同步在团队 AI 工具配置/MR 模板中加上一条可选标记（如 `AI-Mode` 或 `dev:ai-led` / `dev:ai-assisted` / `dev:manual`），Strong Signal 覆盖率会显著提升。
-6. **明细查询与个人维度的权限边界**：确认 `GET /api/managed-repos/mr-ai-screenings` 明细列表（含 `mr_author`）是否对全员 `authed` 开放，还是仅对 `pipeline_admin` / 部门负责人开放而普通用户仅见聚合趋势或本人 MR。
+1. **Merge Gate 调用语义**：仅在点击合并时调用，还是每次评估都会调用？（决定入口去重策略与配额估算。）
+2. **CodeHub 接口契约**：MR 详情、commits（是否带 `stats` / `committer_email`）、单 commit、changes、已合入 MR 列表的确切路径、分页方式与鉴权方式。
+3. **`ai_era_start` 取值**：团队开始普遍使用 AI 编程工具的大致时间点（直接决定负样本是否干净）。
+4. **历史数据可得性**：试点仓在 `ai_era_start` 之前是否有足够的已合入 MR（每个活跃作者 ≥ 8 个）。
+5. **`mr_author` 映射**：CodeHub `author.username` 与 `users.username` / `managed_committers.account` 的对应规则。
+6. **明细可见范围**：明细列表（含 `mr_author`）对全员开放，还是仅对 `pipeline_admin` / 部门负责人开放、普通用户只看聚合趋势与本人 MR？
+7. **是否推行轻量约定**：MR 模板勾选项、`AI-Mode` Trailer、Agent 分支命名规范（自愿、非强制，可提升 `marked_rate` 与正样本量）。
+8. **作者自报**：是否允许在 Phase 3 以匿名、自愿的方式做抽样自报。
 
 ---
 
-## 7. 约束与后续影响
+## 8. 约束与后续影响
 
-- **架构规范遵循**：
-  - 严格遵守 [ADR-01](./01-legacy-table-preservation-and-prefix-policy.md)：新增表必须命名为 `pipeline_mr_ai_screenings` 并注册至 `database.OwnModels()`；不修改存量 `merge_gate_logs`。
-  - 严格遵守 [ADR-02](./02-backend-three-layer-di-refactoring.md) 与 [ADR-05](./05-backend-domain-package-reorganization.md)：遵循三层 DI 装配，新增逻辑收敛于 `repo` 域及 `services/clients/codehub`，不引入跨业务域循环依赖。
+- **规范遵循**：ADR-01（`pipeline_` 前缀表、存量表零改动）；ADR-02 / ADR-05（三层 DI，逻辑收敛于 `repo` 域与 `services/clients/codehub`，`pipeline` 域只通过接口投递，无循环依赖）。
 - **测试红线**：
-  - `handlers/contract_baseline_test.go` 中的 `TestContractBaseline_MergeGate` 必须原样 100% 通过。
-  - `services/repo/mr_ai_rules.go` 须配备覆盖 Tier 1/2/3、启发式封顶 `85`、模板剥离、噪音过滤与冲突标记的表驱动单元测试。
-  - 涉及 `repositories/mr_ai_screening_repo.go` 唯一键 `upsert`、聚合与清理的测试必须在隔离 PostgreSQL 测试库（`TEST_DB_DSN`）下运行并通过。
-  - 人工复核覆写接口必须接入 `code-common/backend/audit` 记录字段级 Diff 审计。
-- **SDD 后续衔接**：
-  - 本 ADR 经评审转为 `已采纳 (Accepted)` 后，按团队 SDD 流程依次补齐 `docs/02-design/` 技术设计文档、`docs/03-api/` 接口契约与 `docs/04-tasks/` TDD 实施任务卡，再进入编码阶段。
+  - `TestContractBaseline_MergeGate` 原样通过；`Check` 的同步路径不新增 I/O（加基准测试守卫）。
+  - `mraiscreen` 子包：L1 判定表每一行、噪音过滤、各语言 diff 词法解析、median/MAD 与收缩估计、漂移方向、阈值选取、Rogan-Gladen 与区间计算，全部用表驱动测试覆盖。
+  - Repository 的 upsert、聚合、清理在隔离 PostgreSQL（`TEST_DB_DSN`）下测试。
+  - 覆写接口接入 `code-common/backend/audit` 字段级审计。
+- **SDD 衔接**：ADR 转为 `Accepted` 后，按流程补齐 `docs/02-design/`（特征字典与算法细节）、`docs/03-api/`、`docs/04-tasks/`，再进入编码阶段。
