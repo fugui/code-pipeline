@@ -1,7 +1,7 @@
 # ADR-06：基于代码库证据的 MR AI 开发方式异步初筛架构与算法
 
-- **状态**：提议 (Proposed)，修订版 r3；关键事实已确认（见 §1.3），待管理口径对齐与接口样本归档
-- **日期**：2026-12-25（r1 初稿）· 2026-12-25（r2 修订：重构度量定义、判定算法与校准体系）· 2026-12-25（r3：落实已确认事实）
+- **状态**：提议 (Proposed)，修订版 r4；关键事实已确认（见 §1.3），并完成现网 120 个 MR 实操校准与方法论复核（见 §1.4）；待 Phase 0 只读探测、同仓前后对照实验与管理口径对齐
+- **日期**：2026-12-25（r1 初稿）· 2026-12-25（r2 修订：重构度量定义、判定算法与校准体系）· 2026-12-25（r3：落实已确认事实）· 2026-12-26（r4：现网实操校准、方法论修正与战略重心微调）
 - **关联文档**：[ADR-01](./01-legacy-table-preservation-and-prefix-policy.md) · [ADR-02](./02-backend-three-layer-di-refactoring.md) · [ADR-05](./05-backend-domain-package-reorganization.md) · [01-system-architecture.md](../02-design/01-system-architecture.md) · [04-database-schema.md](../02-design/04-database-schema.md) · [01-http-api-contract.md](../03-api/01-http-api-contract.md) · [06-codehub-apig-migration.md](../03-api/06-codehub-apig-migration.md)
 
 > **r2 修订要点**
@@ -13,6 +13,13 @@
 > 6. 采集入口多路化（Merge Gate + Webhook merge 事件 + 每日补偿扫描），增加合入状态对账。
 >
 > **r3 修订要点**：根据已确认事实（§1.3）把 `ai_era_start` 定为 `2026-10-01`，增加 30 天隔离带；作者基线最少样本数从 8 提高到 20；commits 接口自带 stats，删除逐 commit 补拉，默认 commit 级归因；Merge Gate 仅在点击合并时调用，对账简化为一次主检查，`merge_gate_logs` 作为合入尝试的权威历史清单。
+>
+> **r4 修订要点（现网实操校准与方法论复核）**：基于现网库（`merge_gate_logs` 34 天 4,535 MR、`mr_events` 13 天 924 merge）与对 6 个仓 120 个最近合入 MR（详情 + commits + diff）的人工研判，结合统计方法论与代码库约束复核：
+> 1. **纠错**：`ListMergeRequestCommits` 实测**不返回** `stats`（r3 的"已确认"有误），取消 commit 级增删行直接归因并**停用 `commit_size_pct`**（不退化为 MR 体量）；
+> 2. **标记与口径治理**：收录 `【AI协助】`（MEPaaS 前后端）与 `[AI-Using]`（MBenchRPC）现网标记，部门 / 仓作为一级维度；引入 `change_category` 将发车 / 集成 MR（33%）与配置型 MR 移出代码初筛分母；模板剥离先于一切文本规则，禁止将合规确认勾选框当作声明；
+> 3. **信号重审与实验门禁**：实测英文先验 L3（`comment_ratio` 中位数 0、`ai_lexicon` lift 0.38 反向）与模板化 commit message 信号大幅衰减；同时指出 120 MR 跑批存在跨仓 / MR 类型混杂及未标记对照组污染，且无 `stats` 下 `velocity_lpm` 存在首次 commit 起点未知的分母失真，要求在 Phase 0 用**同仓 AI 时代前历史 MR**做干净对照实验，并在 Phase 1 → Phase 2 之间设立硬 Go/No-Go 门禁；
+> 4. **入口、权限与存量表边界**：一期聚焦 325 门禁仓（Merge Gate 为实时主入口 + 每日补偿扫描兜底，Phase 0 **不**批量改写 325 仓 Webhook）；严守 `mr_events` 零改表（内存解析 `payload.project.id` 透传），并警惕 Webhook `payload.user` 为合入人而非真实作者；因 `pipeline_user_oauth_tokens` 现网为空，Phase 0 将 325 仓服务 Token 403 普测与集中只读授权列为 P0；
+> 5. **战略重心微调**：Phase 1 升格为「轻量显式声明（模板改造 + 标题标记）+ 分仓看板」主线交付，Phase 2 启发式漂移判定视同仓对照实验结果决定是否启动。
 
 ---
 
@@ -41,14 +48,33 @@
 8. **算法天然有误差上限**：人工微调后的 AI 代码与手工代码在文本上高度趋同，行内补全几乎不留痕迹。单条判定只能是概率性的；**设计目标是让误差可度量、群体估计可校正**，而不是追求单条“定性”。
 9. **治理边界**：一旦与个人绩效挂钩，开发者就会规避标注或对抗规则，数据随即失效。
 
-### 1.3 已确认事实（r3）
+### 1.3 已确认事实（r3 / r4）
 
 | 事项 | 结论 | 对设计的影响 |
 | :--- | :--- | :--- |
-| AI 工具引入时间 | 团队约 **2026-10** 开始使用 AI | `ai_era_start = 2026-10-01`。负样本取 `merged_at < 2026-09-01`（30 天隔离带，剔除个别提前尝鲜的样本）。截至 2026-12，AI 时代只有约 3 个月，**v1 漂移判定会是较长期的主力**，v2 模型需要等正样本积累够。AI 时代前后时间相邻，**时间混杂风险较小** |
+| AI 工具引入时间 | 团队约 **2026-10** 开始使用 AI | `ai_era_start = 2026-10-01`。负样本取 `merged_at < 2026-09-01`（30 天隔离带，剔除个别提前尝鲜的样本）。截至 2026-12，AI 时代只有约 3 个月；若 Phase 0 同仓前后对照实验达标，**v1 漂移判定将作为较长期的主力**，v2 模型需等正样本积累够。AI 时代前后时间相邻，**时间混杂风险较小** |
 | 历史样本量 | 每个活跃作者在 AI 时代前的已合入 MR **远大于 8 个** | `min_author_samples` 提高到 `20`，MAD 估计更稳；绝大多数作者可以只用个人基线，仓库基线只用于新人 |
-| commits 接口 stats | MR commits 接口**返回每个 commit 的增删行数** | 删除逐 commit 补拉；每个 MR 固定约 3 次调用；**默认 commit 级归因**（`granularity = commit`），只有 squash 等单 commit MR 降级为 MR 级 |
+| commits 接口 stats | **r4 纠错：实测（2026-12-26，6 仓 120 MR）`ListMergeRequestCommits` 不返回 `stats` 字段**，r3 的"已确认返回"有误 | 删除"commit 增删行数直接取 commits 接口"的设计；单 commit 占 ~50% 且有效 L1 多在 MR 标题，**MR 级归因（`granularity = mr`）成为常态**；Phase 3 视需要评估 Git 镜像补齐 commit 级 diff / stats |
 | Merge Gate 调用时机 | **只在点击合并时调用** | 每次门禁调用 = 一次合入尝试；通过后基本会合入，对账简化为 T+10m 一次主检查加 T+24h 兜底；`merge_gate_logs(passed)` 可直接作为补偿扫描与回填的 MR 清单 |
+| Merge Gate 现网覆盖（r4） | 门禁 **2026-11-22~23 对 325 仓统一灰度上线**，34 天 4,535 MR；12 月日均合入约 116 MR | AI 时代 `2026-10-01 ~ 11-21` 约 7.5 周无本地 MR 清单，必须用 `ListMergedMergeRequests` 回填；日增量 3~4 次调用/MR ≈ 350~470 次/日，远低于 `rate_limit_per_hour=4800`，配额假设成立 |
+| Webhook 与权限现网状态（r4） | `webhook_registered` 仅 55/2,715 仓（2%）；merge 事件仅 63 仓、13 天，与 325 门禁仓交集仅 3.5%（两批仓集合基本不相交，而非门禁漏采）；服务 Token 实测 6/7 仓可读（SnG_offline 403），且 `pipeline_user_oauth_tokens` 现网为空 | 一期聚焦 325 门禁仓，**Merge Gate 已经是实时主入口**、每日补偿扫描兜底；Phase 0 **不**批量改写 325 仓 Webhook，而是将 325 仓服务 Token 403 普测与集中只读授权列为 P0（OAuth 委托兜底短期不可用） |
+
+### 1.4 现网实操校准与方法论复核（r4，2026-12-26）
+
+对可访问的 6 个仓（mepaas_frontend / mepaas_backend / swp / MBenchRPC / ilcpd / INF）各取最近 20 个合入 MR（共 120 个，含详情、commits、diff），人工研判 + 原型特征跑批，并经统计方法论与代码库约束复核，结论如下：
+
+| # | 实操发现 | 证据 | 修正动作（含方法论复核） |
+| :--- | :--- | :--- | :--- |
+| F1 | 标记率按仓剧烈分层：mepaas 前后端各 15/20（75%）、MBenchRPC 2/20（`[AI-Using]`）、swp / ilcpd / INF 均为 0；webhook 口径可见的嵌入式仓（SnG_offline 等）标记率仅 0.4% | 120 MR 样本 + `mr_events` 924 merge 扫描 | 全局 `marked_rate` 无意义，看板必须以**部门 / 仓**为一级维度（§3）；`marker_patterns` 收录 `【AI协助】`、`[AI-Using]` 等现网变体（§3.1） |
+| F2 | 抽读带标记 MR 的 diff（如 mepaas_frontend!1399），代码形态与标记相符，标记 precision 可信 | 人工研判 | `marked_ai` precision 可信，可作为正样本源与对照基准 |
+| F3 | **L3 英文社区先验在本团队失效**：marked 与 unmarked 的 `comment_ratio` 中位数均为 0；`ai_lexicon` lift **0.38（反向）**；注释几乎全中文 | 原型特征跑批 lift 自检 | **复核修正**：120 MR 对照组混合了不同仓/语言且含未标记 AI MR。改为按**语言族**在**同仓 AI 时代前历史 MR（`< 2026-09-01`）**留出集上验证方向与 lift 门禁，**不**按单仓小样本动态学习（避免 0% 标记仓冷启动死锁与过拟合）（§3.3、D7） |
+| F4 | **velocity 原型跑批 13×**：marked 中位 4,374 行/h vs unmarked 337；但单 commit MR 极端值达 12 万行/h | 会话切分实测 | **复核修正**：存在双重隐患：① marked 样本 94%（30/32）来自 `mepaas` `【feat】`，可能混杂跨仓与 MR 类型差异；② 无 `stats` 时首次 commit 前工作时长未知，短间隔补修 commit 会严重压缩分母。单 commit **严禁**计 velocity；且须在 Phase 0 用同仓 AI 前后数据按 `mr_type` / 体量分层复核，未通过前不作主力强特征（§3.2、D7） |
+| F5 | commit message 被**仓级模板同质化**：swp 全部为 `Description:/TicketNo:` 模板 + 中文短句，`msg_structure` / `msg_lang_shift` 仓内方差趋近 0；全团队无 AI trailer / footer / agent 邮箱 | 120 MR commits 扫描 | L2 message 特征按作者历史方差（MAD > 0）门控降权（§3.2）；无 `stats` 时直接**停用 `commit_size_pct`**（不退化为 MR 体量，杜绝体量影子复发）；L1 不依赖 trailer 的假设进一步强化 |
+| F6 | marked AI MR 集中于 `【feat】`；`【fix】` / `【release】` / `【schema】` / 回退 / cherry-pick 几乎无标记 | 120 MR 样本 | 落库 `mr_type` 作为分层协变量（不直接参与打分）；发车 / release / 回退归入 `change_category = integration` 出代码分母（`【schema】` 按实际业务属性界定，避免误排普通 DDL）（§3.6、D5） |
+| F7 | 同一 AR 需求在前后端仓各建一个 MR（标题仅差"前端/后端"） | mepaas 样本多对 | **复核修正**：同一需求的前后端常由不同作者完成（一端 AI、一端手工），**保持各 MR 归因独立**，禁止跨 MR 传导归因；仅解析 `requirement_id` 供看板提供可选的「按需求聚合视图」（D1、D5） |
+| F8 | 「ai 分析」是业务功能名（swp 产品），朴素 AI 词匹配会误报；模板勾选框文本含「AI辅助」字样，117/924 误命中，62 次勾选与标记零相关 | `mr_events` 扫描实操 | AI 词表匹配加业务上下文白名单；模板剥离先于**一切**文本类判定（含 L1 `mr_template`），且按仓变体剥离；**禁止**将合规确认勾选框作为 L1 声明信号（§3.1、§3.6） |
+| F9 | 发车 / Ultra 集成 MR 占合入 MR **33%**（924 中 301），仅 88 个不同标题反复新建，作者为少数发车人，diff 体量巨大 | `mr_events` 实测 | 标记 `change_category = integration` 出代码分母；收紧标题正则（避免裸 `"发车"` 误伤业务标题）并用 924 样本回测误杀率（§3.6、§6.2） |
+| F10 | INF 仓以 YAML/JSON 配置 MR 为主（单 MR 4,657 行配置）；ilcpd/swp 约 50% 为单 commit MR | 120 MR 样本 | 配置型 MR 标记 `change_category = config_only` **移出代码初筛分母**（看板单独通道展示，不破坏代码 `β` 与 `detected_rate`）；单 commit 高占比意味着 **MR 级归因是常态而非例外**，v1 阈值须在 MR 粒度单独标定 |
 
 ---
 
@@ -76,14 +102,16 @@
 
 | 指标 | 定义 | 用途与说明 |
 | :--- | :--- | :--- |
-| **统计口径 (population)** | 对账确认 `mr_state = merged`、作者非 Bot、`effective_additions > 0` 的 MR | 未合入、纯噪音（文档/锁文件/生成代码）MR 不进入分母 |
+| **统计口径 (population)** | 对账确认 `mr_state = merged`、作者非 Bot、`change_category = 'code'`、`effective_additions > 0` 的 MR | 未合入、纯噪音（文档/锁文件/生成代码）、发车/集成 MR（`integration`）与配置型 MR（`config_only`）均**不进入代码初筛分母**；后两者在看板独立通道统计占比 |
 | **可判定集 (decidable)** | 口径内 `fetch_status = ok` 的 MR | `unknown`（采集失败）**不进分母**，单独展示 |
 | `marked_rate`（**下界**） | `marked_ai` 数 / 可判定数 | 仅依赖强标记信号，精确率高，召回率低 |
 | `detected_rate` | (`marked_ai` + `suspected_ai`) / 可判定数 | 包含启发式检出 |
 | `est_rate`（**校正估计**） | Rogan-Gladen 校正：`(detected_rate − α) / (β − α)`，`α` = 历史负样本上的 FPR，`β` = 检出召回率；Bootstrap 给出 95% 区间 | 仅在 `β` 估计样本量达标时展示（见 D7） |
 | `ai_line_share` | AI 归因的有效新增行 / 全部有效新增行 | 按代码量加权，避免被大量小 MR 稀释 |
 | `unknown_rate` | 采集失败 MR / 口径内 MR | 超过 `15%` 时当期数据在看板标灰 |
-| **分层展示** | 上述指标均支持按 MR 体量分桶（S/M/L/XL）展示 | 自检「检出率是否只是体量的影子」 |
+| **分层展示** | 上述指标均支持按 MR 体量分桶（S/M/L/XL）与 `mr_type`（`feat`/`fix`/`chore`/`other`）展示 | 自检「检出率是否只是体量或 MR 类型的影子」 |
+
+> **r4 补充（§1.4 F1/F7）**：实测 `marked_rate` 按仓从 0%（swp/ilcpd/INF）到 75%（mepaas）分层，**部门 / 仓库是一级维度，全局汇总数仅作参考**；新增「**模板声明遵循率 / 各仓标记率随时间变化**」看板视图，同时支持可选的**按 `requirement_id` 需求维度汇总视图**（MR 级归因彼此独立，不跨 MR 共享结论）。
 
 > 主视图展示 **`marked_rate`（下界）+ `est_rate`（区间）**，且只展示团队 / 部门 / 仓库 / 时间维度。
 
@@ -114,9 +142,12 @@ flowchart LR
 
 1. **入口**
    - **Merge Gate**：在 `Check` 完成门禁判定与日志落库**之后**，若 `Passed == true`，通过可选接口 `AIScreeningEnqueuer` 非阻塞投递；`select { case ch <- task: default: drop++ }`，永不反压。
-   - **Webhook merge 事件**：在 `MRService.HandleWebhook` 入库 `action=merge` 事件后同样非阻塞投递。Webhook 载荷中已有的 title、source_branch 等字段可直接复用，减少一次 `GetMergeRequest`。
+   - **Webhook merge 事件**：在 `MRService.HandleWebhook` 入库 `action=merge` 事件后同样非阻塞投递。**r4 作者归因提醒**：现有 `services/pipeline/mr_service.go` 落库的 `mr_events.author` 取的是 `payload.user`，在 `action=merge` 事件中通常是点击合并的 Committer 而非真实 MR 作者；除非 Phase 0 样本确认 Webhook 载荷已完整包含真实 MR `author`、`description` 与 `labels`，否则 Webhook 入口仍需调用 `GetMergeRequest`（日均仅 ~116 MR，配额充裕）。
    - **每日补偿扫描**：每天在咨询锁保护下扫描当天 `merge_gate_logs(passed)` ∪ `mr_events(merge)` 中还没有初筛记录的 `(project_id, mr_iid)` 并补投，覆盖队列丢弃和进程重启的情况。
+   - **r4 入口策略（§1.3）**：实测 `webhook_registered` 仅 55/2,715 仓（2%），与 325 门禁仓交集 3.5%——两批仓集合基本不相交，而非门禁漏采。**对于 325 个门禁仓，Merge Gate 已经是实时主入口**，每日补偿扫描兜底队列丢弃与进程重启；Webhook 作为补充入口。**Phase 0 不对 325 仓批量补注册 Webhook**（避免 `mr_events` 全量写放大 ~6 倍及冲击现网实时 MR 页）。
 2. **去重与幂等**：内存冷却（默认 `10m`）+ 数据库 `UNIQUE(project_id, mr_iid)` upsert。Worker 获取 MR 详情后，若 `screened_head_sha` 未变且 `feature_version` 未升级，则跳过远端拉取；若只是 `rule_version` 升级，则**只用已存特征离线重算**，不再调用远端。
+   - **r4 存量表零改动与载荷解析**：严格遵守 ADR-01 / D5，`mr_events` **不加列**；实时 Webhook 路径在 `services/pipeline/mr_service.go` 的内存结构体 `WebhookPayload.Project` 中补解析 `id` 并直接透传给 `AIScreeningEnqueuer`；每日补偿扫描读取 `mr_events`（日均百余条）时通过 PostgreSQL JSON 表达式或 Go 解析 `payload` 提取 `project_id`。若 merge webhook 载荷已含 `state=merged / merged_at / merge_commit_sha`，该入口可省去 T+10m 对账复查（仍按上条核实是否需 `GetMergeRequest` 补齐作者/描述/标签）。
+   - **r4 联动需求元数据（§1.4 F7）**：从标题解析可选 `requirement_id`（AR/SDTS 需求号）供看板提供「按需求聚合视图」；**禁止跨 MR 共享归因证据或强行同步结论**（前后端常由不同作者独立完成）。
 3. **合入对账**：入队时状态为 `gate_passed`。因为门禁只在点击合并时调用，Worker 处理时（一般已过数秒到数分钟）拿到的 MR 详情通常已经是 `merged`，可以直接定稿；如果还没合入，在 T+10m 复查一次，仍未合入再在 T+24h 兜底复查。确认 `merged` 后写入 `merged_at`、`merge_commit_sha`，进入统计口径；`closed` 或 24h 后仍未合入则标记为 `not_merged` 并排除。同一 MR 的重复门禁调用（重试合入）被冷却去重吸收。
 4. **生命周期**：实现 `Start(ctx)` / `Stop()` / `Wait()`，与 `main.go` 中的现有后台组件一起在 `OnShutdown` 阶段优雅退出。
 5. **Phase 3 预留**：可选的 `DevModeDeclarationInterceptor` 只检查**显式声明**（Label / 模板勾选），支持 `observe` / `enforce` 两种模式，独立 `≤1.5s` 超时，任何异常都 Fail-Open。**永远不在同步链路运行启发式规则。**
@@ -136,7 +167,8 @@ flowchart LR
 | **`development_mode`** | `ai_led` / `ai_assisted` / `manual` / `unknown` | 由 D3 §3.5 判定表**确定性**推出 |
 | **`verdict_source`** | `manual_override` > `explicit_mr` > `commit_marker` > `branch_marker` > `model` > `none` | 最终结论来自哪一层证据 |
 | **`confidence`** | `high` / `medium` / `low` | 标记类为 `high`；`suspected_ai` 按模型概率分段（见 D3 §3.5） |
-| **`granularity`** | `commit` / `mr` | 归因粒度；squash 或单 commit MR 只能做 MR 级归因 |
+| **`granularity`** | `commit` / `mr` | 归因粒度；commits 无 `stats`（r4）且单 commit 占比高，默认/常态为 `mr` 级 |
+| **`change_category`** | `code` / `config_only` / `integration` | 变更通道分类（r4）；仅 `code` 进入代码初筛分母。`integration`（发车/集成）直接跳过特征提取与判定；`config_only`（纯配置）不进代码风格特征，若显式带 L1 标记则在配置通道单独计数 |
 
 不可变性原则：
 - **证据可解释**：`evidence` 为 JSON 数组，每项形如 `{"rule_id","layer","value","baseline","z","contribution","sample"}`，`sample` 仅限路径、Trailer 片段或分支名，**不含源码**。
@@ -161,6 +193,15 @@ flowchart LR
 
 所有模式均可配置（`marker_patterns`），可随团队实际使用的工具扩展。
 
+**r4 现网校准**：`marker_patterns` 必须收录实测存在的团队约定，否则 L1 在现网命中率近乎为 0：
+
+| 约定 | 出处 | 规则与判定归属 |
+| :--- | :--- | :--- |
+| `【AI协助】` 标题标记 | MEPaaS 前后端（现网 75% MR 带此标记） | `title 含 【AI协助】` → **MR 级显式声明 `ai_assisted`**（`verdict_source = explicit_mr`，`granularity = mr`） |
+| `[AI-Using]` / `[AI-using]` 标题标记 | MBenchRPC | `title ~* \[ai[-_ ]?using\]` → **MR 级显式声明 `ai_assisted`**（`verdict_source = explicit_mr`，`granularity = mr`） |
+| 团队模板勾选框 | 多仓 MR 模板「AI辅助生成的代码MR标题中是否添加了【AI协助】」 | **禁止**作为声明信号：实测语义是合规确认（通过/不涉及）而非 AI 声明，62 个勾选样本与标记零相关（§1.4 F8、§3.6） |
+| commit trailer / footer / agent 邮箱 | 现网 120 MR **零命中** | 保留规则但预期贡献≈0；L1 有效性依赖标题标记 + 模板显式声明改造 |
+
 #### 3.2 L2 提交行为特征（commit 元数据，低成本）
 
 | 特征 ID | 计算方式 | 直觉 |
@@ -173,6 +214,11 @@ flowchart LR
 | `msg_uniformity` | MR 内多个 commit message 句式的一致度（前缀 / 长度方差） | Agent 连续提交风格一致 |
 
 > 体量只作为**分层变量**，不再作为直接加分项（r1 的 `large_single_commit` / `burst_large_commits` 已合并入 `velocity_lpm` 与 `commit_size_pct`，并且只看相对于个人基线的偏离）。
+>
+> **r4 现网校准与方法论修正**（见 §1.3 / §1.4 F4、F5）：
+> 1. `velocity_lpm` 仅在 **commit 数 ≥ 2 且会话时长 ≥ 10 分钟**的会话上计算；单 commit MR 直接 `granularity = mr` 且**严禁**计 velocity（实测单 commit 占 ~50%，瞬时值可达 12 万行/h）。同时，**在 commits 无 `stats` 条件下，首次 commit 之前的编码耗时未知**，短间隔补修 commit 会严重压缩分母导致手工 MR 误报——须先通过 Phase 0 同仓 AI 前后对照实验验证，通过前**不**作为主力强特征启用。
+> 2. `commit_size_pct` 在 commits 无 `stats` 期间**直接停用**（不退化为「MR 有效新增行 / 作者历史 P50」，避免把 MR 体量重新引入打分特征）。
+> 3. `msg_structure` / `msg_lang_shift` / `msg_uniformity` 默认**降权**：仓级模板（如 swp 的 `Description:/TicketNo:`）与全中文短句使这些特征在仓内方差趋近 0；仅当作者历史方差充足（MAD > 0）时启用，否则贡献置零并记录 `evidence.disabled_reason`。
 
 #### 3.3 L3 Diff 风格计量特征（基于 `/changes`，只看有效文件的新增行）
 
@@ -193,6 +239,11 @@ flowchart LR
 | `hunk_contiguity` | 每个 hunk 平均新增行数、大块替换（同一区域先删后增）占比 | Agent 倾向整块重写；人工修改更零散 |
 | `test_co_add` | 同一 MR 内业务代码与同名测试文件同时大幅新增，且测试为表驱动 / 多用例 | 代码 + 测试一并生成 |
 
+> **r4 现网校准与方法论修正（见 §1.4 F3、F8）**：本表特征的方向先验来自英文开源社区风格；实测 120 个现网 MR 后发现 **AI 输出已被团队风格同化**——`comment_ratio` 在 marked 与 unmarked 上的中位数均为 0，注释几乎全中文，`ai_lexicon` lift 仅 0.38（反向）。因此：
+> 1. **方向与启停按「语言族」在干净对照上统一标定**：基于 Phase 0 **同仓 AI 时代前历史 MR（`< 2026-09-01`）vs `marked_ai`** 留出集（控制仓与 `mr_type`），确定各语言族的特征方向与可用特征清单；**不**按单仓小样本动态学习，避免 0% 标记仓冷启动死锁与过拟合；
+> 2. **首批默认关闭清单**：现网实测 `comment_ratio`、`doc_coverage`、`ai_lexicon_rate`、`emoji_symbol`、`comment_lang_ratio` 首批默认关闭，待同仓对照实验复核后决定是否启用；`restating_comment`、`err_wrap_uniformity`、`hunk_contiguity` 待中文注释/代码样本验证；
+> 3. **业务词上下文白名单**：`ai_lexicon_rate` 匹配必须带上下文白名单（如 SWP 产品模块名 `ai分析`），防止朴素匹配误报。
+
 #### 3.4 L4 历史基线与漂移分（「以前的记录」）
 
 **核心假设**：每个人的编码与提交风格相对稳定；AI 生成的内容会把风格拉向一个「通用 AI 风格」。因此**和作者自己的历史比较**，比和全局阈值比较更可靠。
@@ -201,7 +252,7 @@ flowchart LR
    - **AI 时代前的历史 MR**：合入时间早于 `ai_era_start − guard_band`（`2026-10-01` 前推 30 天，即 `2026-09-01` 之前）的 MR，视为**几乎确定的手工样本**；隔离带（`2026-09`）内的 MR 既不进入基线，也不作为负样本；AI 时代的统计口径从 `2026-10-01` 开始。
    - **近期 `declared_manual` / 人工复核为手工的 MR**：用于更新基线，缓解个人风格的长期漂移。
 2. **基线结构**：按 `(author, language_family)` 计算每个 L2/L3 特征的 **median 与 MAD**。默认取负样本截止日前 6 个月（`2026-03-01 ~ 2026-08-31`）的 MR，**最少 `20` 个**；不足 20 个时把窗口扩展到 12 个月；仍不足时按 `(repo, language_family)` 的仓库基线做收缩估计：`b = (n·b_author + k·b_repo) / (n + k)`，`k = 10`。优先用较近的窗口，是为了让基线贴近作者当前的风格。
-3. **漂移分**：每个特征计算稳健 z 分数 `z_i = (x_i − median_i) / (1.4826 · MAD_i)`，裁剪到 `[-4, 4]`；**只计入朝「AI 方向」的偏离**（方向由 v1 先验定义，v2 由模型系数的符号确定）。`drift = mean(top-3 方向性 z)`。
+3. **漂移分**：每个特征计算稳健 z 分数 `z_i = (x_i − median_i) / (1.4826 · MAD_i)`，裁剪到 `[-4, 4]`；**只计入朝「AI 方向」的偏离**（r4：v1 特征方向与可用特征清单由 **Phase 0 同仓 AI 前后对照实验**按语言族统一确定，方向不明或未过 lift ≥ 1.5 门禁的特征仅记录不计入 drift；v2 由模型系数的符号确定）。`drift = mean(top-3 方向性 z)`。
 4. **新人 / 无历史作者**：只使用仓库基线，`confidence` 最高为 `low`，看板单独统计。
 
 #### 3.5 判定流程
@@ -217,7 +268,12 @@ flowchart LR
 | 5 | 声明 `manual`，且无冲突痕迹 | `declared_manual` | `manual` | `medium`（自报） |
 | 6 | 以上都不满足 | 进入 Stage 2 | | |
 
-其中 `marked_line_share = Σ effective_additions(L1 命中的 commit) / Σ effective_additions(全部有效 commit)`。commit 级增删行数直接取自 commits 接口的 `stats`（已确认返回），并按 `/changes` 中被过滤的噪音文件比例做修正；只有 squash 等单 commit MR 才按 MR 级处理并标注 `granularity = mr`。
+其中 `marked_line_share = Σ effective_additions(L1 命中的 commit) / Σ effective_additions(全部有效 commit)`。
+
+**r4 判定归属与无 `stats` 修正（§1.3 / §1.4 F1、F10）**：
+1. **标题标记归属明确**：现网有效的 `【AI协助】` / `[AI-Using]` 等标题标记属于 **MR 级显式声明 `ai_assisted`**，命中上表**第 4 行**（`verdict = marked_ai`、`development_mode = ai_assisted`、`verdict_source = explicit_mr`、`confidence = high`、`granularity = mr`），**不得**因 `marked_line_share = 1.0` 误落入第 3 行 `ai_led`。
+2. **commit 级 L1 无 `stats` 退化**：若未来出现 commit 级 L1（trailer / agent 邮箱）而 `ListMergeRequestCommits` 无 `stats`，`marked_line_share` 退化为按「L1 命中 commit 数 / 有效 commit 数」均匀分摊近似（`evidence` 标注 `approx=commit_uniform`）；单 commit 或无法分摊时取 0/1 二值、`granularity = mr`。Phase 3 若引入 Git 镜像数据面，再恢复精确 commit 级行数归因。
+3. **MR 粒度为常态**：现网实测约 50% MR 为单 commit，v1 阈值（drift P95）必须在 `granularity = mr` 样本上单独标定，不能沿用 commit 粒度假设。
 
 **Stage 2：模型打分**（L2~L4）
 
@@ -237,13 +293,16 @@ flowchart LR
 - **锁文件 / 数据 / 快照**：`go.sum`、`*lock*`（`package-lock.json`、`yarn.lock`、`pnpm-lock.yaml`、`Cargo.lock`、`poetry.lock`）、`*.snap`、`*.svg`、`*.min.*`、`*.csv`；超过体积阈值的 `*.json` / `*.sql`
 - **低信号 commit**：Merge commit（`parent_ids ≥ 2`）、Revert、纯重命名 / 移动、纯删除、命中格式化关键字（`gofmt`、`prettier`、`chore(format)`）的提交
 - **Bot 账号**：`dependabot`、`renovate`、`ci-bot`、`sync-bot` 等可配置账号，**整条 MR 排除出统计口径**
-- **MR 模板剥离**：计算描述类特征前，先剥离团队公共模板占位符与 HTML 注释
+- **发车 / 集成 MR（r4，现网占合入 33%）**：标题命中收紧后的集成规则（如 `^【Ultra`、`发车合并|自动发车|【.*发车.*】`、`(?i)^【release】`、`^代码回退|(?i)^revert`、`(?i)cherry[- ]?pick`），或 `source_branch` 为集成分支清单（`1b_master`、`me_develop` 等）的 MR，标记 **`change_category = integration`** 并排除出代码初筛分母（直接跳过特征提取与判定）：其 diff 是多次发车的聚合、作者为发车人而非开发者，会同时污染 `ai_line_share`、体量分桶与个人基线。裸 `"发车"` 与 `"【schema】"` 须先经 924 样本回测确认误杀率后再决定是否纳入（§1.4 F6、F9）。
+- **MR 模板剥离（r4 扩大范围）**：模板剥离先于**一切**文本类判定（包括 L1 `mr_template` 与 `ai_lexicon_rate`），且**按仓变体剥离**——现网模板至少存在「500 行以内」「200 行以内」两种变体；实测不做剥离时 924 个 merge 事件中有 117 个被模板文本「AI辅助」字样误命中（§1.4 F8）。
+- **配置型 MR（r4）**：有效变更 ≥ `90%` 为 YAML / JSON / 环境清单（如 INF 仓 n9e 配置）的 MR，标记 **`change_category = config_only`** 并**移出代码初筛分母**（看板单独通道展示，不破坏代码 `detected_rate` 与 `β`）；此类 MR 不进代码风格特征，仅在带显式 L1 标记时于配置通道计数（§1.4 F10）。
 
 #### 3.7 已知局限（必须在看板与评审中明示）
 
 - **行内补全 / 小片段复制几乎不可检测**：会体现为 `no_signal`，是 `marked_rate` 只能作为下界、`est_rate` 依赖召回率估计的根本原因。
 - **正样本偏向 Agent 主导风格**：用 `marked_ai` 训练的模型对 `ai_led` 敏感、对 `ai_assisted` 不敏感，召回率 `β` 估计会偏高，进而导致 `est_rate` 偏低。缓解：分 `development_mode` 估计召回率，并在 Phase 3 用自报样本修正。
 - **时间混杂**：AI 时代前后语言版本、仓库成熟度、团队构成都会变化，模型可能学到的是「时间」而不是「AI」。缓解：特征按个人基线归一；监控 **AI 时代前最后一个季度（`2026-06 ~ 2026-08`）留出集上的 FPR**，如明显高于更早期的 FPR，说明存在时间混杂，需要剔除对应特征。
+- **无 commit `stats` 与风格同化致纯代码特征信噪比受限（r4）**：commits 接口不返回 `stats` 且约 50% 为单 commit，同时团队内 AI 输出高度中文/模板同化，纯代码启发式（Stage 2）在 0% 标记仓的召回率可能很低。这也是本方案把 **L1 显式声明作为 Phase 1 主线**、并对 **Phase 2 设立 Go/No-Go 门禁**（D7 / D9）的根本原因。
 
 ---
 
@@ -253,20 +312,21 @@ flowchart LR
 
 | 方法 | 端点（待 Phase 0 核实） | 关键字段 | 护栏 |
 | :--- | :--- | :--- | :--- |
-| `GetMergeRequest` | `GET /projects/{id}/merge_requests/{iid}` | `title`、`description`、`labels`、`state`、`author`、`source_branch`、`target_branch`、`sha`、`merge_commit_sha`、`merged_at`、`web_url` | 必调（有 Webhook 载荷时可省） |
-| `ListMergeRequestCommits` | `GET /projects/{id}/merge_requests/{iid}/commits` | `id`、`message`、`author_name/email`、`committer_email`、`authored_date`、`parent_ids`、`stats.additions/deletions`（**已确认返回**） | 最多 `max_commits=50`，超出标 `truncated` |
+| `GetMergeRequest` | `GET /projects/{id}/merge_requests/{iid}` | `title`、`description`、`labels`、`state`、`author`、`source_branch`、`target_branch`、`sha`、`merge_commit_sha`、`merged_at`、`web_url` | 必调（仅当 Phase 0 确认 merge webhook 已含真实 MR `author`、`description` 与 `labels` 时才可省略） |
+| `ListMergeRequestCommits` | `GET /projects/{id}/merge_requests/{iid}/commits` | `id`、`message`、`author_name/email`、`committer_email`、`authored_date`、`parent_ids`（**r4 实测：不返回 `stats`**） | 最多 `max_commits=50`，超出标 `truncated` |
 | `GetMergeRequestChanges` | `GET /projects/{id}/merge_requests/{iid}/changes` | `changes[].new_path/old_path/new_file/deleted_file/renamed_file/diff` | 响应上限 `512KB`，超出截断并标 `truncated`；L3 必需 |
 | `ListMergedMergeRequests` | `GET /projects/{id}/merge_requests?state=merged&updated_after=...` | 分页清单 | 仅用于基线回填与补偿扫描 |
 
 #### 4.2 配额模型
 
-- **增量**：每个 MR 固定 `1 (MR) + 1 (commits) + 1 (changes)` = **3 次**调用（由 Webhook 入口触发且载荷字段足够时为 2 次），外加对账时可能的 1 次 MR 详情复查。日调用量 `≈ 3~4 · N_day`。Phase 0 用 `merge_gate_logs(passed)` 去重后的日合入量核算其相对 `rate_limit_per_hour` 的占比，**目标 ≤ 10%**。
-- **基线回填**：回填窗口为 `2025-09-01 ~ 2026-08-31`（负样本截止日前 12 个月），每个 MR 需要 2 次调用（commits + changes；MR 详情可用列表接口的返回替代）。MR 清单优先取自 `merge_gate_logs(passed)` 去重（覆盖门禁启用以后的时段），更早的部分用 `ListMergedMergeRequests` 补齐。在夜间窗口按 `backfill_daily_call_budget`（默认 `3000`）**限额慢速回填**，可中断续跑（记录游标）。由于每个作者样本充足，可以按作者**截取最近 `max_backfill_per_author = 60` 个 MR**，进一步控制回填量。
-- **可选的 Git 镜像数据面（Phase 3）**：commits 已带 stats，镜像不再是配额的必需方案；只有在需要 commit 级 diff 风格特征（`/changes` 只能给出 MR 整体 diff）时才评估，代价是磁盘占用与凭证管理。
+- **增量**：每个 MR 固定 `1 (MR) + 1 (commits) + 1 (changes)` = **3 次**调用（仅当 Webhook 载荷字段完备时可省 1 次），外加对账时可能的 1 次 MR 详情复查。r4 实测 12 月日均合入约 `116 MR/日`，对应约 `350~470 次/日`，远低于 `rate_limit_per_hour=4800`（配额占比远低于 10%）。
+- **基线回填**：回填窗口为 `2025-09-01 ~ 2026-08-31`（负样本截止日前 12 个月），每个 MR 需要 2 次调用（commits + changes；MR 详情可用列表接口的返回替代）。MR 清单优先取自 `merge_gate_logs(passed)` 去重（2026-11-22 灰度上线后），更早部分（含 `2026-10-01 ~ 11-21`）用 `ListMergedMergeRequests` 补齐。在夜间窗口按 `backfill_daily_call_budget`（默认 `3000`）**限额慢速回填**，可中断续跑（记录游标）。由于每个作者样本充足，可以按作者**截取最近 `max_backfill_per_author = 60` 个 MR**，进一步控制回填量。
+- **可选的 Git 镜像数据面（Phase 3）**：由于实测 commits 接口**不返回 `stats`**（§1.3 r4），若后续确认需要精确的 commit 级 `velocity_lpm`、精确 `marked_line_share` 或 commit 级 diff 风格特征，则需在 Phase 3 评估 Git 镜像数据面（代价是磁盘占用与凭证管理）。
 
 #### 4.3 权限兜底与退避
 
-- 优先使用服务 Token；遇到 `codehub.IsAuthDeniedErr(err)` 时，经 `DelegatedOAuthResolver.ResolveDelegatedTokensForRepo` + `DeriveUserClient` 顺延尝试；全部失败则 `fetch_status = auth_denied`、`verdict = unknown`，不重试。
+- **r4 现网权限现状**：实测服务 Token 对可访问仓存在差异（6/7 仓可读、SnG_offline 返回 403），且 **`pipeline_user_oauth_tokens` 现网为空**，用户 OAuth 委托兜底短期内无可用凭证。因此 **Phase 0 必须对 325 个门禁仓做全量只读可读性普测**（约 325 次轻量调用，占单小时限流 `<7%`），**优先向管理员申请为服务账号集中补齐 403 仓 / 父组的只读成员权限**。
+- 运行时优先使用服务 Token；遇到 `codehub.IsAuthDeniedErr(err)` 时，保留经 `DelegatedOAuthResolver.ResolveDelegatedTokensForRepo` + `DeriveUserClient` 顺延尝试的长期兜底路径；全部失败则 `fetch_status = auth_denied`、`verdict = unknown`，不重试。
 - 共享 `codehubLimiter`（低优先级）；每个 MR 绑定 `codehub.WithExecBudget(ctx, 10s)`；429 按 `5s → 20s → 60s` 最多重试 3 次，仍失败记 `rate_limited`。
 - 离线联调：在 `gitlab-proxy/proxy.go` 中补齐 MR 详情与 commits 的同构路由。
 
@@ -274,7 +334,7 @@ flowchart LR
 
 ### D5：数据模型（遵循 ADR-01）
 
-新增两张表，均以 `pipeline_` 为前缀，显式实现 `TableName()` 并登记到 [database/db.go](../../database/db.go) 的 `OwnModels()`；`merge_gate_logs` 与 `mr_events` 零改动。
+新增两张表，均以 `pipeline_` 为前缀，显式实现 `TableName()` 并登记到 [database/db.go](../../database/db.go) 的 `OwnModels()`；**`merge_gate_logs` 与 `mr_events` 零表结构改动**（r4 重申）。
 
 #### 5.1 `pipeline_mr_ai_screenings`（每个 MR 一行，同时容纳历史回填样本）
 
@@ -293,6 +353,9 @@ flowchart LR
 | `merged_at` | `*time.Time` | index | 统计时间轴以此为准 |
 | `merge_commit_sha` / `screened_head_sha` | `string` | `size:64` | |
 | `in_ai_era` | `bool` | index | `merged_at >= ai_era_start`；`false` 的样本作为负样本 / 基线 |
+| `change_category` | `string` | `size:16;index` | `code` / `config_only` / `integration`（r4；仅 `code` 进入代码初筛分母） |
+| `mr_type` | `string` | `size:16;index` | `feat` / `fix` / `chore` / `other`（r4；分层协变量，不直接参与打分） |
+| `requirement_id` | `string` | `size:64;index` | 可选，从标题提取的 AR/SDTS 需求号（r4；仅用于需求维度聚合，不跨 MR 传导归因） |
 | `language_family` | `string` | `size:16` | 有效新增行数最多的语言族 |
 | `commit_count` / `effective_commit_count` | `int` | | |
 | `effective_additions` | `int` | | |
@@ -307,7 +370,7 @@ flowchart LR
 | `detected_tools` | `datatypes.JSON` | | 例如 `["claude","cursor"]` |
 | `evidence` | `datatypes.JSON` | | 证据链 |
 | `rule_version` | `string` | `size:16` | 判定规则 / 模型版本 |
-| `fetch_status` / `fetch_error` | `string` | index / `size:500` | `ok` / `auth_denied` / `rate_limited` / `timeout` / `upstream_error` / `no_effective_code` |
+| `fetch_status` / `fetch_error` | `string` | index / `size:500` | `ok` / `auth_denied` / `rate_limited` / `timeout` / `upstream_error` / `no_effective_code` / `excluded_integration` / `config_only` |
 | `self_report` / `self_report_at` | `string` / `*time.Time` | | 可选的作者自报（Phase 3） |
 | `override_verdict` / `override_dev_mode` / `override_reason` / `override_by` / `override_at` | | | 人工复核覆写 |
 | `screened_at` / `created_at` / `updated_at` | `time.Time` | | |
@@ -387,7 +450,20 @@ merge_gate:
     retention_days: 365
     ignore_globs: ["*.pb.go", "*_gen.go", "*_generated.*", "zz_generated.*", "go.sum", "*lock*", "vendor/**", "dist/**", "**/mocks/**", "**/mock_*"]
     bot_accounts: ["dependabot", "renovate"]
+    config_only_ratio: 0.90             # r4：有效变更 ≥90% 为 YAML/JSON/环境清单时归入 config_only 出代码分母
+    integration_mr_patterns:            # r4：收紧后的发车/集成 MR 规则（须经 924 样本回测防误伤；裸 "发车" 与 "【schema】" 待复核）
+      titles:
+        - "(?i)^【Ultra"
+        - "发车合并|自动发车|【.*发车.*】"
+        - "(?i)^【release】"
+        - "^代码回退|(?i)^revert"
+        - "(?i)cherry[- ]?pick"
+      source_branches: ["^1b_master$", "^me_develop$", "^\\d+b_.*_master$"]
     marker_patterns:
+      title_markers:                    # r4：现网实测约定（命中后归属 MR 级 explicit_mr / ai_assisted）
+        - "(?i)【AI协助】"
+        - "(?i)\\[ai[-_ ]?using\\]"
+        - "(?i)\\[ai-assisted\\]"
       trailers:
         - "(?im)^co-authored-by:.*(claude|copilot|cursor|windsurf|codeium|gemini|codex|aider|antigravity|\\[bot\\])"
         - "(?im)^(generated-by|ai-tool|ai-mode|ai-assisted)\\s*:"
@@ -398,16 +474,18 @@ merge_gate:
         - "^(claude|codex|copilot|cursor|devin|ai|agent)[/-]"
       agent_emails: []
     lexicon:
-      restating_comments: ["helper function to", "check if", "step \\d+:", "initialize the"]
+      restating_comments: []            # r4：英文词表默认关闭，待 Phase 0 按现网中文注释习惯校准
       ai_words: ["comprehensive", "robust", "ensure", "seamless", "leverage", "enhanced", "streamline"]
+      ai_word_context_whitelist:        # r4：业务功能名白名单，防朴素匹配误报（§1.4 F8）
+        - "ai分析"                       # SWP 产品模块名，非 AI 开发声明
 ```
 
 #### 6.3 HTTP API（不侵入 `/api/merge-gate/*`）
 
 | Method | Path | 权限 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/managed-repos/mr-ai-screenings` | 见 Open Question 6 | 明细（筛选：被管组、部门、仓库、作者、verdict、mode、fetch_status、size_bucket、时间） |
-| `GET` | `/api/managed-repos/mr-ai-screenings/summary` | `authed` | 按周期 / 部门 / 仓库汇总 `marked_rate`、`detected_rate`、`est_rate`（含区间）、`ai_line_share`、`unknown_rate`，支持按体量分桶 |
+| `GET` | `/api/managed-repos/mr-ai-screenings` | 见 Open Question 6 | 明细（筛选：被管组、部门、仓库、作者、verdict、mode、fetch_status、change_category、mr_type、size_bucket、requirement_id、时间） |
+| `GET` | `/api/managed-repos/mr-ai-screenings/summary` | `authed` | 按周期 / 部门 / 仓库汇总 `marked_rate`、`detected_rate`、`est_rate`（含区间）、`ai_line_share`、`unknown_rate`，支持按体量 / `mr_type` 分桶、`requirement_id` 可选聚合，以及分列 `code` / `config_only` / `integration` 口径 |
 | `PATCH` | `/api/managed-repos/mr-ai-screenings/:id/override` | 仓库 Owner / 审核人 / `pipeline_admin` | 人工覆写，接入字段级审计 |
 | `POST` | `/api/managed-repos/mr-ai-screenings/rescreen` | `admin` | 重筛；`mode=refetch` 重新拉取，`mode=rescore` 只用已存特征重算 |
 | `GET` | `/api/managed-repos/mr-ai-screenings/backtest` | `admin` | 用候选 `rule_version` 在近 90 天特征上重放，返回新旧混淆矩阵与指标变化 |
@@ -422,9 +500,12 @@ merge_gate:
    - **补充（可选，Phase 3）**：对合入 MR 分层抽样 5%~10%，邀请作者一键自报（AI 主导 / AI 辅助 / 手工 / 不愿透露），匿名聚合、不用于考核；对 `no_signal` 档**过采样**，用于修正 `β`。
    - **不使用「复核人看着 evidence 判断」作为真值**（存在循环论证）；人工复核只用于排查误报原因。
 2. **样本量门槛**：估计 `β` 至少需要 `100` 个正样本（95% 置信度下误差约 ±10%），否则看板只展示 `marked_rate` 与 `detected_rate`，不展示 `est_rate`。
-3. **逐特征评估**：对每个特征 / 规则输出命中率、precision、lift，以及在负样本上的 FPR 贡献；lift `< 1.5` 的特征降权或下线。
-4. **发布流程**：调整规则 / 特征后，先调用 `backtest` 在历史特征上重放，评审混淆矩阵与 `est_rate` 变化；通过后递增 `rule_version`，看板趋势在版本切换点画断点标注。
-5. **漂移监控**：每月计算 AI 时代前最后一个季度（`2026-06 ~ 2026-08`）留出集上的 FPR，以及各特征的分布漂移（PSI），超过阈值时告警。
+3. **逐特征评估与 Phase 0 同仓前后对照实验（r4）**：对每个特征 / 规则输出命中率、precision、lift，以及在负样本上的 FPR 贡献；lift `< 1.5` 的特征降权或下线。
+   - **r4 初步观察（120 MR 原型跑批，存在混杂）**：`comment_ratio` / `doc_coverage` / `ai_lexicon_rate` / `emoji_symbol` lift 不达标（`ai_lexicon_rate` 0.38 反向），首批默认关闭；`velocity_lpm` 中位比 13×、`n_commits≥3`（2.25）、`adds>300`（2.09），但 marked 样本集中于 `mepaas` `【feat】`，存在跨仓/MR 类型混杂及未标记对照组污染。
+   - **Phase 0 干净对照实验规范**：以 `mepaas` 前后端**同仓 AI 时代前历史 MR（`< 2026-09-01`）**作为干净负样本、以同仓 `marked_ai`（`2026-10~12`）作为正样本，**按 `mr_type` 与 `size_bucket` 分层**重测 `velocity_lpm`（含无 `stats` 分母失真评估）与全部 L3 特征，输出按语言族汇总的 lift / FPR 报告。
+4. **Phase 1 → Phase 2 硬 Go/No-Go 门禁（r4）**：仅当上述同仓前后对照实验证明在留出负样本 `FPR ≤ 5%` 下，Stage 2 对 `marked_ai` 能达到有实际价值的召回率（建议 **`β ≥ 25%~30%`**）且不退化为体量/MR 类型代理时，才启动 Phase 2 历史回填与漂移模型开发；否则果断止损，将重心转向 **L1 模板显式声明推广 + Phase 3 匿名抽样自报**。
+5. **发布流程**：调整规则 / 特征后，先调用 `backtest` 在历史特征上重放，评审混淆矩阵与 `est_rate` 变化；通过后递增 `rule_version`，看板趋势在版本切换点画断点标注。
+6. **漂移监控**：每月计算 AI 时代前最后一个季度（`2026-06 ~ 2026-08`）留出集上的 FPR，以及各特征的分布漂移（PSI），超过阈值时告警。
 
 ---
 
@@ -436,14 +517,14 @@ merge_gate:
 
 ---
 
-### D9：分阶段路线
+### D9：分阶段路线（r4 调整战略重心）
 
 | 阶段 | 交付 | 周期 | 退出条件 |
 | :--- | :--- | :---: | :--- |
-| **Phase 0：摸底** | 归档 MR / commits / changes / 已合入 MR 列表的接口样本 JSON（调用时机、stats 与 `ai_era_start` 已确认）；用 `merge_gate_logs(passed)` 去重估算日合入量与配额占比；确定试点仓；与主管对齐度量口径与非惩罚原则 | 0.5 周 | 接口样本归档；配额占比 ≤ 10%；ADR 转为 `Accepted` |
-| **Phase 1：采集 + L1 + 特征落库** | 建表；`mr.go`；多入口队列、对账、补偿扫描；L1 判定表；L2/L3 特征提取落库（**暂不出启发式结论**，未标记的 MR 一律 `no_signal`）；看板展示 `marked_rate` | 2 周 | 同步链路零回归；`unknown_rate < 15%`；特征提取单测覆盖率达标 |
-| **Phase 2：历史基线 + 漂移判定** | 回填 `2025-09 ~ 2026-08` 的历史 MR 并计算基线；L4 漂移分 v1；以负样本 P95 为阈值输出 `suspected_ai`；`backtest` 接口；AI 时代数据（2026-10 起）一并回溯判定，形成首份趋势；看板展示 `detected_rate` 与体量分桶 | 2~3 周 | 负样本留出集（`2026-06 ~ 2026-08`）FPR ≤ 5%；时间混杂检查通过 |
-| **Phase 3：模型与校正** | 正样本 ≥ 200 时上线 v2 logistic 模型与 `est_rate`；可选：作者自报、Git 镜像数据面、`DevModeDeclarationInterceptor`（observe → enforce） | 按需 | `β` 样本量达标；`est_rate` 区间宽度 ≤ ±10% |
+| **Phase 0：摸底、权限与对照实验** | 归档 MR / commits（无 `stats` 已确认）/ changes / merge webhook 样本（核实 webhook 是否含真实 `author` / `description` / `labels`，定稿 `yangwei 00016178` 映射规则）；**全量探测 325 个门禁仓服务 Token 可读性**（~325 次轻量调用），推动为 403 仓集中授予服务账号只读权限；**不做** 325 仓批量 Webhook 注册；用 `mepaas` 同仓 AI 前后数据跑完干净的对照实验并输出特征 lift / FPR 报告（判定 Phase 2 Go/No-Go）；与主管对齐度量口径、非惩罚原则及 **MR 模板显式声明改造** | 1 周 | 接口与 webhook 样本归档；403 仓权限补齐方案落定；对照实验报告完成；ADR 转为 `Accepted` |
+| **Phase 1：L1 治理主线与分仓看板（核心价值交付）** | 建表；`mr.go`；Merge Gate 实时主入口 + 每日补偿扫描（+ 不改 `mr_events` 结构的 Webhook 补充入口）；发车 / 配置过滤（`change_category`）、按仓模板剥离；L1 判定表（含现网标题标记与新模板显式声明）；L2/L3 特征提取落库（暂不出启发式结论，未标记 MR 一律 `no_signal`）；看板展示**按部门 / 仓分层的 `marked_rate`**、模板遵循率趋势与发车 / 配置占比 | 2 周 | 同步链路零回归；`unknown_rate < 15%`；特征提取单测覆盖率达标 |
+| **Phase 2：历史基线 + 漂移判定（条件触发）** | **受 Phase 0 Go/No-Go 门禁约束**：仅当同仓对照实验达标（`FPR ≤ 5%` 下 `β ≥ 25%~30%` 且非体量代理）时启动。回填 `2025-09 ~ 2026-08` 历史 MR 并计算基线；按语言族验证结果启停特征；MR 粒度 drift P95 标定；`backtest` 接口；回溯判定 2026-10 起数据并上线 `detected_rate` 与体量 / `mr_type` 分桶 | 2~3 周 | 负样本留出集（`2026-06 ~ 2026-08`）FPR ≤ 5%；时间混杂检查通过；特征 lift 报告评审通过 |
+| **Phase 3：模型校正 / 自报 / 镜像** | 若 Phase 2 达标且正样本 ≥ 200：上线 v2 logistic 模型与 `est_rate`；若 Phase 2 未启动或召回有限：转向作者匿名分层自报 + 可选显式声明门禁 `DevModeDeclarationInterceptor`（observe → enforce）；若确需精确 commit 级 `velocity` / 行数归因 / diff 特征则评估 Git 镜像 | 按需 | `β` 样本量达标；`est_rate` 区间宽度 ≤ ±10% |
 
 ---
 
@@ -468,7 +549,11 @@ merge_gate:
 | 时间混杂（模型学到的是「时间」） | FPR 被低估 | 监控 `2026-06 ~ 2026-08` 留出集的 FPR 与 PSI；剔除随时间单调漂移的特征 |
 | 正样本偏向 `ai_led` | `est_rate` 偏低 | 分 mode 估计 `β`；Phase 3 用自报修正；看板明示 |
 | 新人无历史基线 | 误报上升 | 仓库基线收缩估计；置信度上限 `low`；单独统计 |
-| AI 时代较短（2026-10 起），正样本少 | v2 模型与 `est_rate` 推迟上线 | v1 漂移判定不依赖正样本；推行自愿标记约定以加快积累；`β` 样本量不足时看板不展示 `est_rate` |
+| AI 时代较短（2026-10 起），正样本少 | v2 模型与 `est_rate` 推迟上线 | Phase 0 同仓前后对照实验先验证特征有效性，未过门禁则不强上启发式；推行显式模板声明以加快正样本积累；`β` 样本量不足时看板不展示 `est_rate` |
+| 服务 Token 403 且 OAuth 委托表为空（r4） | `unknown_rate` 飙升，数据不可用 | Phase 0 普测 325 仓可读性，优先为服务账号集中补齐只读权限；保留 `DelegatedOAuthResolver` 作为长期兜底 |
+| 无 commit `stats` 致速度失真 + 50% 单 commit（r4） | `velocity_lpm` 分母被短间隔补修 commit 压缩，误报飙升 | 单 commit 禁计 `velocity_lpm`、停用 `commit_size_pct`；Phase 0 同仓分层复核前不作主力强特征；MR 粒度单独标定阈值 |
+| 风格同化致 Stage 2 信号过弱（r4） | 0% 标记仓难以冷启动，启发式低召回 | 不按单仓小样本学习特征方向；Phase 1→2 设硬 Go/No-Go 门禁，必要时果断转向 L1 治理与匿名自报 |
+| 发车 / 配置 MR 污染分母与规则误杀（r4） | `detected_rate`、`ai_line_share` 失真或误伤普通业务 MR | `change_category` 独立通道隔离；按仓剥离模板先于一切文本判定；集成正则须在 924 样本上回测误杀率 |
 | 隔离带前已有个别人提前使用 AI | 负样本被污染，FPR 被高估 | 30 天隔离带；对负样本中漂移分极高的作者做抽查，必要时把该作者的基线窗口前移 |
 | 历史回填占用配额 | 影响交互请求 | 夜间窗口 + 日配额上限 + 低优先级 + 可续跑 |
 | Gate 通过但未合入 / squash 改 SHA | 分母污染 | 处理时即查状态 + T+10m / T+24h 复查；以 `merged_at` 为时间轴 |
@@ -480,18 +565,18 @@ merge_gate:
 
 ## 7. 待确认事项 (Open Questions)
 
-已确认（r3，详见 §1.3）：~~Merge Gate 调用语义~~（仅点击合并时）· ~~commits 是否带 stats~~（带）· ~~`ai_era_start`~~（2026-10）· ~~历史样本量~~（每个作者远大于 8 个）。
+已确认（r3 / r4，详见 §1.3 / §1.4）：~~Merge Gate 调用时机~~（仅点击合并时）· ~~Merge Gate 历史覆盖~~（2026-11-22 起 325 仓统一灰度）· ~~commits 是否带 stats~~（r4 实测**不带**）· ~~`ai_era_start`~~（2026-10）· ~~历史样本量~~（每个作者远大于 8 个）· ~~现网标记约定~~（标题 `【AI协助】` / `[AI-Using]`，trailer 与 agent 分支零命中）。
 
 仍待确认：
 
-1. **Merge Gate 历史覆盖范围**：试点仓从何时开启 `evaluation_merge_gate`（决定 `merge_gate_logs` 能覆盖多少回填清单，其余部分需要列表接口补齐）。
-2. **CodeHub 接口细节**：commits 是否返回 `committer_email`；changes、已合入 MR 列表的确切路径、分页方式与鉴权方式（Phase 0 归档样本 JSON）。
+1. **325 仓服务 Token 可读性与 403 授权方案**：Phase 0 全量只读探测（实测 6/7 仓可读、SnG_offline 403），且 `pipeline_user_oauth_tokens` 现网为空；需确认能否向管理员申请集中授予服务账号只读成员权限。
+2. **CodeHub 接口与 merge webhook 载荷细节**：changes、已合入 MR 列表的确切路径、分页方式与鉴权方式；核实 merge webhook 载荷是否直接含真实 MR `author`（而非 `payload.user` 合入人）、`description` 与 `labels`（Phase 0 归档样本 JSON）。
 3. **提前尝鲜者**：2026-10 之前是否有已知的个人或小组已经在使用 AI 工具（若有，可针对性调整其基线窗口）。
-4. **分支与模板约定**：团队使用的 AI 工具是否会自动创建特定前缀的分支或写入默认页脚（用于补全 `marker_patterns`）。
-5. **`mr_author` 映射**：CodeHub `author.username` 与 `users.username` / `managed_committers.account` 的对应规则。
+4. **`mr_author` 映射**：CodeHub `author.username` / webhook 作者串（r4 实测形如 `yangwei 00016178`，含姓名与工号）与 `users.username` / `managed_committers.account` 的拆分映射规则。
+5. **`integration_mr_patterns` 边界确认**：`【schema】` 与裸 `"发车"` 等候选规则在现网 924 条 merge 样本上的误杀复核，定稿最终集成排除正则。
 6. **明细可见范围**：明细列表（含 `mr_author`）对全员开放，还是仅对 `pipeline_admin` / 部门负责人开放、普通用户只看聚合趋势与本人 MR？
-7. **是否推行轻量约定**：MR 模板勾选项、`AI-Mode` Trailer、Agent 分支命名规范（自愿、非强制，可提升 `marked_rate` 与正样本量）。
-8. **作者自报**：是否允许在 Phase 3 以匿名、自愿的方式做抽样自报。
+7. **MR 模板显式声明改造**：是否将现网模板的合规确认勾选框（语义歧义，实测 62 次勾选无声明价值）改为显式二选一/三选一声明（「本 MR 包含 AI 生成代码：是 / 否」或「AI 主导 / AI 辅助 / 手工」），并保留 `【AI协助】` 标题标记、以 mepaas（75% 自发遵守率）为样板推广？
+8. **作者匿名抽样自报**：是否允许在 Phase 3 以匿名、自愿的方式做分层抽样自报。
 
 ---
 
